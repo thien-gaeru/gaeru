@@ -1,0 +1,245 @@
+openapi: 3.1.0
+info:
+  title: GAERU Independent Store API
+  version: 1.0.0
+  description: >
+    Canonical OpenAPI 3.1 contract for GAERU storefront, customer account, checkout/payment webhooks,
+    after-sales/RMA, health/readiness/metrics, and authenticated admin operations.
+servers:
+  - url: https://gaeru.com
+    description: Production storefront & API
+  - url: http://127.0.0.1:3000
+    description: Local development / staging server
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: gaeru.sid
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+    bearerToken:
+      type: http
+      scheme: bearer
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        requestId:
+          type: string
+          nullable: true
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, error]
+        db:
+          type: string
+    ProductSummary:
+      type: object
+      required: [id, slug, name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+        category:
+          type: string
+          enum: [audio, video, accessory]
+        variants:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              sku:
+                type: string
+              priceVnd:
+                type: integer
+              stockQuantity:
+                type: integer
+paths:
+  /health:
+    get:
+      summary: Process liveness probe
+      responses:
+        '200':
+          description: Worker process is alive
+  /readyz:
+    get:
+      summary: Readiness probe including PostgreSQL SELECT 1 check
+      responses:
+        '200':
+          description: Ready to serve traffic
+        '503':
+          description: Booting, shutting down, or PostgreSQL unavailable
+  /metrics:
+    get:
+      summary: Loopback-only Prometheus metrics endpoint
+      responses:
+        '200':
+          description: Prometheus text exposition format
+          content:
+            text/plain:
+              schema:
+                type: string
+        '403':
+          description: Forbidden from non-loopback caller
+  /api/health:
+    get:
+      summary: Application and database health status
+      responses:
+        '200':
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Database unavailable
+  /api/csrf:
+    get:
+      summary: Issue session CSRF token
+      responses:
+        '200':
+          description: CSRF token issued
+  /api/products:
+    get:
+      summary: List active storefront products and variants
+      responses:
+        '200':
+          description: Product catalog list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  products:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProductSummary'
+  /api/orders:
+    post:
+      summary: Create storefront order (COD, bank transfer, VNPAY, MoMo, ZaloPay)
+      security:
+        - csrfToken: []
+      responses:
+        '201':
+          description: Order created
+        '400':
+          description: Validation error
+        '409':
+          description: Stock, voucher, loyalty, or idempotency conflict
+  /api/payments/order-status:
+    get:
+      summary: Query payment status for an owned or signed-token order (uniform 401 when unauthenticated)
+      responses:
+        '200':
+          description: Order payment status
+        '401':
+          description: Authentication or valid signed token required
+  /api/payments/vnpay/ipn:
+    get:
+      summary: VNPAY server-to-server IPN callback (HMAC-SHA512 verified)
+      responses:
+        '200':
+          description: VNPAY RspCode JSON acknowledgement
+  /api/payments/bank_transfer/webhook:
+    post:
+      summary: Bank transfer reconciliation webhook (HMAC-SHA256 + timestamp required in production, max 50 txns/batch)
+      responses:
+        '200':
+          description: Reconciliation summary
+        '401':
+          description: Invalid signature or expired timestamp
+  /api/shipping/tracking/{orderNumber}:
+    post:
+      summary: Guest/customer shipment tracking lookup (token in POST body or X-Tracking-Token header)
+      parameters:
+        - name: orderNumber
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Shipment tracking details
+        '401':
+          description: Invalid tracking token
+  /api/rma/{rmaNumber}/lookup:
+    post:
+      summary: Token-gated RMA ticket lookup (token in POST body or Authorization Bearer / X-RMA-Token)
+      parameters:
+        - name: rmaNumber
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: RMA ticket details
+        '403':
+          description: Invalid RMA token
+  /api/customer/loyalty:
+    get:
+      summary: Customer GAERU Xu balance including pending MoMo refund locks
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Loyalty balance, lockedPoints, availableBalance, and ledger
+        '401':
+          description: Authentication required
+  /api/gaeru_ceo/orders/{id}:
+    patch:
+      summary: Admin order workflow transition (requires orders.write / payments.write)
+      security:
+        - sessionCookie: []
+        - csrfToken: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Order updated
+        '403':
+          description: Missing permission
+        '409':
+          description: Workflow state or refund precondition conflict
+  /api/gaeru_ceo/finance/receivables:
+    get:
+      summary: List unpaid orders and unsettled carrier COD receivables
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Paginated receivables list
+  /api/gaeru_ceo/cod-returns/intake:
+    post:
+      summary: Physical warehouse inspection of returned COD shipment (requires inventory.write + orders.write)
+      security:
+        - sessionCookie: []
+        - csrfToken: []
+      responses:
+        '200':
+          description: Intake recorded
+        '403':
+          description: Missing inventory.write or orders.write
+        '409':
+          description: Duplicate intake or paid/completed order

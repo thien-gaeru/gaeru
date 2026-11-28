@@ -251,6 +251,7 @@ function createCustomerCartRouter(pool) {
           [req.customerId]
         )).rows;
         await markLegacyCart(client,req,snapshot);
+        await client.query('UPDATE customers SET cart_revision = cart_revision + 1 WHERE id = $1', [req.customerId]);
         return snapshot;
       });
       res.json({ message: 'Đã đồng bộ giỏ hàng.', items: current });
@@ -311,6 +312,7 @@ function createCustomerCartRouter(pool) {
           [req.customerId]
         )).rows;
         await markLegacyCart(client,req,snapshot);
+        await client.query('UPDATE customers SET cart_revision = cart_revision + 1 WHERE id = $1', [req.customerId]);
         return snapshot;
       });
       res.json({ message: 'Đã hợp nhất giỏ hàng thành công.', items: merged });
@@ -357,6 +359,7 @@ function createCustomerCartRouter(pool) {
             [req.customerId, variantId, quantity]
           );
         }
+        await client.query('UPDATE customers SET cart_revision = cart_revision + 1 WHERE id = $1', [req.customerId]);
       });
       res.json({ message: 'Đã thêm vào giỏ hàng.' });
     } catch (e) {
@@ -370,10 +373,13 @@ function createCustomerCartRouter(pool) {
       return res.status(400).json({ error: 'Mã phiên bản không hợp lệ.' });
     }
     try {
-      await pool.query(
-        'DELETE FROM customer_cart_items WHERE customer_id=$1 AND variant_id=$2',
-        [req.customerId, req.params.variantId]
-      );
+      await withTransaction(pool, async client => {
+        await client.query(
+          'DELETE FROM customer_cart_items WHERE customer_id=$1 AND variant_id=$2',
+          [req.customerId, req.params.variantId]
+        );
+        await client.query('UPDATE customers SET cart_revision = cart_revision + 1 WHERE id = $1', [req.customerId]);
+      });
       res.json({ message: 'Đã xóa sản phẩm khỏi giỏ hàng.' });
     } catch (e) {
       next(e);
@@ -383,7 +389,10 @@ function createCustomerCartRouter(pool) {
   // DELETE /api/customer/cart: Xóa toàn bộ giỏ hàng
   router.delete('/', requireCsrf, async (req, res, next) => {
     try {
-      await pool.query('DELETE FROM customer_cart_items WHERE customer_id=$1', [req.customerId]);
+      await withTransaction(pool, async client => {
+        await client.query('DELETE FROM customer_cart_items WHERE customer_id=$1', [req.customerId]);
+        await client.query('UPDATE customers SET cart_revision = cart_revision + 1 WHERE id = $1', [req.customerId]);
+      });
       res.json({ message: 'Đã xóa toàn bộ giỏ hàng.' });
     } catch (e) {
       next(e);

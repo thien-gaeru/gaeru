@@ -435,31 +435,17 @@ async function recordSync(pool,channel,type,result,actor) {
 }
 const inFlightSyncLocks = new Set();
 
-async function withChannelSyncLock(pool, lockKey, fn) {
+async function withChannelSyncLock(_pool, lockKey, fn) {
+  // REM-068: Never hold a pooled PostgreSQL connection open across external marketplace HTTP requests.
+  // In-process Set guards local overlap; DB mutations acquire short transactional advisory locks inside withTransaction().
   if (inFlightSyncLocks.has(lockKey)) {
     throw fail('Kênh này đang có một tiến trình đồng bộ khác đang chạy. Vui lòng chờ hoàn tất.', 409);
   }
   inFlightSyncLocks.add(lockKey);
-  let lockClient = null;
-  let advisoryAcquired = false;
   try {
-    if (typeof pool?.connect === 'function') {
-      lockClient = await pool.connect();
-      const res = await lockClient.query('SELECT pg_try_advisory_lock(hashtext($1)) AS acquired', [lockKey]);
-      if (res?.rows?.[0]?.acquired === false) {
-        throw fail('Kênh này đang có một tiến trình đồng bộ khác đang chạy. Vui lòng chờ hoàn tất.', 409);
-      }
-      advisoryAcquired = Boolean(res?.rows?.[0]?.acquired);
-    }
     return await fn();
   } finally {
     inFlightSyncLocks.delete(lockKey);
-    if (lockClient) {
-      if (advisoryAcquired) {
-        await lockClient.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]).catch(() => {});
-      }
-      try { lockClient.release(); } catch (_) {}
-    }
   }
 }
 
@@ -468,19 +454,27 @@ async function syncMarketplaceOrders(pool, config, channel, { fetcher = fetch, a
     const record=await readRecord(pool,config,channel),creds=account.credentials(channel,record.data);
     const start=Math.floor(Date.now()/1000)-days*86400;const orders=await getConnector(channel).fetchOrders({...account.transportCredentials(channel,creds),timeFrom:start,createTimeFrom:start,createdAfter:new Date(start*1000).toISOString()},{fetcher});
     let syncedCount=0;
+    let anyStockChanged=false;
     try{
       for(const order of orders){
         if(!order.externalOrderId||!Array.isArray(order.items)||!order.items.length)throw fail('Sàn chưa trả đầy đủ chi tiết sản phẩm của đơn. Không ghi đơn thiếu dữ liệu.',502);
         const ingested=await withTransaction(pool,client=>ingestMarketplaceOrder(client,{channel,shopId:creds.shopId,order,autoDeductStock,actor}));
         if(ingested?.stock_deducted||ingested?.stock_reversed){
-          try{require('./cache').flushAllCache();}catch{}
-          try{require('./inventory-forecast').invalidateForecastCache('');}catch{}
+          anyStockChanged=true;
         }
         syncedCount++;
       }
     }catch(err){
+      if(anyStockChanged){
+        try{require('./cache').invalidateTags(['products','catalog','stock'],{immediate:true});}catch{}
+        try{require('./inventory-forecast').invalidateForecastCache('');}catch{}
+      }
       await recordSync(pool,channel,'sync_orders',{success:false,channel,syncedCount,failedCount:1,errorMessage:err?.message||'Lỗi đồng bộ đơn hàng từ sàn.'},actor).catch(()=>{});
       throw err;
+    }
+    if(anyStockChanged){
+      try{require('./cache').invalidateTags(['products','catalog','stock'],{immediate:true});}catch{}
+      try{require('./inventory-forecast').invalidateForecastCache('');}catch{}
     }
     const result={success:true,channel,syncedCount,autoDeductStock,windowDays:days};await recordSync(pool,channel,'sync_orders',result,actor);return result;
   });

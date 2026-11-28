@@ -1,0 +1,14 @@
+# /etc/cron.d/gaeru-backups (GAERU Mi 6 Production Backup & Restore Verification Schedule)
+# Installed root:root 0644 on Mi 6 host; uses streaming GPG backup without plaintext temp files.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+
+# Daily full PostgreSQL + media streaming GPG encrypted backup at 02:00 UTC+7 (19:00 UTC)
+0 19 * * * root /usr/local/sbin/gaeru-pg-backup.sh >> /var/log/gaeru-backup.log 2>&1
+
+# Sync encrypted archives offsite to Google Drive every 4 hours (RPO <= 4h)
+15 */4 * * * root /usr/local/sbin/gaeru-gdrive-sync.sh >> /var/log/gaeru-gdrive-sync.log 2>&1
+
+# Weekly automated dry-run signature & archive integrity verification (Sundays 21:00 UTC)
+0 21 * * 0 root /usr/local/sbin/gaeru-full-restore.sh --verify-only >> /var/log/gaeru-restore-verify.log 2>&1

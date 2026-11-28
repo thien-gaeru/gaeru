@@ -167,6 +167,7 @@ function attachTransactionalCacheInvalidation(pool) {
           client.__gaeruInTx = false;
           client.__gaeruDirtyCatalog = false;
           client.__gaeruDirtySettings = false;
+          client.__gaeruDirtySecurity = false;
           client.query = wrapClientQuery(client, baseClientQuery);
           if (typeof client.release === 'function') {
             const origRelease = client.release.bind(client);
@@ -174,6 +175,7 @@ function attachTransactionalCacheInvalidation(pool) {
               client.__gaeruInTx = false;
               client.__gaeruDirtyCatalog = false;
               client.__gaeruDirtySettings = false;
+              client.__gaeruDirtySecurity = false;
               return origRelease(...args);
             };
           }
@@ -199,6 +201,52 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   require('./cache').clearHtmlCacheOnly();
   attachTransactionalCacheInvalidation(pool);
   const app = express();
+  const logger = require('./lib/logger');
+  const httpMetrics = { requestsTotal: 0, errors5xxTotal: 0, startedAt: Date.now() };
+  app.use(logger.requestCorrelationMiddleware);
+  app.use((req, res, next) => {
+    httpMetrics.requestsTotal++;
+    res.on('finish', () => {
+      if (res.statusCode >= 500) httpMetrics.errors5xxTotal++;
+    });
+    next();
+  });
+  app.get('/metrics', (req, res) => {
+    const remoteAddr = String(req.socket?.remoteAddress || '');
+    const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+    if (!isLoopback) {
+      return res.status(403).set('Cache-Control', 'no-store').type('text/plain').send('Forbidden\n');
+    }
+    const mem = process.memoryUsage();
+    const uptimeSec = Math.floor(process.uptime());
+    const lines = [
+      '# HELP gaeru_uptime_seconds Process uptime in seconds',
+      '# TYPE gaeru_uptime_seconds gauge',
+      `gaeru_uptime_seconds ${uptimeSec}`,
+      '# HELP gaeru_process_rss_bytes Resident set size in bytes',
+      '# TYPE gaeru_process_rss_bytes gauge',
+      `gaeru_process_rss_bytes ${mem.rss}`,
+      '# HELP gaeru_heap_used_bytes V8 heap used in bytes',
+      '# TYPE gaeru_heap_used_bytes gauge',
+      `gaeru_heap_used_bytes ${mem.heapUsed}`,
+      '# HELP gaeru_http_requests_total Total HTTP requests handled by this worker',
+      '# TYPE gaeru_http_requests_total counter',
+      `gaeru_http_requests_total ${httpMetrics.requestsTotal}`,
+      '# HELP gaeru_http_errors_5xx_total Total HTTP 5xx responses returned by this worker',
+      '# TYPE gaeru_http_errors_5xx_total counter',
+      `gaeru_http_errors_5xx_total ${httpMetrics.errors5xxTotal}`,
+      '# HELP gaeru_pg_pool_total Total clients in PG pool',
+      '# TYPE gaeru_pg_pool_total gauge',
+      `gaeru_pg_pool_total ${Number(pool?.totalCount || 0)}`,
+      '# HELP gaeru_pg_pool_idle Idle clients in PG pool',
+      '# TYPE gaeru_pg_pool_idle gauge',
+      `gaeru_pg_pool_idle ${Number(pool?.idleCount || 0)}`,
+      '# HELP gaeru_pg_pool_waiting Waiting callers in PG pool',
+      '# TYPE gaeru_pg_pool_waiting gauge',
+      `gaeru_pg_pool_waiting ${Number(pool?.waitingCount || 0)}`
+    ];
+    res.set('Cache-Control', 'no-store').type('text/plain; version=0.0.4; charset=utf-8').send(lines.join('\n') + '\n');
+  });
   app.use(require('./lib/readiness-gate').createReadinessMiddleware({
     dbProbe: pool && typeof pool.query === 'function' ? () => pool.query('SELECT 1') : null,
     dbProbeCacheMs: Number.isFinite(Number(config?.READINESS_DB_CACHE_MS))
@@ -871,23 +919,22 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
       const isSyntaxOrBody = error instanceof SyntaxError || error.type === 'entity.parse.failed' || status === 413 || !error.message;
       return res.status(status).json({ error: status === 413 ? "Dữ liệu gửi lên quá lớn." : (isSyntaxOrBody ? "Yêu cầu không hợp lệ." : error.message) });
     }
-    const sanitizeErrorMessage = (msg) => {
-      if (!msg || typeof msg !== 'string') return '';
-      return msg
-        .replace(/(?:password|secret|token|key|authorization|bearer)[=:\s]+[^\s,;&]+/gi, '[REDACTED]')
-        .replace(/postgres(?:ql)?:\/\/[^\s@]+@[^\s\/]+/gi, 'postgres://[REDACTED]@[HOST]');
-    };
     const isProd = (config?.NODE_ENV || process.env.NODE_ENV) === 'production';
-    console.error("Request failed:", {
+    logger.emitLog('error', 'http.request_failed', {
+      requestId: req?.requestId || null,
+      traceId: req?.traceId || null,
       method: req?.method || 'UNKNOWN',
       path: String(req?.originalUrl || req?.url || '').split('?')[0],
       name: error.name || 'Error',
       code: error.code || 'INTERNAL_ERROR',
-      message: isProd ? sanitizeErrorMessage(error.message) : error.message,
+      message: error.message || '',
       ...(isProd ? {} : { stack: error.stack })
     });
-    const isAdminAuthenticated = Boolean(req && (req.admin || req.session?.admin));
-    res.status(500).json({ error: isAdminAuthenticated ? ("Lỗi hệ thống: " + sanitizeErrorMessage(error.message)) : "Đã xảy ra lỗi hệ thống. Vui lòng thử lại sau." });
+    // REM-064: Never echo raw internal/SQL error messages to any client (including staff); return generic message + requestId
+    res.status(500).json({
+      error: "Đã xảy ra lỗi hệ thống. Vui lòng thử lại sau.",
+      requestId: req?.requestId || null
+    });
   });
 
   return app;

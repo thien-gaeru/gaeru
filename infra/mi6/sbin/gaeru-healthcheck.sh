@@ -7,7 +7,26 @@ unset LD_PRELOAD
 LOG=/var/log/gaeru-health.log
 EVENTLOG=/var/log/gaeru-health-events.log
 STATEFILE=/var/run/gaeru-health-state
-INTERVAL=300
+ALERT_TS_FILE=/var/run/gaeru-health-alert-ts
+INTERVAL="${GAERU_HEALTH_INTERVAL:-60}"
+ALERT_WEBHOOK_URL="${GAERU_ALERT_WEBHOOK_URL:-}"
+ALERT_COOLDOWN_SEC="${GAERU_ALERT_COOLDOWN_SEC:-300}"
+
+send_alert_webhook() {
+    local status="$1" message="$2" now last_ts payload
+    [ -n "$ALERT_WEBHOOK_URL" ] || return 0
+    now="$(date +%s)"
+    last_ts="$(cat "$ALERT_TS_FILE" 2>/dev/null || echo 0)"
+    case "$last_ts" in ''|*[!0-9]*) last_ts=0 ;; esac
+    if [ "$status" = "ALERT" ] && [ $((now - last_ts)) -lt "$ALERT_COOLDOWN_SEC" ]; then
+        return 0
+    fi
+    payload="$(printf '{"service":"gaeru-mi6","status":"%s","message":"%s","ts":"%s"}' \
+        "$status" "$(printf '%s' "$message" | tr '"' "'" | tr '\n' ' ')" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')")"
+    if curl -fsS -m 5 -X POST -H 'Content-Type: application/json' -d "$payload" "$ALERT_WEBHOOK_URL" >/dev/null 2>&1; then
+        printf '%s\n' "$now" > "$ALERT_TS_FILE"
+    fi
+}
 
 has_job() {
     initctl status "$1" 2>/dev/null | grep -q 'start/running'
@@ -119,13 +138,18 @@ check_once() {
             fi
         fi
 
-        http=$(curl -sS -m 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/health 2>/dev/null || echo 000)
+        http=$(curl -sS -m 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/readyz 2>/dev/null || echo 000)
         [ -n "$http" ] || http=000
+        api_http=$(curl -sS -m 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/health 2>/dev/null || echo 000)
+        [ -n "$api_http" ] || api_http=000
         if [ "$node_app_disabled" -eq 0 ] && [ "$http" != "200" ]; then
-            problems="${problems}${problems:+,}web_health_${http}"
+            problems="${problems}${problems:+,}web_readyz_${http}"
+        fi
+        if [ "$node_app_disabled" -eq 0 ] && [ "$api_http" != "200" ]; then
+            problems="${problems}${problems:+,}api_health_${api_http}"
         fi
     else
-        http=$(curl -sS -m 4 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/health 2>/dev/null || echo 000)
+        http=$(curl -sS -m 4 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/readyz 2>/dev/null || echo 000)
         [ -n "$http" ] || http=000
     fi
 
@@ -197,6 +221,7 @@ check_once() {
         if command -v logger >/dev/null 2>&1; then
             logger -t gaeru-health "$line" 2>/dev/null || true
         fi
+        send_alert_webhook "$state" "$line"
         printf '%s\n' "$state" > "$STATEFILE"
     fi
 }

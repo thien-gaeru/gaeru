@@ -349,19 +349,19 @@ class MetricsCollector:
             return self.cached_http
         self.cached_http_t = now
         res = {}
-        for name, url in [("3000", "http://127.0.0.1:3000/health"), ("8080", "http://127.0.0.1:8080/"), ("80", "http://127.0.0.1:80/")]:
+        for name, url in [("3000", "http://127.0.0.1:3000/readyz"), ("8080", "http://127.0.0.1:8080/"), ("80", "http://127.0.0.1:80/")]:
             try:
                 req = urllib.request.urlopen(url, timeout=1.2)
                 res[name] = req.getcode()
                 req.close()
-            except Exception:
+            except urllib.error.HTTPError as http_err:
+                res[name] = int(getattr(http_err, "code", 500) or 500)
                 try:
-                    port = int(name)
-                    sock = socket.create_connection(("127.0.0.1", port), timeout=0.6)
-                    sock.close()
-                    res[name] = 200
+                    http_err.close()
                 except Exception:
-                    res[name] = 0
+                    pass
+            except Exception:
+                res[name] = 0
         self.cached_http = res
         return res
 
@@ -924,15 +924,19 @@ class ScreenDaemon:
         reg = MirGraphicsRegion()
         if not mir.mir_buffer_stream_get_graphics_region(self.mir_bs, ctypes.byref(reg)):
             return False
-        if not reg.vaddr:
+        if not reg.vaddr or reg.height <= 0 or reg.stride <= 0:
             return False
+        max_dest_bytes = int(reg.stride) * int(reg.height)
         if c_stride == reg.stride:
-            ctypes.memmove(reg.vaddr, (ctypes.c_char * len(raw)).from_buffer(raw), len(raw))
+            copy_bytes = min(len(raw), max_dest_bytes)
+            if copy_bytes > 0:
+                ctypes.memmove(reg.vaddr, (ctypes.c_char * copy_bytes).from_buffer(raw), copy_bytes)
         else:
             row_bytes = min(c_stride, reg.stride)
             c_buf = (ctypes.c_char * len(raw)).from_buffer(raw)
             ptr = ctypes.addressof(c_buf)
-            for y in range(min(H, reg.height)):
+            max_rows = min(H, reg.height, len(raw) // c_stride if c_stride > 0 else 0)
+            for y in range(max_rows):
                 ctypes.memmove(reg.vaddr + y * reg.stride, ptr + y * c_stride, row_bytes)
         mir.mir_buffer_stream_swap_buffers_sync(self.mir_bs)
         return True

@@ -273,8 +273,11 @@ async function getReorderSettingsMap(pool, warehouseId = null) {
     }
     return map;
   } catch (err) {
-    // If table not migrated yet in some test harnesses
-    return new Map();
+    // REM-070: Only tolerate missing-table (42P01) in unmigrated test harnesses; never swallow transient DB errors into cache
+    if (err && err.code === '42P01') {
+      return new Map();
+    }
+    throw err;
   }
 }
 

@@ -36,13 +36,31 @@ async function receiveChunk(client, { thread, isAdmin, meta, buffer, detectType,
       FOR UPDATE SKIP LOCKED
     )
     RETURNING content`)).rows;
+  const { onTransactionCommit } = require('../db');
+  const staleStageIds = [];
   for (const row of expiredRows) {
     try {
       const stale = parseStage(row.content);
-      if (stale?.id) void local.removeStage(stale.id).catch(() => {});
+      if (stale?.id) staleStageIds.push(stale.id);
     } catch {}
   }
-  if (stageToDisk) void local.pruneExpiredStages?.(15 * 60 * 1000).catch(() => {});
+  if (staleStageIds.length > 0) {
+    const cleanupExpiredStages = async () => {
+      for (const stageId of staleStageIds) {
+        await local.removeStage(stageId).catch(() => {});
+      }
+    };
+    if (Array.isArray(commitTasks)) {
+      commitTasks.push(cleanupExpiredStages);
+    } else {
+      onTransactionCommit(client, cleanupExpiredStages);
+    }
+  }
+  if (stageToDisk) {
+    const pruneFn = () => local.pruneExpiredStages?.(15 * 60 * 1000).catch(() => {});
+    if (Array.isArray(commitTasks)) commitTasks.push(pruneFn);
+    else onTransactionCommit(client, pruneFn);
+  }
   // Never return an oversized pre-upgrade bytea into the Node heap.
   let state = (await client.query(`SELECT id,thread_id,sender,request_key,file_name,mime_type,
     total_bytes,total_chunks,received_chunks,chunk_hashes,completed_file_id,

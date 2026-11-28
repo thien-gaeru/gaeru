@@ -18,9 +18,8 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 async function consumeCustomerCart(client,customerId,items,source) {
   if (!customerId || source === "direct") return;
   if (!source) {
-    // Preserve existing API clients' post-order behavior.
+    // Preserve existing API clients' post-order behavior while bumping cart_revision (REM-070).
     await client.query("DELETE FROM customer_cart_items WHERE customer_id = $1 AND variant_id = ANY($2::uuid[])",[customerId,items.map(i=>i.id)]);
-    return;
   } else {
     await client.query("SELECT id FROM customers WHERE id=$1 FOR UPDATE",[customerId]);
     const ids=items.map(i=>i.id), quantities=items.map(i=>i.quantity);
@@ -2232,9 +2231,21 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       ];
       const image = signatures.find((entry) => entry.type === req.file.mimetype && entry.valid);
       if (!image) return res.status(400).json({ error: "Nội dung tệp không khớp định dạng ảnh được phép." });
-      const uploaded=await require('./lib/stored-media').storeUpload('products',req.file.buffer,req.file.mimetype,pool);
-      const saved=await withTransaction(pool,async client=>{const row=(await client.query('INSERT INTO catalog_images(content,mime_type) VALUES($1,$2) RETURNING id',[uploaded.content,uploaded.mimeType])).rows[0];await audit(client,{actor:req.admin,action:'catalog.image.upload',entityType:'product_image',entityId:row.id,metadata:{size:uploaded.byteSize,type:uploaded.mimeType}});return row;});
-      res.status(201).json({imageUrl:'/api/catalog-images/'+saved.id});
+      const storedMedia = require('./lib/stored-media');
+      const uploaded = await storedMedia.storeUpload('products', req.file.buffer, req.file.mimetype, pool);
+      let saved;
+      try {
+        saved = await withTransaction(pool, async client => {
+          const row = (await client.query('INSERT INTO catalog_images(content,mime_type) VALUES($1,$2) RETURNING id', [uploaded.content, uploaded.mimeType])).rows[0];
+          await audit(client, { actor: req.admin, action: 'catalog.image.upload', entityType: 'product_image', entityId: row.id, metadata: { size: uploaded.byteSize, type: uploaded.mimeType } });
+          return row;
+        });
+      } catch (dbErr) {
+        // REM-072: Roll back disk artifact when DB transaction fails after storeUpload()
+        await storedMedia.removeUploadedMedia(uploaded.content).catch(() => {});
+        throw dbErr;
+      }
+      res.status(201).json({ imageUrl: '/api/catalog-images/' + saved.id });
     } catch (error) {
       next(error);
     }
@@ -2242,7 +2253,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
 
   router.get("/gaeru_ceo/customers", requirePermission("customers.read"), async (req, res, next) => {
     try {
-      await require("./account-retention").lockExpiredJunkAccounts(pool).catch(() => {});
+      // REM-073: Keep GET /customers side-effect-free (expired junk locks run via startRetentionWorker)
       const query = String(req.query.q || "").trim().slice(0, 100);
       const requestedPage = Number.parseInt(req.query.page || "1", 10);
       if (!Number.isInteger(requestedPage) || requestedPage < 1) {
@@ -2867,18 +2878,38 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         return changed;
       });
       if (target === 'completed') {
-        try {
-          const { autoIssueForOrder } = require('./misa-einvoice');
-          for (const order of result) {
-            if (order.status === 'completed' && order.paymentStatus === 'paid') {
-              await autoIssueForOrder(pool, config, order.id, { fetcher: misaFetcher });
-            }
-          }
-        } catch (misaErr) {
-          console.error('MISA auto-issue error in bulk:', misaErr.message);
+        // REM-073: Offload bulk MISA e-invoice calls off the synchronous HTTP request lifecycle (bounded async background sweep)
+        const completedPaidIds = result
+          .filter((order) => order && order.status === 'completed' && order.paymentStatus === 'paid')
+          .map((order) => order.id);
+        if (completedPaidIds.length > 0) {
+          setImmediate(() => {
+            const { autoIssueForOrder } = require('./misa-einvoice');
+            (async () => {
+              const CONCURRENCY = 4;
+              let idx = 0;
+              const runNext = async () => {
+                while (idx < completedPaidIds.length) {
+                  const orderId = completedPaidIds[idx++];
+                  try {
+                    await autoIssueForOrder(pool, config, orderId, { fetcher: misaFetcher });
+                  } catch (misaErr) {
+                    require('./lib/logger').emitLog('warn', 'misa.bulk_auto_issue_failed', { orderId, message: misaErr?.message || '' });
+                  }
+                }
+              };
+              await Promise.all(Array.from({ length: Math.min(CONCURRENCY, completedPaidIds.length) }, runNext));
+            })().catch(() => {});
+          });
         }
       }
-      invalidateTags(['orders', 'stock']);
+      invalidateTags(['orders', 'stock', 'finance']);
+      try {
+        const sse = require('./realtime-sse');
+        for (const ord of result) {
+          sse.publishAdminEvent('order:update', { orderId: ord.id, orderNumber: ord.orderNumber, status: ord.status, paymentStatus: ord.paymentStatus });
+        }
+      } catch (_) {}
       res.json({orders:result,targetStatus:target,message:'Đã cập nhật '+result.length+' đơn hàng.'});
     }catch(error){next(error);}
   });
