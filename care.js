@@ -264,7 +264,8 @@
       list.innerHTML = data.requests.map(caseHtml).join('') || '<p>Chưa có yêu cầu ở trang này.</p>';
     } else {
       for (const r of data.requests) {
-        let article = list.querySelector('[data-case="' + r.id + '"]');
+        const safeCaseId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(String(r.id || '')) : String(r.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        let article = list.querySelector('[data-case="' + safeCaseId + '"]');
         if (!article) {
           if (!list.querySelector('[data-case]')) list.innerHTML = '';
           list.insertAdjacentHTML('afterbegin', caseHtml(r));

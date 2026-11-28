@@ -1,5 +1,12 @@
 # BIÊN BẢN NGHIỆM THU CHÍNH THỨC TOÀN DIỆN HỆ THỐNG GAERU (08/11/2026)
 
+> **[LƯU TRỮ LỊCH SỬ — HISTORICAL PRE-MI6 SNAPSHOT]**
+> Tài liệu này lưu lại biên bản nghiệm thu thời điểm `08/11/2026` khi hệ thống còn sử dụng Hostinger/PM2 và phiên bản Node `22–25`. Hạ tầng sản xuất hiện tại đã chuyển sang **Xiaomi Mi 6 (Node.js 26 LTS + PostgreSQL 19.0)** với triển khai nguyên tử không ghi đè tại chỗ; vui lòng xem các tài liệu hiện hành:
+> - Quy trình sự cố & rollback: [`docs/incident-runbook.md`](incident-runbook.md)
+> - Quy trình sao lưu & phục hồi thảm họa: [`docs/disaster-recovery-runbook.md`](disaster-recovery-runbook.md)
+> - Triển khai & hoàn nguyên Mi 6: `scripts/sync-to-mi6.ps1`, `scripts/rollback-mi6.ps1`
+> - Chuẩn bất biến kế toán trên production (`GAERU_ENFORCE_FISCAL_IMMUTABILITY=true` mặc định khi `NODE_ENV=production`) đã thay thế hành vi xóa không ràng buộc cũ trên môi trường production.
+
 - **Ngày nghiệm thu:** 08/11/2026 (02:38 GMT+7)
 - **Dự án:** GAERU Independent E-commerce & Enterprise Management Platform
 - **Kho lưu trữ:** `https://github.com/thien-gaeru/gaeru.git`

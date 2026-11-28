@@ -52,32 +52,6 @@ test("requires complete HTTPS configuration for VNPAY", () => {
     VNPAY_HASH_SECRET: "sandbox-secret",
     VNPAY_PAYMENT_URL: "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html"
   });
-
-  test("loads complete SMTP settings without requiring VNPAY", () => {
-    const base = {
-      DATABASE_URL: "postgres://localhost/gaeru",
-      SESSION_SECRET: "a-session-secret-with-at-least-32-chars",
-      ADMIN_USERNAME: "manager",
-      ADMIN_PASSWORD_HASH: bcrypt.hashSync("test-password", 4)
-    };
-    const config = loadConfig({
-      ...base,
-      PUBLIC_BASE_URL: "https://store.example",
-      SMTP_HOST: "smtp.example.com",
-      SMTP_PORT: "587",
-      SMTP_SECURE: "false",
-      SMTP_USER: "mailer",
-      SMTP_PASSWORD: "mail-secret",
-      SMTP_FROM: "support@example.com"
-    });
-    assert.equal(config.vnpay, null);
-    assert.equal(config.smtp.secure, false);
-    assert.equal(config.smtp.publicBaseUrl, "https://store.example");
-    assert.throws(() => loadConfig({
-      ...base,
-      SMTP_HOST: "smtp.example.com"
-    }), /SMTP_HOST.*PUBLIC_BASE_URL/);
-  });
   assert.equal(config.vnpay.returnUrl, "https://store.example/api/payments/vnpay/return");
   assert.equal(config.vnpay.paymentUrl, "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html");
   assert.throws(() => loadConfig({
@@ -94,6 +68,32 @@ test("requires complete HTTPS configuration for VNPAY", () => {
     VNPAY_HASH_SECRET: "sandbox-secret",
     VNPAY_PAYMENT_URL: "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html"
   }), /HTTPS/);
+});
+
+test("loads complete SMTP settings without requiring VNPAY", () => {
+  const base = {
+    DATABASE_URL: "postgres://localhost/gaeru",
+    SESSION_SECRET: "a-session-secret-with-at-least-32-chars",
+    ADMIN_USERNAME: "manager",
+    ADMIN_PASSWORD_HASH: bcrypt.hashSync("test-password", 4)
+  };
+  const config = loadConfig({
+    ...base,
+    PUBLIC_BASE_URL: "https://store.example",
+    SMTP_HOST: "smtp.example.com",
+    SMTP_PORT: "587",
+    SMTP_SECURE: "false",
+    SMTP_USER: "mailer",
+    SMTP_PASSWORD: "mail-secret",
+    SMTP_FROM: "support@example.com"
+  });
+  assert.equal(config.vnpay, null);
+  assert.equal(config.smtp.secure, false);
+  assert.equal(config.smtp.publicBaseUrl, "https://store.example");
+  assert.throws(() => loadConfig({
+    ...base,
+    SMTP_HOST: "smtp.example.com"
+  }), /SMTP_HOST.*PUBLIC_BASE_URL/);
 });
 
 test('Turnstile requires both keys and an HTTPS public origin',()=>{const base={DATABASE_URL:'postgres://localhost/gaeru',SESSION_SECRET:'a-session-secret-with-at-least-32-chars',ADMIN_USERNAME:'manager',ADMIN_PASSWORD_HASH:bcrypt.hashSync('test-password',4)};assert.throws(()=>loadConfig({...base,TURNSTILE_SITE_KEY:'site'}),/TURNSTILE/);assert.throws(()=>loadConfig({...base,TURNSTILE_SITE_KEY:'site',TURNSTILE_SECRET_KEY:'secret'}),/PUBLIC_BASE_URL/);const config=loadConfig({...base,TURNSTILE_SITE_KEY:'site',TURNSTILE_SECRET_KEY:'secret',PUBLIC_BASE_URL:'https://gaeru.com'});assert.equal(config.TURNSTILE_SITE_KEY,'site');});

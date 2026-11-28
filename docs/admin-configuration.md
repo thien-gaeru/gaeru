@@ -10,7 +10,7 @@ MISA: chỉ lưu cấu hình và chứng từ nội bộ; kiểm tra kết nối
 
 Bảo mật hệ thống: chỉnh thời gian không hoạt động 5–60 phút và phiên tối đa 1–8 giờ, áp dụng phía máy chủ ở yêu cầu tiếp theo. Polling thông báo/CARE/đơn hàng/tổng quan/chat không kéo dài phiên. Hiển thị trạng thái Turnstile và email; khóa CAPTCHA/mã hóa vẫn quản lý tại máy chủ.
 
-Thông báo: người dùng tự bấm cấp quyền trình duyệt; âm thanh là tùy chọn trên từng thiết bị. Không xin quyền tự động. Chỉ báo công việc mới sau lần tải đầu, nội dung thông báo hệ điều hành không chứa tên khách hay chi tiết hồ sơ. Cập nhật hoạt động khi quản trị mở, kể cả tab nền tùy chính sách trình duyệt. Không phải Web Push khi đã đóng trang; chưa triển khai VAPID, push subscription và tác vụ gửi nền. Trình duyệt/thiết bị có thể chặn thông báo hoặc âm thanh.
+Thông báo: người dùng tự bấm cấp quyền trình duyệt; âm thanh là tùy chọn trên từng thiết bị và chỉ mở khóa `AudioContext` sau tương tác người dùng. Chỉ báo công việc mới sau lần tải đầu, nội dung thông báo hệ điều hành không chứa tên khách hay chi tiết nhạy cảm. Hệ thống đã triển khai VAPID Web Push nền (`src/web-push.js`, `admin/notification-worker.js`, `admin/notifications.js`) với đăng ký/hủy subscription theo phiên quản trị, phát tán giới hạn đồng thời và nút gửi thử nghiệm; khi không cấu hình khóa VAPID hoặc người dùng từ chối quyền, hệ thống tự động hoạt động ở chế độ thông báo trong tab đang mở.
 
 Tài liệu nhà cung cấp:
 - https://sandbox.vnpayment.vn/apis/docs/thanh-toan-pay/pay.html

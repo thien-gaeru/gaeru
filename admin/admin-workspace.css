@@ -1,10 +1,10 @@
 
 /* GAERU workspace: original interface inspired by clear hierarchy and grouped controls. */
-.admin-shell{--workspace-border:#e5e5ea;--workspace-muted:#71717a;--workspace-bg:#f5f5f7;background:var(--workspace-bg)}
+.admin-shell{--workspace-border:#e5e5ea;--workspace-muted:#52525b;--workspace-bg:#f5f5f7;background:var(--workspace-bg)}
 .admin-content{padding:36px clamp(24px,4vw,64px) 64px;max-width:1640px;min-width:0}
 .admin-content .topbar{padding-bottom:26px;margin-bottom:0;border-bottom:1px solid var(--workspace-border);align-items:flex-start}
 .admin-content .topbar h1{font-size:clamp(28px,3vw,38px);letter-spacing:-.045em;line-height:1.2;margin:0}
-.admin-content .topbar .eyebrow{font-size:10px;letter-spacing:.13em;color:#86868b;margin-bottom:12px}
+.admin-content .topbar .eyebrow{font-size:10px;letter-spacing:.13em;color:#52525b;margin-bottom:12px}
 .admin-section-description{max-width:640px;margin-top:12px;font-size:13px;line-height:1.7}
 .admin-view-state{min-height:0;margin:0}.admin-view-state:not(:empty){padding:14px 0}
 .admin-content .view-panel{padding-top:26px;min-width:0}

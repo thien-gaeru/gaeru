@@ -125,7 +125,7 @@
       const titleEl=root.querySelector('[data-chat-active-folder-title]');
       if(titleEl)titleEl.textContent=FOLDER_NAMES[chatFilter]||'Tất cả';
 
-      const d=await admin.request('/api/gaeru_ceo/shopping-chat?page='+page+'&status='+chatFilter);
+      const d=await admin.request('/api/gaeru_ceo/shopping-chat?page='+encodeURIComponent(page)+'&status='+encodeURIComponent(chatFilter));
       const counts={
         open:d.openCount||0,
         closed:d.closedCount||0,
@@ -249,7 +249,7 @@
         try{
           await client.refresh();
           if(!client.thread)throw Error('Hãy tải hội thoại trước.');
-          await admin.request('/api/gaeru_ceo/shopping-chat/'+selected+'/status',{method:'PUT',body:JSON.stringify({status:status.dataset.chatStatus,version:client.thread.version})});
+          await admin.request('/api/gaeru_ceo/shopping-chat/'+encodeURIComponent(selected)+'/status',{method:'PUT',body:JSON.stringify({status:status.dataset.chatStatus,version:client.thread.version})});
           await client.refresh();
           await load();
           const stEl=root.querySelector('[data-admin-chat-status]');

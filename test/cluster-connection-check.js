@@ -3,6 +3,9 @@
 const { Client } = require('pg');
 
 async function checkSync() {
+  if (process.env.ALLOW_LIVE_CLUSTER_PROBE !== '1') {
+    throw new Error('Blocked by default: set ALLOW_LIVE_CLUSTER_PROBE=1 together with PC_DB_URL and MI6_DB_URL to run live cluster sync check.');
+  }
   const pcUrl = process.env.PC_DB_URL || process.env.DATABASE_URL;
   const mi6Url = process.env.MI6_DB_URL;
   if (!pcUrl || !mi6Url) throw new Error('Missing PC_DB_URL/DATABASE_URL or MI6_DB_URL');
@@ -81,4 +84,11 @@ async function checkSync() {
   await mi6.end();
 }
 
-checkSync().catch(console.error);
+if (require.main === module) {
+  checkSync().catch((err) => {
+    console.error(err.message || err);
+    process.exit(1);
+  });
+}
+
+module.exports = { checkSync };

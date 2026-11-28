@@ -852,7 +852,7 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
 
   app.use(require('./cache').smartPageCache());
   app.use(require('./product-guides').createProductGuidePages(pool));
-  app.get(['/dang-ky-bao-hanh','/dang-ky-bao-hanh/','/warranty-activation.html'],(_req,res)=>{res.set('Cache-Control','no-store').type('html').send(require('./clean-routes').readHtmlTemplate('warranty-activation.html'));});
+  app.get(['/dang-ky-bao-hanh','/dang-ky-bao-hanh/','/warranty-activation.html'],(_req,res)=>{res.set({'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow'}).type('html').send(require('./clean-routes').readHtmlTemplate('warranty-activation.html'));});
   app.get(['/doi-tra','/doi-tra/'],(_req,res)=>res.redirect(302,'/tra-cuu-don-hang#rma-section'));
   app.get(['/chinh-sach/khieu-nai','/chinh-sach/khieu-nai/'],(_req,res)=>res.redirect(301,'/khieu-nai'));
   app.get(['/account','/account/'],(req,res)=>{const idx=req.originalUrl.indexOf('?');res.redirect(302,'/tai-khoan'+(idx>=0?req.originalUrl.slice(idx):''));});
@@ -867,7 +867,7 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
     } catch {return res.set('Cache-Control','no-store').sendStatus(404);}
     const publicFiles=require('./public-files');
     const isFile=pathname==='/' || publicFiles.has(pathname.slice(1));
-    const isAsset=pathname==='/assets/data/vietnam-addresses.json' || (pathname.startsWith('/assets/') || pathname.startsWith('/public/')) && /\.(?:png|jpe?g|webp|gif|svg|ico|avif|woff2?|ttf|mp4|webm|pdf)$/i.test(pathname);
+    const isAsset=pathname==='/assets/data/vietnam-addresses.json' || (pathname.startsWith('/assets/') || pathname.startsWith('/public/')) && /\.(?:png|jpe?g|webp|gif|svg|ico|avif|woff2?|ttf|mp4|webm|vtt|pdf)$/i.test(pathname);
     if(!isFile&&!isAsset){
       if((req.method==='GET'||req.method==='HEAD')&&!pathname.startsWith('/api/')&&!pathname.startsWith('/gaeru_ceo')&&!/\.[a-z0-9]{1,8}$/i.test(pathname)&&!pathname.startsWith('/.')&&req.accepts(['html','json'])==='html'){
         return res.status(404).set('Cache-Control','no-store').set('X-Robots-Tag','noindex').type('html').send(require('./error-pages').renderStorefrontErrorHtml({status:404}));
@@ -883,7 +883,10 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
     dotfiles: "deny",
     index: "index.html",
     setHeaders(res, file) {
-      if (/-[0-9a-f]{8,32}\.(?:js|css|webp|png|jpe?g|woff2?|avif)$/i.test(file)) {
+      if (/\.vtt$/i.test(file)) {
+        res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      } else if (/-[0-9a-f]{8,32}\.(?:js|css|webp|png|jpe?g|woff2?|avif)$/i.test(file)) {
         res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
       } else if (/\.(?:js|css|webp|png|jpe?g|woff2?)$/i.test(file)) {
         res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');

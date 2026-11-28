@@ -32,7 +32,7 @@
   return {title:first[0], intro:first.slice(1).join(' '), highlights:points, specs, photos,
    chapters:chapters.map(([title, ...copy]) => [title, copy.join(' ')])};
  }
- const g1ConnectionPhoto = '/api/catalog-images/4f759b58-91af-4113-907d-ca10a6e57feb';
+ const g1FallbackPhoto = '/assets/products/g1-ultra-clean.webp';
  function g1StoryImages(hero, urls) {
   const gallery = new Map();
   for (const url of urls) {
@@ -41,9 +41,9 @@
    if (file === hero || /^\/assets\/products\/g1-ultra(?:-clean|-874bf1d3db77(?:-display-[\w-]+)?)?\.(?:png|webp|avif)$/.test(file)) continue;
    if (!gallery.has(file)) gallery.set(file, url);
   }
-  const cables = gallery.get(g1ConnectionPhoto);
-  gallery.delete(g1ConnectionPhoto);
-  return [hero, cables, ...gallery.values()];
+  const rest = [...gallery.values()];
+  const cables = rest.length ? rest.shift() : g1FallbackPhoto;
+  return [hero, cables, ...rest];
  }
  function render(product){
  const isP01 = product.slug === 'gaeru-p01';

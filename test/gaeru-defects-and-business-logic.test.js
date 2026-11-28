@@ -511,15 +511,6 @@ test('GAERU-006: Sequential discount cap (Combo -> Voucher -> GAERU Xu) prevents
     accessKey: 'access_test_123',
     secretKey: 'secret_test_1234567890'
   });
-  await pool.query(
-    "INSERT INTO store_settings (setting_key, setting_value) VALUES ('shipping_rates', $1::jsonb) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
-    [JSON.stringify({ 'Hà Nội': 30000, 'Toàn quốc': 30000 })]
-  );
-  await pool.query(
-    "INSERT INTO store_settings (setting_key, setting_value) VALUES ('shipping_rates', $1::jsonb) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
-    [JSON.stringify({ 'Hà Nội': 30000, 'Toàn quốc': 30000 })]
-  );
-
   // Seed shipping fee config: Hà Nội = 30,000đ (free over 5,000,000đ); Đà Nẵng = 0đ (when free threshold = 0 in test 6C/6D)
   await pool.query(
     `INSERT INTO store_settings (setting_key, setting_value)

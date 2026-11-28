@@ -526,7 +526,35 @@ function checkSignals() {
   }
 }
 
-function shutdownGracefully() {
+const GRACEFUL_SHUTDOWN_WAIT_MS = Number(process.env.WATCHDOG_GRACEFUL_TIMEOUT_MS || 8000);
+
+async function terminateProcessGracefully(proc, label, {
+  timeoutMs = GRACEFUL_SHUTDOWN_WAIT_MS,
+  checkAlive = isPidAlive,
+  forceKill = killProcessTree
+} = {}) {
+  if (!proc || !proc.pid) return;
+  const pid = proc.pid;
+  log(`Gửi tín hiệu dừng mềm (SIGTERM) cho ${label} PID ${pid}...`);
+  try {
+    if (typeof proc.kill === 'function') proc.kill('SIGTERM');
+    else process.kill(pid, 'SIGTERM');
+  } catch (_) {}
+
+  const deadline = Date.now() + Math.max(200, timeoutMs);
+  while (Date.now() < deadline) {
+    if (proc.exitCode !== null && proc.exitCode !== undefined) return;
+    if (!checkAlive(pid)) return;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+
+  if ((proc.exitCode === null || proc.exitCode === undefined) && checkAlive(pid)) {
+    log(`${label} PID ${pid} chưa thoát sau ${timeoutMs}ms — buộc dừng process tree.`, 'WARN');
+    forceKill(pid);
+  }
+}
+
+async function shutdownGracefully() {
   if (isShuttingDown) return;
   isShuttingDown = true;
   log('Supervisor đang đóng kết nối và dọn dẹp tài nguyên...');
@@ -534,15 +562,10 @@ function shutdownGracefully() {
   if (healthTimer) clearInterval(healthTimer);
   if (signalTimer) clearInterval(signalTimer);
 
-  if (childProcess && childProcess.pid) {
-    log(`Dừng tiến trình con PID ${childProcess.pid}...`);
-    killProcessTree(childProcess.pid);
-  }
-
-  if (cloudflaredProcess && cloudflaredProcess.pid) {
-    log(`Dừng Cloudflare Tunnel PID ${cloudflaredProcess.pid}...`);
-    killProcessTree(cloudflaredProcess.pid);
-  }
+  await Promise.all([
+    terminateProcessGracefully(childProcess, 'tiến trình con'),
+    terminateProcessGracefully(cloudflaredProcess, 'Cloudflare Tunnel')
+  ]);
 
   try { if (fs.existsSync(PID_FILE)) fs.unlinkSync(PID_FILE); } catch (_) {}
   try { if (fs.existsSync(SERVER_PID_FILE)) fs.unlinkSync(SERVER_PID_FILE); } catch (_) {}
@@ -552,31 +575,35 @@ function shutdownGracefully() {
   process.exit(0);
 }
 
-process.on('SIGINT', shutdownGracefully);
-process.on('SIGTERM', shutdownGracefully);
-process.on('uncaughtException', (err) => {
-  log(`Lỗi ngoại lệ chưa xử lý trong Supervisor: ${err.stack || err.message}`, 'ERROR');
-});
-process.on('unhandledRejection', (reason) => {
-  log(`Unhandled rejection trong Supervisor: ${reason}`, 'ERROR');
-});
+if (require.main === module) {
+  process.on('SIGINT', () => { void shutdownGracefully(); });
+  process.on('SIGTERM', () => { void shutdownGracefully(); });
+  process.on('uncaughtException', (err) => {
+    log(`Lỗi ngoại lệ chưa xử lý trong Supervisor: ${err.stack || err.message}`, 'ERROR');
+  });
+  process.on('unhandledRejection', (reason) => {
+    log(`Unhandled rejection trong Supervisor: ${reason}`, 'ERROR');
+  });
 
-// Khởi chạy
-if (process.env.ALLOW_PC_SUPERVISOR !== 'true') {
-  log('Server Mi 6 là server chính thức vận hành độc lập. Server PC đã ngừng hoạt động hoàn toàn (đặt ALLOW_PC_SUPERVISOR=true nếu cần bật khẩn cấp).', 'WARN');
-  process.exit(0);
-}
-preventSystemSleep();
-spawnServer();
-spawnCloudflared();
-healthTimer = setInterval(checkHttpHealth, HEALTH_CHECK_INTERVAL_MS);
-signalTimer = setInterval(checkSignals, 1000);
-setInterval(checkCloudflaredHealth, 10000);
-// Duy trì ưu tiên tài nguyên và chống nghẽn bộ nhớ định kỳ mỗi 30s
-setInterval(() => {
-  if (childProcess && childProcess.pid) {
-    tuneProcessPriorities(childProcess.pid);
+  // Khởi chạy
+  if (process.env.ALLOW_PC_SUPERVISOR !== 'true') {
+    log('Server Mi 6 là server chính thức vận hành độc lập. Server PC đã ngừng hoạt động hoàn toàn (đặt ALLOW_PC_SUPERVISOR=true nếu cần bật khẩn cấp).', 'WARN');
+    process.exit(0);
   }
-}, 30000);
-// Giữ event loop luôn hoạt động 24/7 (không unref) để tiến trình supervisor không bao giờ tự thoát
-setInterval(() => {}, 60000);
+  preventSystemSleep();
+  spawnServer();
+  spawnCloudflared();
+  healthTimer = setInterval(checkHttpHealth, HEALTH_CHECK_INTERVAL_MS);
+  signalTimer = setInterval(checkSignals, 1000);
+  setInterval(checkCloudflaredHealth, 10000);
+  // Duy trì ưu tiên tài nguyên và chống nghẽn bộ nhớ định kỳ mỗi 30s
+  setInterval(() => {
+    if (childProcess && childProcess.pid) {
+      tuneProcessPriorities(childProcess.pid);
+    }
+  }, 30000);
+  // Giữ event loop luôn hoạt động 24/7 (không unref) để tiến trình supervisor không bao giờ tự thoát
+  setInterval(() => {}, 60000);
+}
+
+module.exports = { terminateProcessGracefully, shutdownGracefully };

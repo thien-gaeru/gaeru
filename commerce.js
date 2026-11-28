@@ -354,7 +354,7 @@ function productCard(product, compact = false) {
         ${(()=>{const hasSale=product.variants.some(v=>v.active&&v.promotion);return hasSale?`<p class="price price-original"><span class="price-original-label">Giá gốc </span><del>${wrapPrice(getPriceLabel(product,true))}</del></p>${promotionLabel(product,true)}`:`<p class="price">${wrapPrice(getPriceLabel(product))}</p>`;})()}
 
       </div>
-      ${(img=>window.GAERUProductArtwork?.picture?.(img,cardImage)||img)(`<img class="product-image" src="${escapeHtml(cardImage)}" ${window.GAERUProductArtwork?.attributes?.(cardImage)||''} alt="${escapeHtml(product.imageAlt||product.name)}" loading="lazy" decoding="async">`)}
+      ${(img=>window.GAERUProductArtwork?.picture?.(img,cardImage)||img)(`<img class="product-image" src="${escapeHtml(cardImage)}" ${window.GAERUProductArtwork?.attributes?.(cardImage)||''} alt="${escapeHtml(product.imageAlt||product.name)}" width="480" height="400" loading="lazy" decoding="async">`)}
         <div class="card-actions">
           <button class="button button-blue" type="button" data-choose-cart="${escapeHtml(product.slug)}" ${availableVariants.length?"":"disabled"}>Thêm vào giỏ hàng</button>
           <a class="button button-outline" href="${pUrl}">Mua ngay</a>
@@ -362,7 +362,7 @@ function productCard(product, compact = false) {
     </article>` : `
     <article class="${cardClass}" data-href="${pUrl}">
       <a class="catalog-card-image" href="${pUrl}" aria-label="Xem chi tiết ${escapeHtml(product.cardTitle||product.name)}">
-        ${(img=>window.GAERUProductArtwork?.picture?.(img,cardImage)||img)(`<img src="${escapeHtml(cardImage)}" ${window.GAERUProductArtwork?.attributes?.(cardImage)||''} alt="${escapeHtml(product.imageAlt||product.name)}" loading="lazy" decoding="async">`)}
+        ${(img=>window.GAERUProductArtwork?.picture?.(img,cardImage)||img)(`<img src="${escapeHtml(cardImage)}" ${window.GAERUProductArtwork?.attributes?.(cardImage)||''} alt="${escapeHtml(product.imageAlt||product.name)}" width="480" height="400" loading="lazy" decoding="async">`)}
       </a>
       <p class="eyebrow">${escapeHtml(product.descriptor)}</p>
       <h2><a href="${pUrl}">${escapeHtml(product.cardTitle||product.name)}</a></h2>

@@ -205,6 +205,35 @@ document.addEventListener('toggle',async event=>{
 },true);
 new MutationObserver(scheduleUpdate).observe(document.body,{subtree:true,childList:true});window.addEventListener('storage',()=>{invalidateSavedCache();scheduleUpdate();});update();
 window.openChat=openChat;
+// REM-086: Hydrate live VND catalog prices on static discover pages ([data-live-price])
+async function hydrateLiveCatalogPrices(){
+  const nodes=[...document.querySelectorAll('[data-live-price]')];
+  if(!nodes.length)return;
+  try{
+    const res=await fetch('/api/products',{cache:'no-store'});
+    if(!res.ok)return;
+    const data=await res.json();
+    const products=Array.isArray(data?.products)?data.products:[];
+    if(!products.length)return;
+    const fmt=new Intl.NumberFormat('vi-VN');
+    for(const el of nodes){
+      const slug=el.dataset.livePrice;
+      const variantHint=(el.dataset.liveVariant||'').toLowerCase();
+      const prod=products.find(p=>p&&p.slug===slug);
+      if(!prod||!Array.isArray(prod.variants))continue;
+      const active=prod.variants.filter(v=>v&&v.active&&Number.isFinite(Number(v.priceVnd)));
+      if(!active.length)continue;
+      if(variantHint){
+        const matched=active.find(v=>String(v.name||'').toLowerCase().includes(variantHint));
+        if(matched){el.textContent=fmt.format(Number(matched.priceVnd))+' ₫';continue;}
+      }
+      const prices=active.map(v=>Number(v.priceVnd));
+      const low=Math.min(...prices),high=Math.max(...prices);
+      el.textContent=low===high?fmt.format(low)+' ₫':('Từ '+fmt.format(low)+' ₫ đến '+fmt.format(high)+' ₫');
+    }
+  }catch(_){}
+}
+if(document.readyState==='complete')void hydrateLiveCatalogPrices();else window.addEventListener('load',()=>{void hydrateLiveCatalogPrices();},{once:true});
 // Prefetch CSRF token lazily during idle ONLY on interactive/authenticated routes (never create anonymous PostgreSQL sessions for read-only visitors)
 const scheduleCsrfPrefetch=()=>{const p=String(location?.pathname||'/');const interactive=/^\/(?:tai-khoan|thanh-toan|gio-hang|care|dang-ky-bao-hanh|tra-cuu-don-hang|account\.html|checkout\.html|cart\.html|care\.html|warranty-activation\.html|tracking\.html)/i.test(p);if(!interactive)return;if(typeof requestIdleCallback==='function')requestIdleCallback(()=>{void prefetchCsrfToken();},{timeout:3500});else setTimeout(()=>{void prefetchCsrfToken();},1800);};
 if(document.readyState==='complete')scheduleCsrfPrefetch();else window.addEventListener('load',scheduleCsrfPrefetch,{once:true});

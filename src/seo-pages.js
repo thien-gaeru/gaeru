@@ -32,7 +32,6 @@ const RECOMMEND_PRODUCTS = {
     slug: 'gaeru-m3',
     name: 'GAERU M3',
     descriptor: 'Micro thu âm không dây có hộp sạc cao cấp',
-    priceText: '1.200.000 ₫',
     badge: 'Bán chạy nhất · Đề xuất biên tập viên',
     imageUrl: '/assets/products/m3-home-cutout.webp',
     highlights: ['Hộp sạc hiển thị pin', 'Thu âm 360° đa hướng', 'Khử ồn AI thông minh']
@@ -41,7 +40,6 @@ const RECOMMEND_PRODUCTS = {
     slug: 'gaeru-k9',
     name: 'GAERU K9',
     descriptor: 'Micro không dây cài áo hỗ trợ giảm ồn tạp âm',
-    priceText: 'Từ 289.000 ₫',
     badge: 'Nhỏ gọn dễ dùng · Tiết kiệm chi phí',
     imageUrl: '/assets/products/k9.webp',
     highlights: ['Cắm là thu ngay', 'Không cần Bluetooth/app', 'Khoảng cách thu sóng 20m']
@@ -50,7 +48,6 @@ const RECOMMEND_PRODUCTS = {
     slug: 'gaeru-p01',
     name: 'GAERU P01',
     descriptor: 'Gimbal AI tự động quay theo người',
-    priceText: 'Từ 550.000 ₫',
     badge: 'Gimbal thông minh · Xoay 360° rảnh tay',
     imageUrl: '/assets/products/p01.webp',
     highlights: ['Nhận diện khuôn mặt & dáng người AI', 'Tự xoay theo người không cần app', 'Pin dùng 6–8 tiếng']
@@ -59,7 +56,6 @@ const RECOMMEND_PRODUCTS = {
     slug: 'gaeru-p185',
     name: 'GAERU P185',
     descriptor: 'Gậy chụp hình selfie 4 chân kéo dài tối đa 176 cm',
-    priceText: '450.000 ₫',
     badge: 'Gậy 4 chân xoay 360° · Kéo dài tối đa 176 cm',
     imageUrl: '/assets/products/p185-cutout-1cc9dfde9fa3.webp',
     highlights: ['Kéo dài tối đa 176 cm', '4 chân đỡ hợp kim siêu vững', 'Remote Bluetooth điều khiển từ xa']
@@ -68,38 +64,48 @@ const RECOMMEND_PRODUCTS = {
     slug: 'gaeru-g1-ultra',
     name: 'GAERU G1 ULTRA',
     descriptor: 'Micro thu âm chuyên nghiệp kết nối đa thiết bị',
-    priceText: '2.100.000 ₫',
     badge: 'Flagship chuyên nghiệp · Đa thiết bị',
     imageUrl: '/assets/products/g1-ultra-clean.webp',
     highlights: ['Kết nối máy ảnh, điện thoại & PC', 'Màn hình OLED & tai nghe kiểm âm', 'Hỗ trợ nhạc nền Bluetooth']
   }
 };
-function matchArticleProduct(post) {
+function enrichArticleProductPrice(baseProd, products) {
+  if (!baseProd) return baseProd;
+  const live = Array.isArray(products) ? products.find(item => item && item.slug === baseProd.slug) : null;
+  if (!live || !Array.isArray(live.variants)) return { ...baseProd, priceText: '' };
+  const values = live.variants.filter(v => v && v.active && Number.isFinite(Number(v.priceVnd))).map(v => Number(v.priceVnd));
+  if (!values.length) return { ...baseProd, priceText: '' };
+  const low = Math.min(...values), high = Math.max(...values);
+  return { ...baseProd, name: live.name || baseProd.name, priceText: low === high ? money(low) : 'Từ ' + money(low) };
+}
+function matchArticleProduct(post, products) {
   const slug = String(post?.slug || '').toLowerCase();
   const title = String(post?.title || '').toLowerCase();
   const st = slug + ' ' + title;
   const full = (st + ' ' + String(post?.excerpt || '') + ' ' + String(post?.body || '')).toLowerCase();
-  if (st.includes('p185')) return RECOMMEND_PRODUCTS['gaeru-p185'];
-  if (st.includes('p01')) return RECOMMEND_PRODUCTS['gaeru-p01'];
-  if (st.includes('g1-ultra') || st.includes('g1 ultra') || st.includes('g1')) return RECOMMEND_PRODUCTS['gaeru-g1-ultra'];
-  if (st.includes('k9')) return RECOMMEND_PRODUCTS['gaeru-k9'];
-  if (st.includes('m3')) return RECOMMEND_PRODUCTS['gaeru-m3'];
-  if (st.includes('tripod') || st.includes('gậy') || st.includes('selfie') || st.includes('chân đỡ')) return RECOMMEND_PRODUCTS['gaeru-p185'];
-  if (st.includes('gimbal') || st.includes('quay theo') || st.includes('vùng theo dõi') || st.includes('khung hình') || st.includes('theo dõi')) return RECOMMEND_PRODUCTS['gaeru-p01'];
-  if (st.includes('32-bit') || st.includes('auracast') || st.includes('le audio') || st.includes('kiểm âm') || st.includes('máy ảnh') || st.includes('phòng thu') || st.includes('podcast') || st.includes('đa thiết bị')) return RECOMMEND_PRODUCTS['gaeru-g1-ultra'];
-  if (st.includes('hai người') || st.includes('cặp đôi') || st.includes('2 micro') || st.includes('tiết kiệm') || st.includes('nhập môn')) return RECOMMEND_PRODUCTS['gaeru-k9'];
-  if (full.includes('p185') || full.includes('gậy chụp hình') || full.includes('gậy selfie')) return RECOMMEND_PRODUCTS['gaeru-p185'];
-  if (full.includes('p01') || full.includes('gimbal') || full.includes('xoay 360')) return RECOMMEND_PRODUCTS['gaeru-p01'];
-  if (full.includes('g1 ultra') || full.includes('máy ảnh') || full.includes('kiểm âm trực tiếp') || full.includes('32-bit float')) return RECOMMEND_PRODUCTS['gaeru-g1-ultra'];
-  if (full.includes('k9') || full.includes('2 micro')) return RECOMMEND_PRODUCTS['gaeru-k9'];
-  if (full.includes('m3') || full.includes('hộp sạc') || full.includes('chống ồn') || full.includes('dsp') || full.includes('lọc âm') || full.includes('tạp âm')) return RECOMMEND_PRODUCTS['gaeru-m3'];
-  return RECOMMEND_PRODUCTS['gaeru-m3'];
+  let chosen = RECOMMEND_PRODUCTS['gaeru-m3'];
+  if (st.includes('p185')) chosen = RECOMMEND_PRODUCTS['gaeru-p185'];
+  else if (st.includes('p01')) chosen = RECOMMEND_PRODUCTS['gaeru-p01'];
+  else if (st.includes('g1-ultra') || st.includes('g1 ultra') || st.includes('g1')) chosen = RECOMMEND_PRODUCTS['gaeru-g1-ultra'];
+  else if (st.includes('k9')) chosen = RECOMMEND_PRODUCTS['gaeru-k9'];
+  else if (st.includes('m3')) chosen = RECOMMEND_PRODUCTS['gaeru-m3'];
+  else if (st.includes('tripod') || st.includes('gậy') || st.includes('selfie') || st.includes('chân đỡ')) chosen = RECOMMEND_PRODUCTS['gaeru-p185'];
+  else if (st.includes('gimbal') || st.includes('quay theo') || st.includes('vùng theo dõi') || st.includes('khung hình') || st.includes('theo dõi')) chosen = RECOMMEND_PRODUCTS['gaeru-p01'];
+  else if (st.includes('32-bit') || st.includes('auracast') || st.includes('le audio') || st.includes('kiểm âm') || st.includes('máy ảnh') || st.includes('phòng thu') || st.includes('podcast') || st.includes('đa thiết bị')) chosen = RECOMMEND_PRODUCTS['gaeru-g1-ultra'];
+  else if (st.includes('hai người') || st.includes('cặp đôi') || st.includes('2 micro') || st.includes('tiết kiệm') || st.includes('nhập môn')) chosen = RECOMMEND_PRODUCTS['gaeru-k9'];
+  else if (full.includes('p185') || full.includes('gậy chụp hình') || full.includes('gậy selfie')) chosen = RECOMMEND_PRODUCTS['gaeru-p185'];
+  else if (full.includes('p01') || full.includes('gimbal') || full.includes('xoay 360')) chosen = RECOMMEND_PRODUCTS['gaeru-p01'];
+  else if (full.includes('g1 ultra') || full.includes('máy ảnh') || full.includes('kiểm âm trực tiếp') || full.includes('32-bit float')) chosen = RECOMMEND_PRODUCTS['gaeru-g1-ultra'];
+  else if (full.includes('k9') || full.includes('2 micro')) chosen = RECOMMEND_PRODUCTS['gaeru-k9'];
+  else if (full.includes('m3') || full.includes('hộp sạc') || full.includes('chống ồn') || full.includes('dsp') || full.includes('lọc âm') || full.includes('tạp âm')) chosen = RECOMMEND_PRODUCTS['gaeru-m3'];
+  return enrichArticleProductPrice(chosen, products);
 }
 function renderArticleProductRecommendation(prod) {
+  const priceTag = prod.priceText ? ' <span class="recommend-price">(' + escape(prod.priceText) + ')</span>' : '';
   return '<div class="article-product-recommend">' +
     '<div class="recommend-info">' +
       '<span class="recommend-badge">GỢI Ý THIẾT BỊ</span>' +
-      '<span>Phù hợp cho chủ đề này: <strong>' + escape(prod.name) + '</strong> <span class="recommend-price">(' + escape(prod.priceText) + ')</span></span>' +
+      '<span>Phù hợp cho chủ đề này: <strong>' + escape(prod.name) + '</strong>' + priceTag + '</span>' +
     '</div>' +
     '<div class="recommend-actions">' +
       '<a class="button button-outline" href="/san-pham/' + escape(prod.slug) + '">Xem chi tiết</a>' +
@@ -108,10 +114,11 @@ function renderArticleProductRecommendation(prod) {
   '</div>';
 }
 function renderArticleConclusionCta(prod) {
+  const priceTag = prod.priceText ? ' <span class="cta-price">(' + escape(prod.priceText) + ')</span>' : '';
   return '<div class="article-bottom-cta">' +
     '<div class="cta-info">' +
       '<span class="cta-badge">GỢI Ý THIẾT BỊ PHÙ HỢP</span>' +
-      '<p class="cta-title">Trải nghiệm sáng tạo nội dung cùng <strong>' + escape(prod.name) + '</strong> <span class="cta-price">(' + escape(prod.priceText) + ')</span></p>' +
+      '<p class="cta-title">Trải nghiệm sáng tạo nội dung cùng <strong>' + escape(prod.name) + '</strong>' + priceTag + '</p>' +
     '</div>' +
     '<div class="cta-actions">' +
       '<a class="button button-outline" href="/san-pham/' + escape(prod.slug) + '">Xem chi tiết sản phẩm</a>' +
@@ -119,13 +126,13 @@ function renderArticleConclusionCta(prod) {
     '</div>' +
   '</div>';
 }
-function articleBody(p,relatedRows=[]){
+function articleBody(p,relatedRows=[],products=[]){
   const relatedHtml=relatedRows.length?'<section class="news-related-section"><h2 class="news-related-title">Bài viết liên quan</h2><div class="news-grid news-related-grid">'+newsCards(relatedRows)+'</div></section>':'';
   if(newsGuide.isGuide(p)){
     const cover='<img class="news-cover" src="/api/news-images/'+escape(p.coverId)+newsVersion(p)+'" alt="'+escape(p.imageAlt)+'" sizes="'+newsGuide.coverSizes+'" width="1200" height="750" fetchpriority="high" decoding="async">';
     return newsGuide.render(p,cover)+relatedHtml;
   }
-  const prod = matchArticleProduct(p);
+  const prod = matchArticleProduct(p, products);
   const midCard = renderArticleProductRecommendation(prod);
   const bottomCta = renderArticleConclusionCta(prod);
   const paragraphs = normalizeBrandText(p.body).split(/\n\s*\n/).filter(Boolean);
@@ -176,7 +183,7 @@ function createSeoPages(pool,base='https://gaeru.com'){
     if(req.path==='/support.html'){
      const supportNav=doc.querySelector('.support-products');
      if(supportNav&&products.length){
-      supportNav.innerHTML='<h2 class="visually-hidden">Sản phẩm GAERU đang bán</h2>'+products.map((p,i)=>'<a class="support-product" href="/huong-dan/'+encodeURIComponent(p.slug)+'" data-support-searchable data-support-terms="'+escape((p.category||'')+' '+(p.descriptor||''))+'"><span class="support-product-image"><img src="'+escape(safeUrl(artwork.image(p)))+'" alt="'+escape(cleanAlt(p))+'" decoding="async"'+(i===0?' fetchpriority="high"':'')+(i<2?'':' loading="lazy"')+'></span><span class="support-product-name">'+escape(p.name)+'</span><span class="support-product-link">Hướng dẫn sử dụng <span aria-hidden="true">›</span></span></a>').join('');
+      supportNav.innerHTML='<h2 class="visually-hidden">Sản phẩm GAERU đang bán</h2>'+products.map((p,i)=>'<a class="support-product" href="/huong-dan/'+encodeURIComponent(p.slug)+'" data-support-searchable data-support-terms="'+escape((p.category||'')+' '+(p.descriptor||''))+'"><span class="support-product-image"><img src="'+escape(safeUrl(artwork.image(p)))+'" alt="'+escape(cleanAlt(p))+'" width="240" height="200" decoding="async"'+(i===0?' fetchpriority="high"':'')+'></span><span class="support-product-name">'+escape(p.name)+'</span><span class="support-product-link">Hướng dẫn sử dụng <span aria-hidden="true">›</span></span></a>').join('');
      }
     }else if(req.path==='/product.html'){
      const id=typeof req.query.id==='string'?req.query.id:'';const p=products.find(p=>p.slug===id||p.slug==='gaeru-'+id);
@@ -203,7 +210,7 @@ function createSeoPages(pool,base='https://gaeru.com'){
    if(req.path==='/news-article.html'){
     doc.querySelector('script[src*="news-guide.js"]')?.remove();
     const slug=typeof req.query.slug==='string'?req.query.slug:'';const p=/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)&&slug.length<=120?(await pool.query(`SELECT ${postFields} FROM news_posts WHERE slug=$1 AND status='published'`,[slug])).rows[0]:null;
-    if(!p)fail('Không tìm thấy bài viết');else{p.title=normalizeBrandText(p.title);p.excerpt=normalizeBrandText(p.excerpt);p.body=normalizeBrandText(p.body);p.imageAlt=normalizeBrandText(p.imageAlt);canonical=origin+postUrl(p);socialImage=origin+'/api/news-images/'+p.coverId;rawDocTitle=setSafeTitle(doc,p.title+' — GAERU');setDescription(p.excerpt);let keyword='';if(slug.includes('tiktok'))keyword='%tiktok%';else if(slug.includes('video-marketing')||slug.includes('storytelling')||slug.includes('trieu-view')||slug.includes('phong-cach'))keyword='%video%';else if(slug.includes('k9'))keyword='%k9%';else if(slug.includes('m3'))keyword='%m3%';else if(slug.includes('p01'))keyword='%p01%';else if(slug.includes('p185'))keyword='%p185%';else if(slug.includes('affiliate')||slug.includes('hoa-hong')||slug.includes('doi-tac'))keyword='%affiliate%';else if(slug.includes('ky-nang')||slug.includes('thiet-bi')||slug.includes('gimbal')||slug.includes('anh-sang'))keyword='%ky-nang%';else if(slug.includes('tap-am')||slug.includes('tieng-on')||slug.includes('khu-on')||slug.includes('loc-am')||slug.includes('dsp')||slug.includes('deadcat')||slug.includes('chong-on'))keyword='noise';let relatedRows=[];if(keyword==='noise'){relatedRows=(await pool.query(`SELECT ${postCardFields} FROM news_posts WHERE status='published' AND slug<>$1 AND (slug LIKE '%tap-am%' OR slug LIKE '%tieng-on%' OR slug LIKE '%chong-on%' OR slug LIKE '%deadcat%' OR slug LIKE '%dsp%') ORDER BY published_at DESC,id LIMIT 3`,[slug])).rows;}else if(keyword){relatedRows=(await pool.query(`SELECT ${postCardFields} FROM news_posts WHERE status='published' AND slug<>$1 AND (slug LIKE $2 OR title ILIKE $2) ORDER BY published_at DESC,id LIMIT 3`,[slug,keyword])).rows;}if(relatedRows.length<3){const excludeSlugs=[slug,...relatedRows.map(r=>r.slug)];const fillers=(await pool.query(`SELECT ${postCardFields} FROM news_posts WHERE status='published' AND slug NOT IN (${excludeSlugs.map((_,i)=>`$${i+1}`).join(',')}) ORDER BY published_at DESC,id LIMIT ${3-relatedRows.length}`,excludeSlugs)).rows;relatedRows=[...relatedRows,...fillers];}const root=doc.querySelector('[data-news-article]');root.innerHTML=articleBody(p,relatedRows);root.dataset.ssr='true';structured={'@context':'https://schema.org','@type':'NewsArticle',headline:p.title,description:p.excerpt,image:[origin+'/api/news-images/'+p.coverId],datePublished:new Date(p.publishedAt).toISOString(),dateModified:new Date(p.updatedAt).toISOString(),mainEntityOfPage:canonical,author:{'@type':'Organization',name:'GAERU'},publisher:{'@type':'Organization',name:'GAERU'}};}
+    if(!p)fail('Không tìm thấy bài viết');else{const liveProducts=await loadProducts(pool).catch(()=>[]);p.title=normalizeBrandText(p.title);p.excerpt=normalizeBrandText(p.excerpt);p.body=normalizeBrandText(p.body);p.imageAlt=normalizeBrandText(p.imageAlt);canonical=origin+postUrl(p);socialImage=origin+'/api/news-images/'+p.coverId;rawDocTitle=setSafeTitle(doc,p.title+' — GAERU');setDescription(p.excerpt);let keyword='';if(slug.includes('tiktok'))keyword='%tiktok%';else if(slug.includes('video-marketing')||slug.includes('storytelling')||slug.includes('trieu-view')||slug.includes('phong-cach'))keyword='%video%';else if(slug.includes('k9'))keyword='%k9%';else if(slug.includes('m3'))keyword='%m3%';else if(slug.includes('p01'))keyword='%p01%';else if(slug.includes('p185'))keyword='%p185%';else if(slug.includes('affiliate')||slug.includes('hoa-hong')||slug.includes('doi-tac'))keyword='%affiliate%';else if(slug.includes('ky-nang')||slug.includes('thiet-bi')||slug.includes('gimbal')||slug.includes('anh-sang'))keyword='%ky-nang%';else if(slug.includes('tap-am')||slug.includes('tieng-on')||slug.includes('khu-on')||slug.includes('loc-am')||slug.includes('dsp')||slug.includes('deadcat')||slug.includes('chong-on'))keyword='noise';let relatedRows=[];if(keyword==='noise'){relatedRows=(await pool.query(`SELECT ${postCardFields} FROM news_posts WHERE status='published' AND slug<>$1 AND (slug LIKE '%tap-am%' OR slug LIKE '%tieng-on%' OR slug LIKE '%chong-on%' OR slug LIKE '%deadcat%' OR slug LIKE '%dsp%') ORDER BY published_at DESC,id LIMIT 3`,[slug])).rows;}else if(keyword){relatedRows=(await pool.query(`SELECT ${postCardFields} FROM news_posts WHERE status='published' AND slug<>$1 AND (slug LIKE $2 OR title ILIKE $2) ORDER BY published_at DESC,id LIMIT 3`,[slug,keyword])).rows;}if(relatedRows.length<3){const excludeSlugs=[slug,...relatedRows.map(r=>r.slug)];const fillers=(await pool.query(`SELECT ${postCardFields} FROM news_posts WHERE status='published' AND slug NOT IN (${excludeSlugs.map((_,i)=>`$${i+1}`).join(',')}) ORDER BY published_at DESC,id LIMIT ${3-relatedRows.length}`,excludeSlugs)).rows;relatedRows=[...relatedRows,...fillers];}const root=doc.querySelector('[data-news-article]');root.innerHTML=articleBody(p,relatedRows,liveProducts);root.dataset.ssr='true';structured={'@context':'https://schema.org','@type':'NewsArticle',headline:p.title,description:p.excerpt,image:[origin+'/api/news-images/'+p.coverId],datePublished:new Date(p.publishedAt).toISOString(),dateModified:new Date(p.updatedAt).toISOString(),mainEntityOfPage:canonical,author:{'@type':'Organization',name:'GAERU'},publisher:{'@type':'Organization',name:'GAERU'}};}
    }
    if(status===200){canonical=new URL(require('../clean-urls').clean(canonical,origin),origin).href;doc.head.querySelectorAll('link[rel="canonical"]').forEach(n=>n.remove());setMeta('link[rel="canonical"]',{rel:'canonical',href:canonical});setMeta('meta[property="og:url"]',{property:'og:url',content:canonical});setMeta('meta[property="og:title"]',{property:'og:title',content:escapeHtml(rawDocTitle)});if(doc.head.querySelector('meta[name="description"]'))setDescription(rawDocDesc);setMeta('meta[property="og:description"]',{property:'og:description',content:escapeHtml(rawDocDesc)});setMeta('meta[property="og:image"]',{property:'og:image',content:socialImage});setMeta('meta[property="og:locale"]',{property:'og:locale',content:'vi_VN'});setMeta('meta[name="twitter:card"]',{name:'twitter:card',content:'summary_large_image'});setMeta('meta[name="twitter:title"]',{name:'twitter:title',content:escapeHtml(rawDocTitle)});setMeta('meta[name="twitter:description"]',{name:'twitter:description',content:escapeHtml(rawDocDesc)});setMeta('meta[name="twitter:image"]',{name:'twitter:image',content:socialImage});}
    if(structured){const script=doc.createElement('script');script.type='application/ld+json';script.textContent=JSON.stringify(structured).replace(/</g,'\\u003c');doc.head.append(script);}

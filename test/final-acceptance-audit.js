@@ -3,16 +3,22 @@
 const { Client } = require('pg');
 
 async function verifyAll() {
+  if (process.env.ALLOW_LIVE_CLUSTER_PROBE !== '1') {
+    throw new Error('Blocked by default: set ALLOW_LIVE_CLUSTER_PROBE=1, MI6_HOST, PC_DB_URL, and MI6_DB_URL to run live acceptance probe.');
+  }
+  const pcHost = process.env.PC_HOST || '127.0.0.1';
+  const mi6Host = process.env.MI6_HOST;
+  if (!mi6Host) throw new Error('Missing MI6_HOST environment variable');
   console.log('=== TIẾN HÀNH ĐỐI SOÁT NGHIỆM THU TOÀN DIỆN CỤM MÁY CHỦ ===\n');
 
   // 1. Health checks
-  const pcH = await (await fetch('http://127.0.0.1:3000/healthz')).json();
-  const mi6H = await (await fetch('http://192.168.31.59:3000/healthz')).json();
-  const mi6Admin = await fetch('http://192.168.31.59:8080/');
+  const pcH = await (await fetch(`http://${pcHost}:3000/healthz`)).json();
+  const mi6H = await (await fetch(`http://${mi6Host}:3000/healthz`)).json();
+  const mi6Admin = await fetch(`http://${mi6Host}:8080/`);
   console.log('[1] Trạng thái dịch vụ HTTP:');
-  console.log('    - PC Primary (127.0.0.1:3000/healthz):', JSON.stringify(pcH));
-  console.log('    - Xiaomi Mi 6 (192.168.31.59:3000/healthz):', JSON.stringify(mi6H));
-  console.log('    - Xiaomi Mi 6 Dashboard (192.168.31.59:8080): HTTP', mi6Admin.status);
+  console.log(`    - PC Primary (${pcHost}:3000/healthz):`, JSON.stringify(pcH));
+  console.log(`    - Xiaomi Mi 6 (${mi6Host}:3000/healthz):`, JSON.stringify(mi6H));
+  console.log(`    - Xiaomi Mi 6 Dashboard (${mi6Host}:8080): HTTP`, mi6Admin.status);
 
   // 2. Database verification
   const pcUrl = process.env.PC_DB_URL || process.env.DATABASE_URL;
@@ -54,8 +60,8 @@ async function verifyAll() {
   ]);
 
   console.log('\n[2] Kiểm tra cấu trúc bảng CSDL:');
-  console.log('    - PC Primary (localhost:5433):', tPC.rows[0].count, 'bảng');
-  console.log('    - Xiaomi Mi 6 (192.168.31.59:5432):', tMi6.rows[0].count, 'bảng');
+  console.log(`    - PC Primary (${pcHost}:5433):`, tPC.rows[0].count, 'bảng');
+  console.log(`    - Xiaomi Mi 6 (${mi6Host}:5432):`, tMi6.rows[0].count, 'bảng');
   console.log('    => Độ đồng nhất:', tPC.rows[0].count === tMi6.rows[0].count ? 'ĐẠT 100%' : 'KHÔNG KHỚP');
 
   console.log('\n[3] Đối soát dữ liệu thực tế:');
@@ -80,4 +86,11 @@ async function verifyAll() {
   await mi6.end();
 }
 
-verifyAll().catch(console.error);
+if (require.main === module) {
+  verifyAll().catch((err) => {
+    console.error(err.message || err);
+    process.exit(1);
+  });
+}
+
+module.exports = { verifyAll };

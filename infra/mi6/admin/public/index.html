@@ -14,6 +14,7 @@
 <style>
 :root{--bg:#0b1220;--panel:#131c2e;--panel2:#1b263b;--line:#26334d;--txt:#e2e8f0;--mut:#8ea0bd;--acc:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt);font-size:14px}
+.skip-link{position:absolute;left:-9999px;top:8px;z-index:100;padding:8px 14px;border-radius:99px;background:#0369a1;color:#fff;font-weight:600;text-decoration:none}.skip-link:focus{left:12px;outline:2px solid #fff;outline-offset:2px}
 a{color:var(--acc)}button,input,select,textarea{font:inherit;color:inherit}
 header{display:flex;align-items:center;gap:10px;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;flex-wrap:wrap}
 header h1{font-size:16px;margin:0;color:var(--acc)}header .sp{flex:1}.pill{padding:2px 10px;border-radius:99px;background:#064e3b;color:#6ee7b7;font-size:12px;font-weight:600}
@@ -71,6 +72,7 @@ canvas{width:100%;height:60px}
 </style>
 </head>
 <body>
+<a class="skip-link" href="#mi6-main">Bỏ qua điều hướng</a>
 <div id="login"><form id="loginForm">
   <div class="login-brand">
     <span class="brand-badge lg"><img src="/logo.png" alt="GAERU" width="114" height="26"></span>
@@ -78,12 +80,12 @@ canvas{width:100%;height:60px}
   </div>
   <h2>GAERU Web Server</h2><div class="mut sm" id="loginSub">Xiaomi Mi 6 Production Console · Nhập mật khẩu root</div>
   <div id="loginStep1">
-    <input id="pw" type="password" placeholder="Mật khẩu root" autofocus autocomplete="current-password">
+    <input id="pw" type="password" aria-label="Mật khẩu root" placeholder="Mật khẩu root" autofocus autocomplete="current-password">
     <button type="submit" class="btn p" style="width:100%">Đăng nhập</button>
   </div>
   <div id="loginStep2" class="hide">
     <div class="sm" style="margin-top:10px">Nhập mã <b>6 số</b> từ Google Authenticator / Bitwarden, hoặc 1 <b>mã dự phòng</b> (<code>XXXX-XXXX</code>):</div>
-    <input id="totpCode" type="text" placeholder="123456 hoặc XXXX-XXXX" autocomplete="one-time-code" inputmode="text" maxlength="16">
+    <input id="totpCode" type="text" aria-label="Mã xác thực 2FA hoặc mã dự phòng" placeholder="123456 hoặc XXXX-XXXX" autocomplete="one-time-code" inputmode="text" maxlength="16">
     <div class="row" style="margin-bottom:0">
       <button type="submit" class="btn p" style="flex:1">Xác nhận 2FA</button>
       <button type="button" class="btn" id="loginBackBtn">Quay lại</button>
@@ -96,7 +98,7 @@ canvas{width:100%;height:60px}
     <div class="sm" style="margin-top:10px;color:var(--warn)"><b>8 mã dự phòng dùng 1 lần</b> (lưu ngay để phòng mất điện thoại):</div>
     <pre id="setupBackups" class="bcode"></pre>
     <button type="button" class="btn s" id="copyBackupBtn" style="margin-bottom:6px">📋 Copy 8 mã dự phòng</button>
-    <input id="setupCode" type="text" placeholder="Nhập mã 6 số vừa hiện trên app để kích hoạt" autocomplete="one-time-code" inputmode="numeric" maxlength="12">
+    <input id="setupCode" type="text" aria-label="Mã 6 số kích hoạt 2FA" placeholder="Nhập mã 6 số vừa hiện trên app để kích hoạt" autocomplete="one-time-code" inputmode="numeric" maxlength="12">
     <div class="row" style="margin-bottom:0">
       <button type="submit" class="btn g" style="flex:1">Kích hoạt 2FA &amp; Đăng nhập</button>
       <button type="button" class="btn" id="setupBackBtn">Hủy</button>
@@ -117,8 +119,8 @@ canvas{width:100%;height:60px}
   <span class="mut sm" id="hclock"></span>
   <button class="btn s" data-act="logout">Đăng xuất</button>
 </header>
-<nav id="nav"></nav>
-<main>
+<nav id="nav" aria-label="Điều hướng máy chủ"></nav>
+<main id="mi6-main">
 <!-- OVERVIEW -->
 <section id="t-overview">
   <div class="grid">
@@ -157,7 +159,7 @@ canvas{width:100%;height:60px}
       <div class="big" id="briT">–</div>
       <div class="row" style="margin:10px 0 8px">
         <span class="sm mut">0%</span>
-        <input id="briRange" type="range" min="0" max="4095" step="1" value="0" style="flex:1;accent-color:var(--acc);cursor:pointer">
+        <input id="briRange" type="range" aria-label="Độ sáng màn hình Mi 6" min="0" max="4095" step="1" value="0" style="flex:1;accent-color:var(--acc);cursor:pointer">
         <span class="sm mut">100%</span>
       </div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
@@ -288,7 +290,7 @@ canvas{width:100%;height:60px}
         <div class="row" style="justify-content:space-between;margin-bottom:6px"><span class="sm">Độ sáng màn hình</span><b class="sm" id="briSysLbl">–</b></div>
         <div class="row" style="margin-bottom:8px">
           <span class="sm mut">0%</span>
-          <input id="briRangeSys" type="range" min="0" max="4095" step="1" value="0" style="flex:1;accent-color:var(--acc);cursor:pointer">
+          <input id="briRangeSys" type="range" aria-label="Độ sáng màn hình hệ thống" min="0" max="4095" step="1" value="0" style="flex:1;accent-color:var(--acc);cursor:pointer">
           <span class="sm mut">100%</span>
         </div>
         <div class="row" style="margin-bottom:0">
@@ -301,7 +303,7 @@ canvas{width:100%;height:60px}
       </div>
       <div class="mut sm">Sau khi khởi động lại, mọi dịch vụ (PostgreSQL 19, GAERU Cluster, GPU AI, Cloudflare Tunnel, trang quản trị) tự chạy.</div></div>
     <div class="card"><h3>Tường lửa (UFW)</h3><div class="row"><button class="btn s" data-fw="enable">Bật tường lửa (an toàn)</button><button class="btn s" data-fw="disable">Tắt</button></div>
-      <div class="row"><input id="fwPort" type="text" placeholder="3001/tcp" style="width:110px"><button class="btn s" data-fw="allow">Mở cổng</button><button class="btn s" data-fw="deny">Chặn cổng</button></div>
+      <div class="row"><input id="fwPort" type="text" aria-label="Cổng tường lửa UFW" placeholder="3001/tcp" style="width:110px"><button class="btn s" data-fw="allow">Mở cổng</button><button class="btn s" data-fw="deny">Chặn cổng</button></div>
       <pre class="out" id="ufw" style="max-height:200px"></pre></div>
     <div class="card"><h3>Bảo mật 2FA &amp; Phiên</h3>
       <div class="kv sm" id="totpSysStatus"><span>Trạng thái 2FA</span><b>Đang kiểm tra…</b></div>
@@ -317,8 +319,8 @@ canvas{width:100%;height:60px}
 </section>
 </main>
 
-<dialog id="dlg"><div class="row"><b id="dlgT"></b><span style="flex:1"></span><span id="dlgBtns"></span><button class="btn s" data-act="dlg-close">✕</button></div><div id="dlgB"></div></dialog>
-<div id="toast"></div>
+<dialog id="dlg"><div class="row"><b id="dlgT"></b><span style="flex:1"></span><span id="dlgBtns"></span><button class="btn s" data-act="dlg-close" aria-label="Đóng hộp thoại" style="min-width:28px;min-height:28px">✕</button></div><div id="dlgB"></div></dialog>
+<div id="toast" role="status" aria-live="polite" aria-atomic="false"></div>
 
 <script src="/vendor/xterm.js"></script><script src="/vendor/addon-fit.js"></script>
 <script>

@@ -5,7 +5,7 @@
 - Khách chọn Shopee, TikTok Shop, Lazada hoặc đơn website chưa nằm trong tài khoản có thể nhập mã đơn, tên sản phẩm/phiên bản và serial tùy chọn. Họ tên, điện thoại, địa chỉ và tỉnh/thành phố là bắt buộc. Không cần đăng ký tài khoản mới.
 - Các đăng ký đều chờ xác nhận. Hệ thống không tự kiểm tra đơn sàn hoặc tự kích hoạt từ dữ liệu người gửi. Quản trị kiểm tra kênh mua, chứng từ, người mua, sản phẩm và ngày mua trước khi duyệt. Thời hạn vẫn tính 12 tháng từ ngày mua đã xác nhận; không tự kéo dài khi khách đăng ký muộn.
 - Đăng ký có tài khoản xuất hiện trong hồ sơ riêng của tài khoản đó. Khách vãng lai nhận mã hồ sơ để lưu và liên hệ hỗ trợ, không có tra cứu công khai bằng mã đơn/số điện thoại. Đăng nhập sau này không tự nhận hồ sơ khách vãng lai.
-- Chống gửi trùng theo khóa yêu cầu và nội dung, gắn phiên cho đăng ký vãng lai; CSRF và giới hạn yêu cầu được áp dụng. Chưa hỗ trợ tải chứng từ lên biểu mẫu hoặc gửi email thông báo tự động.
+- Chống gửi trùng theo khóa yêu cầu và nội dung, gắn phiên cho đăng ký vãng lai; CSRF và giới hạn yêu cầu được áp dụng. Thông báo email xác nhận kích hoạt bảo hành tự động qua outbox (`warranty_email_outbox`) được triển khai theo [tự động hóa bảo hành](warranty-automation.md); biểu mẫu kích hoạt hiện chưa yêu cầu tải tệp chứng từ trực tiếp lên form.
 
 ## Cơ sở dữ liệu và triển khai
 

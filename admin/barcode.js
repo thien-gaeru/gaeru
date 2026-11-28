@@ -8,12 +8,32 @@
   const escape = (s) =>
     String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-  // Audio feedback synthesizer (Web Audio API)
+  // Audio feedback synthesizer (Web Audio API) — gesture-unlocked & autoplay-safe (REM-081)
   let audioCtx = null;
-  function playBeep(type = "success") {
+  let barcodeAudioUnlocked = false;
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    const unlock = () => {
+      barcodeAudioUnlocked = true;
+      try {
+        if (audioCtx && audioCtx.state === "suspended" && typeof audioCtx.resume === "function") {
+          void Promise.resolve(audioCtx.resume()).catch(() => {});
+        }
+      } catch {}
+    };
+    for (const ev of ["pointerdown", "keydown", "touchstart"]) {
+      window.addEventListener(ev, unlock, { once: true, passive: true });
+    }
+  }
+  async function playBeep(type = "success") {
     try {
-      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      if (audioCtx.state === "suspended") audioCtx.resume();
+      if (!barcodeAudioUnlocked) return;
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtor) return;
+      if (!audioCtx) audioCtx = new AudioCtor();
+      if (audioCtx.state === "suspended" && typeof audioCtx.resume === "function") {
+        await Promise.resolve(audioCtx.resume()).catch(() => {});
+      }
+      if (audioCtx.state !== "running") return;
 
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
@@ -423,6 +443,7 @@
         if (svgEl && typeof window.open === "function") {
           const w = window.open("", "_blank", "width=480,height=360");
           if (w && w.document) {
+            w.opener = null;
             w.document.open();
             w.document.write("<!doctype html><html><head><meta charset=\"utf-8\"><title>In tem mã vạch GAERU</title><style>@page{margin:4mm;}body{margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#fff;font-family:sans-serif;}svg{max-width:100%;height:auto;}</style></head><body></body></html>");
             w.document.close();
@@ -843,7 +864,7 @@
       if (state.soundEnabled) playBeep("complete");
       state.verificationStatus = "dispatched";
       renderChecklist();
-      window.GAERUAdmin.showGlobal(`Đã xuất kho đơn hàng #${escape(res.orderNumber)} thành công!`);
+      window.GAERUAdmin.showGlobal(`Đã xuất kho đơn hàng #${res.orderNumber ?? ''} thành công!`);
       btn.style.display = "none";
       loadMetrics();
     } catch (err) {

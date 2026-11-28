@@ -94,9 +94,12 @@ async function verifyOrderCompleteUI() {
   }
 
   const useLiveDb = process.env.GAERU_UI_TEST_LIVE_DB === '1';
+  if (useLiveDb && !process.env.DATABASE_URL) {
+    throw new Error('GAERU_UI_TEST_LIVE_DB=1 yêu cầu biến môi trường DATABASE_URL hợp lệ (không dùng thông tin đăng nhập mặc định).');
+  }
   const pool = useLiveDb
     ? new Pool({
-        connectionString: process.env.DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:5433/gaeru_store'
+        connectionString: process.env.DATABASE_URL
       })
     : await createIsolatedPglitePool();
 

@@ -85,6 +85,7 @@ function renderStorefrontErrorHtml(options) {
     '.storefront-error-help a:hover{text-decoration:underline;}' +
     '@media (max-width: 560px){.storefront-error-main{padding:32px 14px 48px;}.storefront-error-card{padding:32px 20px;border-radius:24px;}.storefront-error-primary{width:100%;}.storefront-error-links{gap:8px;}.storefront-error-secondary{flex:1 1 calc(50% - 8px);padding:8px 12px;font-size:13.5px;}}' +
     '</style>' +
+    '<script src="/google-analytics.js" defer></script>' +
     '<script src="/customer-session.js" defer></script>' +
     '<script src="/footer-products.js" defer></script>' +
     '<script src="/store-shell.js" defer></script>' +

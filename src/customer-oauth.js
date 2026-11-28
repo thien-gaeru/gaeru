@@ -570,7 +570,7 @@ function createCustomerOAuthRouter(pool, { config = {}, accountSecurity, fetcher
         const code = error.status && error.status >= 400 && error.status < 600 ? error.status : 401;
         return res.status(code).type('text/plain').send(publicMessage);
       }
-      res.redirect(302, (req.path === '/tai-khoan' ? '/tai-khoan' : '/account.html') + '?oauthError=' + encodeURIComponent(publicMessage));
+      res.redirect(302, (req.path === '/tai-khoan' ? '/tai-khoan' : '/account.html') + '?oauthError=google_auth_failed');
     }
   };
 

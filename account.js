@@ -250,6 +250,27 @@ const linkRequired = initialAccountQuery.get('linkRequired');
 const linkEmail = initialAccountQuery.get('email');
 const initialMfaRequired = initialAccountQuery.get('mfaRequired');
 
+// REM-082: Strictly map ?oauthError= to fixed Vietnamese messages (block arbitrary URL content spoofing)
+const OAUTH_ERROR_MESSAGES = Object.freeze({
+  google_auth_failed: 'Không thể xác thực Google. Vui lòng quay lại trang tài khoản và thử lại.',
+  cancelled: 'Bạn đã hủy đăng nhập bằng Google.',
+  access_denied: 'Bạn đã hủy cấp quyền đăng nhập Google.',
+  state_mismatch: 'Phiên xác thực Google không khớp hoặc đã hết hạn. Vui lòng thử lại.',
+  invalid_state: 'Phiên xác thực Google không hợp lệ. Vui lòng thử lại.',
+  session_expired: 'Phiên đăng nhập đã hết hạn. Vui lòng thử lại.',
+  account_locked: 'Tài khoản hiện không thể đăng nhập. Vui lòng liên hệ hỗ trợ GAERU.',
+  not_configured: 'Đăng nhập bằng Google hiện tạm ngưng. Vui lòng đăng nhập bằng email và mật khẩu.',
+  'Không thể xác thực Google. Vui lòng quay lại trang tài khoản và thử lại.': 'Không thể xác thực Google. Vui lòng quay lại trang tài khoản và thử lại.'
+});
+const DEFAULT_OAUTH_ERROR_MESSAGE = 'Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.';
+function resolveSafeOAuthErrorMessage(rawCode) {
+  const key = String(rawCode || '').trim();
+  if (!key) return DEFAULT_OAUTH_ERROR_MESSAGE;
+  return Object.prototype.hasOwnProperty.call(OAUTH_ERROR_MESSAGES, key)
+    ? OAUTH_ERROR_MESSAGES[key]
+    : DEFAULT_OAUTH_ERROR_MESSAGE;
+}
+
 async function showInitialOAuthFeedback() {
   if (!initialOauthError && !linkRequired && !initialMfaRequired) return;
   if (initialMfaRequired && window.GAERUSecurity?.loginChallenge) {
@@ -294,7 +315,7 @@ async function showInitialOAuthFeedback() {
     if (passwordInput) setTimeout(() => passwordInput.focus(), 150);
     const emailMsg = email ? ' (' + email + ')' : '';
     setAccountFeedback('Tài khoản GAERU với email này' + emailMsg + ' đã tồn tại. Vui lòng đăng nhập bằng mật khẩu của tài khoản để liên kết Google an toàn.', true);
-  } else setAccountFeedback(initialOauthError, true);
+  } else setAccountFeedback(resolveSafeOAuthErrorMessage(initialOauthError), true);
   const query = new URLSearchParams(window.location.search);
   for (const key of ['oauthError', 'linkRequired', 'email']) query.delete(key);
   history.replaceState(null, '', window.location.pathname + (query.size ? '?' + query : '') + (window.location.hash || '#login'));

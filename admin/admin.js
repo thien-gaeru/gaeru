@@ -92,7 +92,8 @@ async function request(url, options = {}) {
   // Safe single automatic retry ONLY for idempotent GET on transient upstream 502/503/504
   if (method === "GET" && [502, 503, 504].includes(response.status) && !options._retried) {
     await new Promise((resolve) => setTimeout(resolve, 450));
-    response = await fetch(url, { ...options, headers, credentials: "same-origin" });
+    const retrySignal = options.signal || (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(30000) : undefined);
+    response = await fetch(url, { ...options, headers, credentials: "same-origin", ...(retrySignal ? { signal: retrySignal } : {}) });
   }
   if (response.status === 204) return null;
   const body = await response.json().catch(() => ({}));
@@ -1219,13 +1220,21 @@ function renderOrderWaybillCard(order) {
   const portalUrl = carrierId === "viettel"
     ? "https://viettelpost.vn/tra-cuu-hanh-trinh-don/?orderNumber=" + encodeURIComponent(order.trackingNumber)
     : (carrierId === "jt" ? "https://jtexpress.vn/track?billcode=" + encodeURIComponent(order.trackingNumber) : "https://spx.vn/track?billcode=" + encodeURIComponent(order.trackingNumber));
+  const safeLabelUrl = (() => {
+    if (typeof cs.labelUrl !== "string" || !cs.labelUrl.trim()) return "";
+    try {
+      const parsed = new URL(cs.labelUrl.trim());
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password) return "";
+      return parsed.href;
+    } catch { return ""; }
+  })();
   return '<div class="order-shipping-fulfillment order-modal-card">' +
     '<div class="order-card-head"><strong>Vận đơn · ' + escapeHtml(cs.carrierId || order.shippingCarrierName || "Hãng") + '</strong><span class="status-pill status-' + escapeHtml(rawSt) + '">' + escapeHtml(stLabel) + '</span></div>' +
     '<div class="order-waybill-row"><code class="order-waybill-code">' + escapeHtml(order.trackingNumber) + '</code>' +
       '<div class="order-waybill-links">' +
         '<button type="button" class="plain-button order-waybill-link" data-sync-carrier-tracking="' + escapeHtml(order.id) + '">↻ Đồng bộ</button>' +
         '<a href="' + portalUrl + '" target="_blank" rel="noopener noreferrer" class="plain-button order-waybill-link">Tra cứu ↗</a>' +
-        (cs.labelUrl ? '<a href="' + escapeHtml(cs.labelUrl) + '" target="_blank" rel="noopener noreferrer" class="plain-button order-waybill-link">In nhãn</a>' : "") +
+        (safeLabelUrl ? '<a href="' + escapeHtml(safeLabelUrl) + '" target="_blank" rel="noopener noreferrer" class="plain-button order-waybill-link">In nhãn</a>' : "") +
       '</div>' +
     '</div>' +
     '<p class="feedback waybill-feedback" data-waybill-feedback="' + escapeHtml(order.id) + '" role="alert" hidden></p>' +
@@ -3104,7 +3113,7 @@ document.querySelector('#export-order-page').addEventListener('click',()=>{
 document.querySelector('#export-order-excel').addEventListener('click',()=>{
  const params=new URLSearchParams({format:'xlsx',scope:document.querySelector('#order-export-scope').value,page:String(state.orderPage)});
  for(const [key,id] of [['status','order-filter'],['q','order-search'],['paymentStatus','order-payment-filter'],['paymentMethod','order-method-filter'],['sort','order-sort'],['pageSize','order-page-size']])params.set(key,document.getElementById(id).value);
- window.open('/api/gaeru_ceo/orders?'+params,'_blank','noopener');
+ window.open('/api/gaeru_ceo/orders?'+params,'_blank','noopener,noreferrer');
 });
 
 document.querySelector('[data-bulk-process]').addEventListener('click',openBulkProcessing);

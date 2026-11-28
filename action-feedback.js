@@ -423,7 +423,8 @@
         return resolve(opts.mode === 'confirm' ? false : opts.mode === 'prompt' ? null : undefined);
       }
       const mode = opts.mode || 'alert'; // 'alert' | 'confirm' | 'prompt'
-      const type = opts.type || (opts.danger ? 'error' : 'info');
+      const rawType = String(opts.type || (opts.danger ? 'error' : 'info')).toLowerCase();
+      const type = ['info', 'success', 'warning', 'error'].includes(rawType) ? rawType : (opts.danger ? 'error' : 'info');
       let title = opts.title;
       if (!title) {
         if (mode === 'confirm') title = opts.danger ? 'Xác nhận xóa / Thay đổi' : 'Xác nhận thao tác';

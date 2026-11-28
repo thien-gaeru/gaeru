@@ -1,5 +1,9 @@
 # Hướng dẫn Vận hành Phân hệ Sàn TMĐT Đa Kênh (Omnichannel Marketplace) & GAERU Xu (Loyalty Program)
 
+> **Trạng thái triển khai thực tế (đồng bộ với `docs/marketplace-sync-setup.md` và mã nguồn `src/omnichannel-sync.js` / `src/marketplace-connectors.js`):**
+> - **Đồng bộ thủ công từ Quản trị (`/api/gaeru_ceo/marketplace/*`):** đang hoạt động với token mã hóa AES-256-GCM, kiểm quyền `marketplace.read` / `marketplace.write` và khóa chống trùng tồn kho.
+> - **OAuth tự động gia hạn & Public Webhook (`/api/marketplace/:channel/webhook`):** hiện khóa fail-closed (`HTTP 501`) trước mọi cập nhật đơn/tồn cho đến khi hoàn tất nghiệm thu chữ ký đối tác chính thức với từng sàn (xem `docs/marketplace-sync-setup.md` & `docs/integration-safety-20261103.md`).
+
 Tài liệu này hướng dẫn chi tiết quy trình kết nối, đồng bộ đơn hàng, đối soát tồn kho tự động và quản lý chương trình điểm thưởng GAERU Xu trên hệ thống GAERU Independent Store.
 
 ---

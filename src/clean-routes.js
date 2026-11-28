@@ -55,10 +55,11 @@ function enrich(html,original,origin,override,opts){const isError=Boolean(opts&&
  if(doc.querySelector('script[src*="store-shell.js"]')&&!['/thanh-toan','/dang-ky-bao-hanh','/kich-hoat-bao-hanh'].includes(u.pathname)){for(const css of doc.head.querySelectorAll('link[rel="stylesheet"]')){if(css.hasAttribute('data-deferred-css')||css.closest('noscript'))continue;const href=css.getAttribute('href')||'';if(/^\/?(shopping-chat|quick-purchase|action-feedback|bot-protection|vietnam-address|marketing)\.css(?:\?|$)/.test(href)||(u.pathname==='/'&&/^\/?news\.css(?:\?|$)/.test(href))){css.setAttribute('media','print');css.setAttribute('data-deferred-css','');const ns=doc.createElement('noscript');const nsLink=doc.createElement('link');nsLink.setAttribute('rel','stylesheet');nsLink.setAttribute('href',href);ns.append(nsLink);css.after(ns);}}}
  return normalizeBrandText('<!doctype html>'+doc.documentElement.outerHTML);
 }
-const PRIVATE_DCB_EXCLUSION_RE=/^\/(?:tai-khoan|thanh-toan|gio-hang|ket-qua-thanh-toan|account|checkout|cart|payment-result)(?:\/|$|\.)/i;
+const PRIVATE_DCB_EXCLUSION_RE=/^\/(?:tai-khoan|thanh-toan|gio-hang|ket-qua-thanh-toan|dang-ky-bao-hanh|account|checkout|cart|payment-result|warranty-activation)(?:\/|$|\.)/i;
 function cleanRoutes(origin){origin=normalizePublicBase(origin);return(req,res,next)=>{
  if(!['GET','HEAD'].includes(req.method)||/^\/(?:api|gaeru_ceo)(?:\/|$)/.test(req.path))return next();
  const rawUrl='/'+String(req.originalUrl||'/').replace(/^[\/\\]+/,'');const target=clean(rawUrl,origin);if(target!==rawUrl&&/^\/(?!\/|\\)/.test(target))return res.redirect(301,target);
+ if(PRIVATE_DCB_EXCLUSION_RE.test(req.path))res.setHeader('X-Robots-Tag','noindex, nofollow');
  const send=res.send.bind(res),prepare=body=>{if(typeof body!=='string'||!String(res.get('Content-Type')).includes('html'))return body;const isErr=res.statusCode>=400;return enrich(body,req.originalUrl,origin,isErr?null:req.sitePage,{isError:isErr});};
  // Cache the final document, including metadata, rather than the unprocessed template.
  const {isDcbEnabled,isDcbEligible,compressDcb}=require('./lib/compression-dictionary');
@@ -100,5 +101,5 @@ function cleanRoutes(origin){origin=normalizePublicBase(origin);return(req,res,n
  const internal=legacy(req.originalUrl);if(internal)req.url=internal;next();
 }}
 const htmlTemplates=new Map();function readHtmlTemplate(file){let content=htmlTemplates.get(file);if(content===undefined){content=fs.readFileSync(path.join(__dirname,'..',file),'utf8');htmlTemplates.set(file,content);}return content;}
-function staticHtml(req,res,next){if(!['GET','HEAD'].includes(req.method))return next();const file=req.path.slice(1);if(!file.endsWith('.html')||!require('./public-files').has(file))return next();res.set('Cache-Control',/^(account|checkout|cart|payment-result)\.html$/.test(file)?'no-store':'no-cache').type('html').send(readHtmlTemplate(file))}
+function staticHtml(req,res,next){if(!['GET','HEAD'].includes(req.method))return next();const file=req.path.slice(1);if(!file.endsWith('.html')||!require('./public-files').has(file))return next();const isPriv=/^(account|checkout|cart|payment-result|warranty-activation)\.html$/.test(file);if(isPriv)res.set('X-Robots-Tag','noindex, nofollow');res.set('Cache-Control',isPriv?'no-store':'no-cache').type('html').send(readHtmlTemplate(file))}
 module.exports={legacy,enrich,cleanRoutes,staticHtml,readHtmlTemplate,setSafeTitle,escapeHtml};

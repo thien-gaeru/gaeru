@@ -66,7 +66,7 @@
     if (button && window.GAERUAdmin?.setButtonBusy) window.GAERUAdmin.setButtonBusy(button, true, 'Đang lưu…');
     else if (button) button.disabled = true;
     try {
-      await window.GAERUAdmin.request('/api/gaeru_ceo/orders/' + form.dataset.reviewId + '/review', { method: 'POST', body: JSON.stringify({ resolution: form.querySelector('textarea').value }) });
+      await window.GAERUAdmin.request('/api/gaeru_ceo/orders/' + encodeURIComponent(form.dataset.reviewId) + '/review', { method: 'POST', body: JSON.stringify({ resolution: form.querySelector('textarea').value }) });
       await load();
       document.querySelector('#refresh-orders')?.click();
     } catch (error) {

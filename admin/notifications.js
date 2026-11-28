@@ -6,8 +6,23 @@
   let baseline=false;
   const seen=new Set();
   let audio=null;
+  let audioUnlocked=false;
   let pushSyncPromise=null;
   let pushSyncMode=null;
+
+  function unlockAudioFromGesture(){
+    audioUnlocked=true;
+    try{
+      if(audio&&audio.state==='suspended'&&typeof audio.resume==='function'){
+        void Promise.resolve(audio.resume()).catch(()=>{});
+      }
+    }catch{}
+  }
+  if(typeof window!=='undefined'&&typeof window.addEventListener==='function'){
+    for(const ev of ['pointerdown','keydown','touchstart']){
+      window.addEventListener(ev,unlockAudioFromGesture,{once:true,passive:true});
+    }
+  }
 
   const preference=()=>{
     try{
@@ -124,10 +139,17 @@
     }
   }
 
-  function beep(){
+  async function beep(fromGesture=false){
     try{
-      if(audio==null)audio=new(window.AudioContext||window.webkitAudioContext)();
-      audio.resume();
+      if(fromGesture)audioUnlocked=true;
+      if(!audioUnlocked)return;
+      const AudioCtor=window.AudioContext||window.webkitAudioContext;
+      if(!AudioCtor)return;
+      if(audio==null)audio=new AudioCtor();
+      if(audio.state==='suspended'&&typeof audio.resume==='function'){
+        await Promise.resolve(audio.resume()).catch(()=>{});
+      }
+      if(audio.state!=='running')return;
       const oscillator=audio.createOscillator(),gain=audio.createGain();
       oscillator.connect(gain);
       gain.connect(audio.destination);
@@ -306,7 +328,7 @@
     }
     try{
       const p=preference();
-      if(test){beep();return;}
+      if(test){void beep(true);return;}
       if(pushTest){
         if(!('Notification'in window))throw Error('Trình duyệt chưa hỗ trợ thông báo.');
         if(Notification.permission!=='granted'){
@@ -326,7 +348,7 @@
       }
       if(sound){
         p.sound=!p.sound;
-        if(p.sound)beep();
+        if(p.sound)void beep(true);
       }
       let nextStatus='';
       if(desktop){

@@ -111,7 +111,7 @@
   create.dataset.saving='true';
   if(window.GAERUAdmin.setButtonBusy)window.GAERUAdmin.setButtonBusy(button,true,'Đang tạo yêu cầu…'); else button.disabled=true;
   try{
-   await window.GAERUAdmin.request('/api/gaeru_ceo/orders/'+order.id+'/after-sales',{method:'POST',body:JSON.stringify({kind:['shipped','completed'].includes(order.status)?'return':'cancellation',reason:create.elements.reason.value})});
+   await window.GAERUAdmin.request('/api/gaeru_ceo/orders/'+encodeURIComponent(order.id)+'/after-sales',{method:'POST',body:JSON.stringify({kind:['shipped','completed'].includes(order.status)?'return':'cancellation',reason:create.elements.reason.value})});
    filter.value='requested';create.elements.reason.value='';status.textContent='';
    await load();
    window.GAERUAdmin.showGlobal('Đã tạo yêu cầu cho đơn #'+order.orderNumber+' và chuyển vào Mới yêu cầu.');
@@ -128,7 +128,7 @@
   const id=button.dataset.loadExchange,section=button.closest('[data-exchange-tools]'),status=section.querySelector('[data-exchange-status]');button.disabled=true;status.classList.remove('is-error');status.textContent='Đang kiểm tra kho và chứng từ…';
   try{
    if(!window.GAERUAdmin.can('inventory.read'))throw Error('Cần quyền xem kho để kiểm tra hàng đổi.');
-   const data=await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales/'+id+'/exchange-options');
+   const data=await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales/'+encodeURIComponent(id)+'/exchange-options');
    if(!section.isConnected)return;const record=casesById.get(id);if(!record)return;
    exchangeOptionsById.set(id,data);renderExchangeOptions(section.querySelector('[data-exchange-content]'),data,record);status.textContent='';
   }catch(error){if(section.isConnected){status.classList.add('is-error');status.textContent=error.message;}}
@@ -163,7 +163,7 @@
      const totals=new Map();for(const item of body.items)totals.set(item.replacementVariantId,(totals.get(item.replacementVariantId)||0)+item.quantity);
      for(const [variantId,quantity] of totals){const candidate=data.items.flatMap(item=>item.candidates).find(candidate=>candidate.variantId===variantId),stock=candidate.stock.find(stock=>stock.warehouseId===body.warehouseId)?.quantity||0;if(quantity>stock)throw Error('Tổng số lượng phiên bản đổi vượt tồn kho đã chọn. Kiểm tra lại toàn bộ dòng hàng.');}
     }
-    feedback.textContent='Đang ghi nhận chứng từ kho…';await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales/'+id+endpoint,{method:'POST',body:JSON.stringify(body)});
+    feedback.textContent='Đang ghi nhận chứng từ kho…';await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales/'+encodeURIComponent(id)+endpoint,{method:'POST',body:JSON.stringify(body)});
     await load();document.dispatchEvent(new window.CustomEvent('gaeru:after-sales-updated'));window.GAERUAdmin.showGlobal(exchangeForm.dataset.exchangeVoid?'Đã hủy chứng từ và trả hàng về đúng kho.':'Đã xuất đủ hàng đổi và ghi nhận chứng từ kho.');
    }catch(error){if(feedback.isConnected){feedback.classList.add('is-error');feedback.textContent=error.message;}}
    finally{delete exchangeForm.dataset.saving;if(button.isConnected){if(window.GAERUAdmin.setButtonBusy)window.GAERUAdmin.setButtonBusy(button,false);else button.disabled=false;}}
@@ -179,7 +179,7 @@
    if(window.GAERUAdmin.setButtonBusy)window.GAERUAdmin.setButtonBusy(b,true,'Đang cập nhật tiếp nhận…'); else b.disabled=true;
    try{
     if(rmaForm.elements.outboundStatus&&['in_transit','delivered'].includes(rmaForm.elements.outboundStatus.value)&&(!rmaForm.elements.outboundCarrier.value.trim()||rmaForm.elements.outboundTrackingNumber.value.trim().length<4))throw Error('Nhập đơn vị vận chuyển và mã vận đơn ít nhất 4 ký tự trước khi ghi nhận giao hàng.');
-    await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales/'+rmaForm.dataset.rmaLogistics+'/logistics',{
+    await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales/'+encodeURIComponent(rmaForm.dataset.rmaLogistics)+'/logistics',{
      method:'PATCH',
      body:JSON.stringify({
       version:Number(rmaForm.dataset.version),
@@ -219,7 +219,7 @@
     if(!['cash','bank_transfer'].includes(method)||reference.length<5||reference.length>160||!confirmedSent)throw Error('Đối chiếu mã chứng từ và xác nhận đã hoàn đủ tiền cho khách trước khi ghi nhận.');
     body.manualRefund={amountVnd,method,reference,confirmedSent};
    }
-   const result=await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales/'+f.dataset.case,{method:'PATCH',body:JSON.stringify(body)});
+   const result=await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales/'+encodeURIComponent(f.dataset.case),{method:'PATCH',body:JSON.stringify(body)});
    filter.value=target;
    await load();
    document.dispatchEvent(new window.CustomEvent('gaeru:after-sales-updated'));

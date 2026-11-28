@@ -224,11 +224,11 @@
       const purchaseDate = quickApprove.dataset.wDate || w.claimedPurchaseDate || w.purchaseDate || new Date().toISOString().slice(0, 10);
       const ok = window.GAERUNotify?.confirm
         ? await window.GAERUNotify.confirm('Kích hoạt bảo hành 12 tháng cho ' + (w.productName || 'sản phẩm') + ' (ngày mua: ' + purchaseDate + ')?', { title: 'Duyệt nhanh bảo hành', confirmText: 'Xác nhận kích hoạt' })
-        : true;
+        : false;
       if (!ok) { delete quickApprove.dataset.busy; return; }
       if (admin.setButtonBusy) admin.setButtonBusy(quickApprove, true, 'Đang duyệt…'); else quickApprove.disabled = true;
       try {
-        await admin.request('/api/gaeru_ceo/warranties/' + w.id, {
+        await admin.request('/api/gaeru_ceo/warranties/' + encodeURIComponent(w.id), {
           method: 'PATCH',
           body: JSON.stringify({ status: 'active', purchaseDate, reason: 'Đã đối chiếu mã đơn, chứng từ và ngày mua hợp lệ.', version: w.version })
         });
@@ -252,7 +252,7 @@
       const reasonText = Array.isArray(w.spamReasons) && w.spamReasons.length ? w.spamReasons.join(' · ') : 'Yêu cầu rác / thông tin người mua không có thật.';
       if (admin.setButtonBusy) admin.setButtonBusy(quickReject, true, 'Đang từ chối…'); else quickReject.disabled = true;
       try {
-        await admin.request('/api/gaeru_ceo/warranties/' + w.id, {
+        await admin.request('/api/gaeru_ceo/warranties/' + encodeURIComponent(w.id), {
           method: 'PATCH',
           body: JSON.stringify({ status: 'rejected', reason: reasonText, version: w.version })
         });
@@ -282,7 +282,7 @@
         let deletedCount = 0;
         for (const w of targets) {
           try {
-            await admin.request('/api/gaeru_ceo/warranties/' + w.id, {
+            await admin.request('/api/gaeru_ceo/warranties/' + encodeURIComponent(w.id), {
               method: 'DELETE',
               body: JSON.stringify({ version: w.version, confirmation: 'DELETE_WARRANTY_REQUEST' })
             });
@@ -304,7 +304,9 @@
 
     const remove = e.target.closest('[data-w-admin-delete]'), confirm = e.target.closest('[data-w-admin-delete-yes]');
     if (remove) {
-      root.querySelector('[data-w-admin-confirm="' + remove.dataset.wAdminDelete + '"]').innerHTML =
+      const safeId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(String(remove.dataset.wAdminDelete || '')) : String(remove.dataset.wAdminDelete || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      const slot = root.querySelector('[data-w-admin-confirm="' + safeId + '"]');
+      if (slot) slot.innerHTML =
         '<p>Chỉ xóa hồ sơ chưa được kích hoạt; lịch sử thao tác vẫn được lưu.</p><button class="secondary-button" type="button" data-w-admin-delete-yes="' + escape(remove.dataset.wAdminDelete) + '">Xác nhận xóa yêu cầu</button>';
       return;
     }
@@ -314,7 +316,7 @@
       if (!w) return;
       if (admin.setButtonBusy) admin.setButtonBusy(confirm, true, 'Đang xóa…'); else confirm.disabled = true;
       try {
-        const r = await admin.request('/api/gaeru_ceo/warranties/' + w.id, { method: 'DELETE', body: JSON.stringify({ version: w.version, confirmation: 'DELETE_WARRANTY_REQUEST' }) });
+        const r = await admin.request('/api/gaeru_ceo/warranties/' + encodeURIComponent(w.id), { method: 'DELETE', body: JSON.stringify({ version: w.version, confirmation: 'DELETE_WARRANTY_REQUEST' }) });
         await load();
         admin.showGlobal(r.message);
       } catch (error) {
