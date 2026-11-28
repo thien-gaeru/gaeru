@@ -3,6 +3,7 @@
 # Uses rclone inside Ubuntu arm64 chroot with IPv4 fast path (--bind 0.0.0.0) and batched transfers.
 # Only OpenPGP-encrypted (*.gpg + *.sha256) archives are ever uploaded off-device.
 set -euo pipefail
+umask 077
 unset LD_PRELOAD 2>/dev/null || true
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 unset LANGUAGE 2>/dev/null || true
@@ -271,7 +272,8 @@ if [ "${#SYNC_WARNINGS[@]}" -gt 0 ]; then
   WARNINGS_JSON=$(printf '"%s",' "${SYNC_WARNINGS[@]}")
   WARNINGS_JSON="[${WARNINGS_JSON%,}]"
 fi
-cat > "${STATUS_FILE}.tmp" <<EOF
+STATUS_TMP=$(mktemp "${STATUS_FILE}.tmp.XXXXXX")
+cat > "$STATUS_TMP" <<EOF
 {
   "last_sync_utc": "$STAMP_UTC",
   "mode": "$MODE",
@@ -281,7 +283,8 @@ cat > "${STATUS_FILE}.tmp" <<EOF
   "warnings": $WARNINGS_JSON
 }
 EOF
-mv "${STATUS_FILE}.tmp" "$STATUS_FILE"
+chmod 600 "$STATUS_TMP"
+mv -f "$STATUS_TMP" "$STATUS_FILE"
 if [ "$SYNC_STATUS" != "ok" ]; then
   log "Finished with status=$SYNC_STATUS (warnings=${SYNC_WARNINGS[*]:-none})."
   exit 2

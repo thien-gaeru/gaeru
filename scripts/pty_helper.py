@@ -25,16 +25,15 @@ if pid == 0:
                "echo -e '\\033[1;32m==============================================================\\033[0m'; "
                "echo -e '\\033[1;32m  Mi 6 Server: Ubuntu 26.10 Stonking (Node 26 & PG 19)        \\033[0m'; "
                "echo -e '\\033[0;36m  Môi trường máy chủ chính đã kích hoạt sẵn sàng             \\033[0m'; "
-               "echo -e '\\033[0;33m  (Gõ exit để ra Host OS Ubuntu 16; gõ u26 để vào lại)        \\033[0m'; "
+               "echo -e '\\033[0;33m  (Gõ exit để đóng phiên terminal chroot an toàn)            \\033[0m'; "
                "echo -e '\\033[1;32m==============================================================\\033[0m\\n'; "
-               "chroot /storage/ubuntu /usr/bin/env -i HOME=/root TERM=xterm-256color LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --login; "
-               "echo -e '\\n\\033[1;33m=== Đã trở lại Host OS (Ubuntu 16.04) ===\\033[0m'; "
-               "echo -e '\\033[0;36m(Gõ u26 để vào lại Ubuntu 26.10)\\033[0m\\n'; "
-               "exec /bin/bash -l")
+               "exec chroot /storage/ubuntu /usr/bin/env -i HOME=/root TERM=xterm-256color LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash --login")
         os.execvp('/bin/bash', ['bash', '-c', cmd])
     else:
         os.execvp('/bin/bash', ['bash', '-l'])
 
+MAX_FRAME_BYTES = 65536
+MAX_BUFFER_BYTES = MAX_FRAME_BYTES * 2
 buf = b''
 try:
     while True:
@@ -51,10 +50,15 @@ try:
             d = os.read(0, 65536)
             if not d:
                 break
+            if len(buf) + len(d) > MAX_BUFFER_BYTES:
+                break
             buf += d
             while len(buf) >= 5:
                 t = buf[0:1]
                 n = struct.unpack('>I', buf[1:5])[0]
+                if n > MAX_FRAME_BYTES:
+                    buf = b''
+                    raise ValueError('PTY frame exceeds MAX_FRAME_BYTES')
                 if len(buf) < 5 + n:
                     break
                 p = buf[5:5 + n]
@@ -64,6 +68,8 @@ try:
                 elif t == b'r' and len(p) == 4:
                     rows, cols = struct.unpack('>HH', p)
                     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+except ValueError:
+    pass
 finally:
     try:
         os.kill(pid, signal.SIGHUP)

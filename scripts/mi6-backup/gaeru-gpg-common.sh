@@ -76,6 +76,30 @@ gaeru_gpg_encrypt_and_wipe() {
   rm -f -- "$src_file"
 }
 
+# Stream stdin directly through OpenPGP AES-256 encryption without writing plaintext to flash (GAERU-FIND-P03-018)
+gaeru_gpg_encrypt_stream() {
+  local dst_gpg="$1"
+  local tmp_gpg="${dst_gpg}.tmp.$$"
+  local dst_dir dst_base
+
+  [ -n "${GAERU_GPG_FPR:-}" ] || gaeru_load_gpg_recipient
+
+  umask 077
+  rm -f -- "$tmp_gpg"
+  "$GAERU_GPG_BIN" --batch --yes --no-tty --trust-model always \
+    --cipher-algo AES256 --compress-algo 0 \
+    --encrypt --recipient "$GAERU_GPG_FPR" \
+    --output "$tmp_gpg"
+
+  [ -s "$tmp_gpg" ] || { rm -f -- "$tmp_gpg"; gaeru_die "GPG stream encryption produced empty file: $dst_gpg"; }
+  chmod 600 "$tmp_gpg"
+  mv -f "$tmp_gpg" "$dst_gpg"
+
+  dst_dir=$(dirname "$dst_gpg")
+  dst_base=$(basename "$dst_gpg")
+  (cd "$dst_dir" && sha256sum "$dst_base" > "${dst_base}.sha256" && chmod 600 "${dst_base}.sha256" && sha256sum -c "${dst_base}.sha256" >/dev/null)
+}
+
 gaeru_copy_latest_encrypted() {
   local src_gpg="$1"
   local latest_gpg="$2"

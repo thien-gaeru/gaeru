@@ -126,12 +126,25 @@ verify_gpg_envelope() {
   fi
 }
 
+verify_backup_signature() {
+  local target="$1"
+  local sig_file="${target}.sig"
+  local require_sig="${GAERU_REQUIRE_BACKUP_SIGNATURE:-0}"
+  if [ -f "$sig_file" ]; then
+    command -v gpg >/dev/null 2>&1 || die "gpg is required to verify detached signature: $sig_file"
+    gpg --batch --no-tty --verify "$sig_file" "$target" >&2 || die "Detached OpenPGP signature verification failed: $sig_file"
+  elif [ "$require_sig" = "1" ] && [ "${GAERU_ALLOW_UNSIGNED_EMERGENCY:-0}" != "1" ]; then
+    die "Missing mandatory detached backup signature ($sig_file). Set GAERU_ALLOW_UNSIGNED_EMERGENCY=1 only for approved break-glass recovery."
+  fi
+}
+
 # Yields decrypted plain file path via stdout ONLY inside a caller-managed temp file when *.gpg is passed;
 # callers holding a pre-decrypted artifact get the original path after SHA-256 verification (if companion exists).
 prepare_restore_input() {
   local input="$1"
   local tmp_out="$2"
   [ -f "$input" ] || die "Restore input file not found: $input"
+  verify_backup_signature "$input"
   if [[ "$input" == *.gpg ]]; then
     assert_sha256_companion "$input"
     command -v gpg >/dev/null 2>&1 || die "gpg is required to decrypt $input (decrypt on PC before transferring if phone lacks private key)"
@@ -390,6 +403,9 @@ restore_media_code() {
   say "Extracting Media, Codebase, Admin Dashboard, and Server Configs to / ..."
   if (set +o pipefail; tar -tzf "$archive" | grep -qE '(^|/)\.\.(/|$)|^/'); then
     die "Unsafe path traversal or absolute entry detected in archive: $archive"
+  fi
+  if (set +o pipefail; tar -tvzf "$archive" | grep -qE '^[lhbcps]'); then
+    die "Unsafe symlink, hardlink, FIFO, or device node detected in archive: $archive"
   fi
   if initctl status node-app APP=gaeru 2>/dev/null | grep -q 'start/running'; then
     RESTART_ON_EXIT=1

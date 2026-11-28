@@ -10,7 +10,10 @@
 const { Pool } = require('pg');
 const { execFileSync } = require('node:child_process');
 
-const MI6_HOST = process.env.MI6_HOST || '192.168.31.59';
+const MI6_HOST = process.env.MI6_HOST;
+if (process.env.GAERU_ALLOW_LIVE_MI6_TEST !== '1' || !MI6_HOST) {
+  throw new Error('Set GAERU_ALLOW_LIVE_MI6_TEST=1 and MI6_HOST=<host> before running test-mi6-standalone.js');
+}
 const MI6_BASE_URL = `http://${MI6_HOST}:3000`;
 const PC_DB_URL = process.env.PC_DB_URL || process.env.DATABASE_URL;
 const MI6_DB_URL = process.env.MI6_DB_URL;
@@ -23,7 +26,7 @@ const poolMi6 = new Pool({ connectionString: MI6_DB_URL, max: 5 });
 
 function sshExec(cmd) {
   try {
-    return execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', `root@${MI6_HOST}`, cmd], {
+    return execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=5', `root@${MI6_HOST}`, cmd], {
       encoding: 'utf8',
       timeout: 15000
     }).trim();

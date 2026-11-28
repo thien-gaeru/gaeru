@@ -88,9 +88,35 @@ function writeFileAtomic(filePath, content, opts = {}) {
 }
 
 const CF_RAY_RE = /^[0-9a-f]{16}-[A-Z0-9]{3,8}$/i;
+const SAFE_ENTRY_RE = /^[A-Za-z0-9_./-]{1,128}$/;
+const ADMIN_AUDIT_LOG = process.env.MI6_ADMIN_AUDIT_LOG || '/var/log/mi6-admin-audit.log';
+function appendAdminAudit(action, detail = '') {
+  try {
+    const line = JSON.stringify({ ts: new Date().toISOString(), action: String(action), detail: String(detail).slice(0, 300) }) + '\n';
+    fs.appendFileSync(ADMIN_AUDIT_LOG, line, { encoding: 'utf8', mode: 0o600 });
+  } catch {}
+}
+function assertRegularNonSymlink(filePath, { allowMissing = false } = {}) {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink()) throw Object.assign(new Error('Refusing symlink access: ' + filePath), { status: 403 });
+    if (!st.isFile()) throw Object.assign(new Error('Expected regular file: ' + filePath), { status: 400 });
+    return st;
+  } catch (err) {
+    if (allowMissing && err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
 function clientIp(req) {
   const ra = (req.socket && req.socket.remoteAddress) || '';
   if (ra === '127.0.0.1' || ra === '::1' || ra === '::ffff:127.0.0.1') {
+    const originSecret = String(process.env.MI6_CF_ORIGIN_SECRET || '').trim();
+    if (originSecret) {
+      const got = String(req.headers['x-gaeru-origin-auth'] || '').trim();
+      const a = Buffer.from(originSecret, 'utf8');
+      const b = Buffer.from(got, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return ra;
+    }
     const cf = String(req.headers['cf-connecting-ip'] || '').trim();
     const ray = String(req.headers['cf-ray'] || '').trim();
     if (cf && CF_RAY_RE.test(ray) && net.isIP(cf)) return cf;
@@ -445,7 +471,14 @@ async function verifyRootPassword(pw) {
   if (activeAuthChecks >= MAX_CONCURRENT_AUTH) throw Object.assign(new Error('Máy chủ đang bận xác thực, thử lại sau giây lát'), { status: 503 });
   activeAuthChecks++;
   try {
-    const py = 'import crypt,spwd,sys\nh=spwd.getspnam("root").sp_pwd\npw=sys.stdin.read()\nprint("OK" if h and crypt.crypt(pw,h)==h else "NO")';
+    const scryptHash = String(process.env.MI6_ADMIN_PASSWORD_SCRYPT || '').trim();
+    if (scryptHash && scryptHash.includes(':')) {
+      const [saltHex, keyHex] = scryptHash.split(':');
+      const expected = Buffer.from(keyHex, 'hex');
+      const derived = crypto.scryptSync(pw, Buffer.from(saltHex, 'hex'), expected.length);
+      return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+    }
+    const py = 'import crypt,hmac,spwd,sys\nh=spwd.getspnam("root").sp_pwd\npw=sys.stdin.read()\nc=crypt.crypt(pw,h) if h else ""\nprint("OK" if h and c and hmac.compare_digest(c,h) else "NO")';
     const r = await run('python3', ['-c', py], { input: pw, timeout: 10000 });
     return r.out.trim() === 'OK';
   } finally {
@@ -857,12 +890,18 @@ async function jobStatus(name, inst, opts = {}) {
     const p2 = +pg.out.trim() || null;
     return { state: p2 ? 'start/running' : 'stop/waiting', running: !!p2, pid: p2 };
   }
+  const safeJobRe = /^[A-Za-z0-9._-]+$/;
+  const safeInstRe = /^[A-Za-z0-9._=-]{1,96}$/;
+  if (!safeJobRe.test(String(name || '')) || (inst && !safeInstRe.test(String(inst)))) {
+    return { state: 'invalid', running: false, pid: null };
+  }
   const fullKey = inst ? `${name} ${inst}` : name;
   const map = await getUpstartMap();
   let m = map && map.get(fullKey);
   let fallbackOut = '';
   if (!m) {
-    const r = await sh(`initctl status ${fullKey} 2>&1`, { timeout: 8000 });
+    const args = inst ? ['status', name, inst] : ['status', name];
+    const r = await run('initctl', args, { timeout: 8000 });
     fallbackOut = r.out;
     const rx = r.out.match(/(start|stop)\/(\w+)(?:, process (\d+))?/);
     if (rx) m = [rx[1], rx[2], rx[3] || null];
@@ -927,7 +966,7 @@ function parseEnv(f) {
 }
 async function listApps() {
   let dirs = [];
-  try { dirs = fs.readdirSync(APPS).filter((d) => fs.existsSync(path.join(APPS, d, 'app.env'))); } catch {}
+  try { dirs = fs.readdirSync(APPS).filter((d) => NAME_RE.test(d) && fs.existsSync(path.join(APPS, d, 'app.env'))); } catch {}
   return Promise.all(dirs.map(async (d) => {
     const e = parseEnv(path.join(APPS, d, 'app.env'));
     const env = Object.keys(e).filter((k) => k.startsWith('ENV_')).map((k) => k.slice(4) + '=' + e[k]);
@@ -935,11 +974,18 @@ async function listApps() {
   }));
 }
 function writeAppEnv(name, cfg) {
-  const lines = ['# Config for: start|stop|restart node-app APP=' + name, 'PORT=' + cfg.port, 'ENTRY=' + cfg.entry,
+  if (!NAME_RE.test(String(name || ''))) throw new Error('Tên app không hợp lệ');
+  const port = Number(cfg.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT không hợp lệ');
+  const entry = String(cfg.entry || 'server.js').replace(/[\r\n]/g, '').trim();
+  if (!SAFE_ENTRY_RE.test(entry) || entry.includes('..')) throw new Error('ENTRY không hợp lệ');
+  const lines = ['# Config for: start|stop|restart node-app APP=' + name, 'PORT=' + port, 'ENTRY=' + entry,
     'AUTOSTART=' + (cfg.autostart ? 'yes' : 'no'), 'RUNUSER=33:33'];
   (cfg.env || []).forEach((kv) => { const m = String(kv).match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/); if (m) lines.push('ENV_' + m[1] + '=' + m[2].replace(/[\r\n]/g, '')); });
   const f = path.join(APPS, name, 'app.env');
+  assertRegularNonSymlink(f, { allowMissing: true });
   writeFileAtomic(f, lines.join('\n') + '\n', { mode: 0o640, uid: 0, gid: 33 });
+  appendAdminAudit('write_app_env', name);
 }
 const APP_TEMPLATE = `const http = require('http');
 const port = process.env.PORT || 3000;
@@ -1239,8 +1285,16 @@ on('POST', '/api/apps', async (b) => {
     }
     case 'npm-install': {
       const appEnvPath = path.join(dir, 'app.env');
-      const r = await sh(`cd ${shq(dir)} && npm install --no-fund --no-audit 2>&1; rc=$?; chown -R 33:33 ${shq(dir)}; if [ -f ${shq(appEnvPath)} ] && [ ! -L ${shq(appEnvPath)} ]; then chown 0:33 ${shq(appEnvPath)} && chmod 0640 ${shq(appEnvPath)}; fi; exit $rc`, { timeout: 600000 });
-      return { ok: r.code === 0, out: r.out.trim().split('\n').slice(-30).join('\n') };
+      assertRegularNonSymlink(appEnvPath, { allowMissing: true });
+      // Drop privileges strictly to www-data inside Ubuntu chroot & disable lifecycle scripts (GAERU-FIND-P03-003)
+      const chrootAppDir = '/storage/apps/' + name;
+      const r = await run('chroot', [
+        '/storage/ubuntu', 'runuser', '-u', 'www-data', '--',
+        '/usr/bin/env', '-u', 'LANGUAGE', 'HOME=/tmp', 'PATH=/usr/local/bin:/usr/bin:/bin',
+        'npm', 'ci', '--omit=dev', '--ignore-scripts', '--no-fund', '--no-audit', '--prefix', chrootAppDir
+      ], { timeout: 600000 });
+      appendAdminAudit('app_npm_ci', name + ' code=' + r.code);
+      return { ok: r.code === 0, out: (r.out || '').trim().split('\n').slice(-30).join('\n') };
     }
     case 'delete': {
       if (b.confirm !== name) throw new Error('Xác nhận tên app không khớp');
@@ -1438,8 +1492,9 @@ on('POST', '/api/2fa/reset', async (b, q, req) => {
   return { ok: true, ...pending };
 });
 
-const APP_DOT_ENV = '/storage/apps/gaeru/.env';
+const APP_DOT_ENV = process.env.MI6_GAERU_ENV_FILE || (fs.existsSync('/etc/gaeru/gaeru.env') ? '/etc/gaeru/gaeru.env' : '/storage/apps/gaeru/.env');
 function readIcloudMailState() {
+  assertRegularNonSymlink(APP_DOT_ENV, { allowMissing: true });
   const envMap = parseEnv(APP_DOT_ENV);
   const pass = String(envMap.SMTP_PASSWORD || '').trim();
   const passwordConfigured = Boolean(pass && pass !== 'ICLOUD_APP_PASSWORD_REQUIRED' && !/^<.*>$/.test(pass));
@@ -1465,6 +1520,7 @@ function readIcloudMailState() {
   };
 }
 function upsertAppEnv(updates) {
+  assertRegularNonSymlink(APP_DOT_ENV, { allowMissing: true });
   let lines = fs.existsSync(APP_DOT_ENV) ? fs.readFileSync(APP_DOT_ENV, 'utf8').split(/\r?\n/) : [];
   for (const [k, rawVal] of Object.entries(updates)) {
     const v = String(rawVal ?? '').replace(/[\r\n]/g, '');
@@ -1473,7 +1529,8 @@ function upsertAppEnv(updates) {
     else lines.push(k + '=' + v);
   }
   const clean = lines.filter((l, i, arr) => i < arr.length - 1 || l !== '').join('\n') + '\n';
-  writeFileAtomic(APP_DOT_ENV, clean, { mode: 0o640, uid: 33, gid: 33 });
+  writeFileAtomic(APP_DOT_ENV, clean, { mode: 0o640, uid: 0, gid: 33 });
+  appendAdminAudit('upsert_app_env', Object.keys(updates).join(','));
 }
 
 on('GET', '/api/icloud-mail/status', async () => {
@@ -1904,7 +1961,7 @@ process.on('uncaughtException', (err) => {
   if (err && (err.code === 'ECONNRESET' || err.code === 'EPIPE' || err.code === 'ERR_STREAM_DESTROYED')) return;
   process.exit(1);
 });
-server.requestTimeout = 60000;
+server.requestTimeout = 600000;
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 

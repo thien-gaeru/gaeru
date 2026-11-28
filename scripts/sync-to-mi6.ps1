@@ -4,13 +4,18 @@
   and triggers a safe cluster reload while preserving Mi 6 runtime configs, media, and secrets.
 #>
 param(
-  [string]$Mi6Host = "root@192.168.31.59",
+  [string]$Mi6Host = $env:MI6_HOST,
   [string]$Branch = "gaeru",
+  [ValidateSet("yes", "accept-new")][string]$StrictHostKeyChecking = "yes",
   [switch]$FullRestart,
   [switch]$SkipReload
 )
 
 $ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($Mi6Host)) {
+  throw "Specify -Mi6Host (or set MI6_HOST) before running deploy:mi6"
+}
+$sshOpts = @("-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=$StrictHostKeyChecking", "-o", "ConnectTimeout=10")
 
 function Invoke-Native {
   param(
@@ -65,7 +70,7 @@ try {
   }
 
   Write-Host "[deploy:mi6] Uploading archives to $Mi6Host ..."
-  Invoke-Native scp @("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", $codeTar, $gitTar, "${Mi6Host}:/tmp/")
+  Invoke-Native scp ($sshOpts + @($codeTar, $gitTar, "${Mi6Host}:/tmp/"))
 
   $reloadMode = if ($SkipReload) { "skip" } elseif ($FullRestart) { "restart" } else { "hup" }
 
@@ -105,39 +110,73 @@ OLD_LOCK_SHA=$(sha256sum "$APP_DIR/package-lock.json" 2>/dev/null | awk '{print 
 OLD_GPU_CPP_SHA=$(sha256sum /storage/gpu-ai-build/gaeru-gpu-ai.cpp 2>/dev/null | awk '{print $1}' || true)
 OLD_GPU_ICD_SHA=$(sha256sum /storage/gpu-ai-build/hybris_opencl_icd.c 2>/dev/null | awk '{print $1}' || true)
 
+# Stage release in root-owned immutable directory (eliminates www-data->root LPE GAERU-FIND-P03-001 & enables atomic rollback GAERU-FIND-P11-001)
+RELEASES_ROOT="/storage/releases"
+mkdir -p "$RELEASES_ROOT" && chown root:www-data "$RELEASES_ROOT" && chmod 0750 "$RELEASES_ROOT"
+STAGE_DIR="$RELEASES_ROOT/${EXPECTED_SHA}.stage.$$"
+RELEASE_DIR="$RELEASES_ROOT/${EXPECTED_SHA}"
+PREV_BACKUP_TAR="/storage/releases/.prev-snapshot.$$.tar.gz"
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR" && chown root:root "$STAGE_DIR" && chmod 0750 "$STAGE_DIR"
+
+# Verify tar archives contain no symlinks, hardlinks, absolute paths, or .. traversal before extraction
+if (set +o pipefail; tar -tvzf "$CODE_TAR" | grep -qE '^[lhbcps]|(^|/)\.\.(/|$)|^/'); then
+  echo "ERROR: Unsafe entry detected in $CODE_TAR" >&2
+  exit 1
+fi
+tar --warning=no-unknown-keyword --no-same-owner -xzf "$CODE_TAR" -C "$STAGE_DIR"
+tar --warning=no-unknown-keyword --no-same-owner -xzf "$GIT_TAR" -C "$STAGE_DIR"
+git -C "$STAGE_DIR" config --replace-all core.filemode false
+git -C "$STAGE_DIR" config --replace-all core.autocrlf false
+git -C "$STAGE_DIR" config --replace-all core.ignorecase false
+git -C "$STAGE_DIR" checkout -f HEAD >/dev/null
+git -C "$STAGE_DIR" reset --mixed HEAD >/dev/null
+
+ACTUAL_STAGE_SHA=$(git -C "$STAGE_DIR" rev-parse HEAD)
+if [ "$ACTUAL_STAGE_SHA" != "$EXPECTED_SHA" ]; then
+  echo "ERROR: Staged HEAD ($ACTUAL_STAGE_SHA) != expected ($EXPECTED_SHA)" >&2
+  rm -rf "$STAGE_DIR"
+  exit 1
+fi
+chown -R root:www-data "$STAGE_DIR"
+chmod -R g+rX,o-rwx "$STAGE_DIR"
+rm -rf "$RELEASE_DIR"
+mv "$STAGE_DIR" "$RELEASE_DIR"
+
 if [ -d "$APP_DIR/.git" ]; then
   git -C "$APP_DIR" ls-files | sort > "$OLD_LIST"
+  tar --exclude='node_modules' --exclude='media' --exclude='logs' --exclude='.env' --exclude='app.env' -czf "$PREV_BACKUP_TAR" -C "$APP_DIR" . 2>/dev/null || true
 else
   : > "$OLD_LIST"
 fi
 
-tar --warning=no-unknown-keyword --no-same-owner -xzf "$CODE_TAR" -C "$APP_DIR"
-rm -rf "$APP_DIR/.git"
-tar --warning=no-unknown-keyword --no-same-owner -xzf "$GIT_TAR" -C "$APP_DIR"
+# Sync verified root-owned release contents into APP_DIR without running root git/tar inside www-data dir
+if [ -L "$APP_DIR" ]; then
+  echo "ERROR: $APP_DIR must not be an unverified symlink" >&2
+  exit 1
+fi
+PREV_RELEASE_LINK=$(readlink "$APP_DIR/current" 2>/dev/null || true)
+ln -sfn "$RELEASE_DIR" "$APP_DIR/current"
+cp -a "$RELEASE_DIR/." "$APP_DIR/"
 
-git -C "$APP_DIR" config --replace-all core.filemode false
-git -C "$APP_DIR" config --replace-all core.autocrlf false
-git -C "$APP_DIR" config --replace-all core.ignorecase false
-git -C "$APP_DIR" checkout -f HEAD >/dev/null
-git -C "$APP_DIR" reset --mixed HEAD >/dev/null
-
-git -C "$APP_DIR" ls-files | sort > "$NEW_LIST"
+git -C "$RELEASE_DIR" ls-files | sort > "$NEW_LIST"
 comm -23 "$OLD_LIST" "$NEW_LIST" | while IFS= read -r obsolete; do
   [ -n "$obsolete" ] || continue
-  rm -f -- "$APP_DIR/$obsolete"
+  [ ! -L "$APP_DIR/$obsolete" ] && rm -f -- "$APP_DIR/$obsolete"
 done
 
 for legacy in scripts/mi6-connect.js scripts/mi6-setup-tunnel.js; do
-  if [ -e "$APP_DIR/$legacy" ] && ! git -C "$APP_DIR" ls-files --error-unmatch "$legacy" >/dev/null 2>&1; then
+  if [ -e "$APP_DIR/$legacy" ] && [ ! -L "$APP_DIR/$legacy" ] && ! git -C "$RELEASE_DIR" ls-files --error-unmatch "$legacy" >/dev/null 2>&1; then
     rm -f -- "$APP_DIR/$legacy"
   fi
 done
 
-chown -R www-data:www-data "$APP_DIR/.git"
-git -C "$APP_DIR" ls-files -z | (cd "$APP_DIR" && xargs -0 chown www-data:www-data)
-chown www-data:www-data "$APP_DIR"
-if [ -e "$APP_DIR/.env" ]; then
-  chown www-data:www-data "$APP_DIR/.env"
+chown -R root:www-data "$APP_DIR/.git"
+git -C "$RELEASE_DIR" ls-files -z | (cd "$APP_DIR" && xargs -0 chown -h root:www-data)
+chown root:www-data "$APP_DIR"
+chmod 0750 "$APP_DIR"
+if [ -e "$APP_DIR/.env" ] && [ ! -L "$APP_DIR/.env" ]; then
+  chown root:www-data "$APP_DIR/.env"
   chmod 0640 "$APP_DIR/.env"
 fi
 if [ -f "$APP_DIR/app.env" ] && [ ! -L "$APP_DIR/app.env" ]; then
@@ -222,7 +261,7 @@ if [ "$NEED_NPM_CI" -eq 1 ]; then
   cp -f "$APP_DIR/package.json" "$APP_DIR/package-lock.json" "$NPM_STAGE/"
   chown -R www-data:www-data "$NPM_STAGE"
   env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
-    bash -euo pipefail -c "cd '$NPM_STAGE' && npm ci --omit=dev --no-audit --no-fund && node -e \"require('express'); require('pg');\""
+    bash -euo pipefail -c "cd '$NPM_STAGE' && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && node -e \"require('express'); require('pg');\""
   printf '%s\n' "$NEW_LOCK_SHA" > "$NPM_STAGE/node_modules/.gaeru-lock-sha256"
   chown www-data:www-data "$NPM_STAGE/node_modules/.gaeru-lock-sha256" 2>/dev/null || true
   if [ -d "$APP_DIR/node_modules" ]; then
@@ -343,20 +382,36 @@ if [ "$RELOAD_MODE" != "skip" ]; then
     fi
   fi
 
+  rollback_release() {
+    echo "ROLLBACK: Reverting release after failed reload/readiness..." >&2
+    if [ -n "${PREV_RELEASE_LINK:-}" ] && [ -d "$PREV_RELEASE_LINK" ]; then
+      ln -sfn "$PREV_RELEASE_LINK" "$APP_DIR/current"
+      cp -a "$PREV_RELEASE_LINK/." "$APP_DIR/"
+    elif [ -f "${PREV_BACKUP_TAR:-}" ]; then
+      tar --no-same-owner -xzf "$PREV_BACKUP_TAR" -C "$APP_DIR"
+    fi
+    local cur_master
+    cur_master=$(pgrep -f 'node src/cluster(-master)?\.js' | head -n 1 || true)
+    if [ -n "$cur_master" ]; then kill -HUP "$cur_master" 2>/dev/null || true; else initctl start node-app APP=gaeru 2>/dev/null || true; fi
+  }
+
   HEALTH_OK=0
   for attempt in $(seq 1 20); do
-    BODY=$(curl -fsS --max-time 3 http://127.0.0.1:3000/health 2>/dev/null || true)
-    if [ -n "$BODY" ] && printf '%s' "$BODY" | run_mi6_node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); process.exit(d && d.status === "ok" ? 0 : 1);' 2>/dev/null; then
-      echo "HEALTH_OK=$BODY (attempt $attempt)"
+    BODY=$(curl -fsS --max-time 3 http://127.0.0.1:3000/api/health 2>/dev/null || true)
+    READY_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3000/readyz 2>/dev/null || echo 000)
+    if [ "$READY_CODE" = "200" ] && [ -n "$BODY" ] && printf '%s' "$BODY" | run_mi6_node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); process.exit(d && d.status === "ok" ? 0 : 1);' 2>/dev/null; then
+      echo "HEALTH_OK=$BODY readyz=200 (attempt $attempt)"
       HEALTH_OK=1
       break
     fi
     sleep 2
   done
   if [ "$HEALTH_OK" -ne 1 ]; then
-    echo "ERROR: http://127.0.0.1:3000/health failed after reload" >&2
+    echo "ERROR: http://127.0.0.1:3000/api/health or /readyz failed after reload" >&2
+    rollback_release
     exit 1
   fi
+  rm -f -- "${PREV_BACKUP_TAR:-}" 2>/dev/null || true
 fi
 
 sync_host_file() {
@@ -484,7 +539,7 @@ fi
   $ErrorActionPreference = "Continue"
   $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
   try {
-    $remoteScript | & ssh -o BatchMode=yes -o ConnectTimeout=10 $Mi6Host "sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' | bash -s"
+    $remoteScript | & ssh @sshOpts $Mi6Host "sed '1s/^\xEF\xBB\xBF//' | tr -d '\r' | bash -s"
     $sshCode = $LASTEXITCODE
   } finally {
     $OutputEncoding = $prevOutEnc

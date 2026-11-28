@@ -269,7 +269,8 @@ public:
         const float inv_span = 1.0f / (vmax - vmin);
         int fg_count = 0;
         for (int i = 0; i < RMBG_HW; ++i) {
-            float v = std::clamp((po[i] - vmin) * inv_span, 0.0f, 1.0f);
+            const float raw_v = po[i];
+            float v = std::isfinite(raw_v) ? std::clamp((raw_v - vmin) * inv_span, 0.0f, 1.0f) : 0.0f;
             uint8_t a = static_cast<uint8_t>(v * 255.0f + 0.5f);
             res.alpha[i] = a;
             if (a >= 128) fg_count++;
@@ -394,8 +395,20 @@ void signal_handler(int) {
 
 struct ScopedInflight {
     std::atomic<int> &counter;
-    explicit ScopedInflight(std::atomic<int> &c) : counter(c) { counter.fetch_add(1); }
-    ~ScopedInflight() { counter.fetch_sub(1); }
+    bool acquired = false;
+    ScopedInflight(std::atomic<int> &c, int max_limit) : counter(c) {
+        int cur = counter.load(std::memory_order_relaxed);
+        while (cur < max_limit) {
+            if (counter.compare_exchange_weak(cur, cur + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                acquired = true;
+                break;
+            }
+        }
+    }
+    explicit operator bool() const { return acquired; }
+    ~ScopedInflight() {
+        if (acquired) counter.fetch_sub(1, std::memory_order_acq_rel);
+    }
 };
 
 } // namespace
@@ -599,20 +612,20 @@ int main() {
             (req.has_param("priority") && req.get_param_value("priority") == "background");
         if (is_bg) {
             auto th = get_thermal_state(thermal_gpu_c, thermal_soc_c);
-            if (th.throttled || g_rmbg_inflight.load() >= 1) {
+            if (th.throttled) {
                 g_thermal_sheds++;
                 res.status = 503;
                 res.set_content("{\"error\":\"thermal_or_busy_shed\"}", "application/json");
                 return;
             }
-        } else if (g_rmbg_inflight.load() >= rmbg_max_inflight) {
+        }
+        ScopedInflight guard(g_rmbg_inflight, is_bg ? 1 : rmbg_max_inflight);
+        if (!guard) {
             g_thermal_sheds++;
             res.status = 503;
-            res.set_content("{\"error\":\"rmbg_queue_full\"}", "application/json");
+            res.set_content(is_bg ? "{\"error\":\"thermal_or_busy_shed\"}" : "{\"error\":\"rmbg_queue_full\"}", "application/json");
             return;
         }
-
-        ScopedInflight guard(g_rmbg_inflight);
         const uint8_t *rgb = reinterpret_cast<const uint8_t *>(req.body.data());
         MnnRmbgEngine::Result out;
         bool used_gpu = false;
@@ -658,20 +671,20 @@ int main() {
             (req.has_param("priority") && req.get_param_value("priority") == "background");
         if (is_bg) {
             auto th = get_thermal_state(thermal_gpu_c, thermal_soc_c);
-            if (th.throttled || g_embed_inflight.load() >= 1 || g_rmbg_inflight.load() >= 1) {
+            if (th.throttled || g_rmbg_inflight.load(std::memory_order_acquire) >= 1) {
                 g_thermal_sheds++;
                 res.status = 503;
                 res.set_content("{\"error\":\"thermal_or_busy_shed\"}", "application/json");
                 return;
             }
-        } else if (g_embed_inflight.load() >= embed_max_inflight) {
+        }
+        ScopedInflight guard(g_embed_inflight, is_bg ? 1 : embed_max_inflight);
+        if (!guard) {
             g_thermal_sheds++;
             res.status = 503;
-            res.set_content("{\"error\":\"embed_queue_full\"}", "application/json");
+            res.set_content(is_bg ? "{\"error\":\"thermal_or_busy_shed\"}" : "{\"error\":\"embed_queue_full\"}", "application/json");
             return;
         }
-
-        ScopedInflight guard(g_embed_inflight);
         auto t0 = std::chrono::steady_clock::now();
         httplib::Result proxy_res;
         {
