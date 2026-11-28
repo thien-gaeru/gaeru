@@ -8,9 +8,13 @@ const MAX_QUEUED_VISITS = 2000;
 const BOT_USER_AGENT_PATTERN = /bot|crawler|spider|googlebot|bingbot|slurp|duckduckbot|baiduspider|yandexbot|sogou|exabot|facebot|ia_archiver|lighthouse|chrome-lighthouse/i;
 const STATIC_ASSET_PATTERN = /\.(?:css|js|map|png|jpe?g|webp|gif|svg|ico|avif|woff2?|ttf|mp4|webm|pdf|json|xml|txt)$/i;
 
+function visitorHashKey() {
+  return String(process.env.TRAFFIC_HASH_SECRET || process.env.SESSION_SECRET || 'gaeru-visitor-hmac-key');
+}
+
 function visitRecord(visit) {
   const raw = (visit.ip || '127.0.0.1') + '::' + (visit.userAgent || '');
-  return { hash: crypto.createHash('sha256').update(raw).digest('hex').slice(0,32),
+  return { hash: crypto.createHmac('sha256', visitorHashKey()).update(raw).digest('hex').slice(0,32),
     path: (visit.path || '/').slice(0,255), at: new Date().toISOString() };
 }
 

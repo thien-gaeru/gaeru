@@ -477,25 +477,37 @@ function attachShoppingChat({publicApi,admin,pool,config,owns,wrap,limit,chunkLi
     }else{
       const customerId=req.chatThread.customer_id;
       const isBootstrapOwner=Boolean(req.admin?.source==='bootstrap'&&(req.admin?.isOwner||req.admin?.role==='owner'));
+      const orderQuery=typeof req.query.q==='string'?req.query.q.trim().slice(0,64):'';
       const orderSelect=`SELECT o.id, o.order_number, o.customer_name, o.phone, o.email, o.address, o.city,
                o.status, o.payment_method, o.payment_status, o.total_vnd, o.created_at,
                COALESCE((SELECT jsonb_agg(jsonb_build_object('name', i.product_name, 'variant', i.variant_name, 'quantity', i.quantity, 'lineTotalVnd', i.line_total_vnd))
                  FROM order_items i WHERE i.order_id = o.id), '[]'::jsonb) AS items
              FROM orders o`;
-      const rows=customerId
-        ?(await pool.query(
-            `${orderSelect}
-             WHERE o.customer_id = $1
-             ORDER BY o.created_at DESC, o.id DESC LIMIT 25 OFFSET $2`,
-            [customerId, (page - 1) * 25]
-          )).rows
-        :isBootstrapOwner
-          ?(await pool.query(
-              `${orderSelect}
-               ORDER BY o.created_at DESC, o.id DESC LIMIT 25 OFFSET $1`,
-              [(page - 1) * 25]
-            )).rows
-          :[];
+      let rows=[];
+      if(customerId){
+        rows=(await pool.query(
+          `${orderSelect}
+           WHERE o.customer_id = $1 AND o.anonymized_at IS NULL
+           ORDER BY o.created_at DESC, o.id DESC LIMIT 25 OFFSET $2`,
+          [customerId, (page - 1) * 25]
+        )).rows;
+      }else if(orderQuery){
+        // Guest threads never expose registered customers' orders; lookup only exact guest order number
+        rows=(await pool.query(
+          `${orderSelect}
+           WHERE o.customer_id IS NULL AND o.anonymized_at IS NULL AND upper(o.order_number) = upper($1)
+           ORDER BY o.created_at DESC, o.id DESC LIMIT 5`,
+          [orderQuery]
+        )).rows;
+      }else if(isBootstrapOwner){
+        // Bootstrap owner may inspect recent guest-only orders (never registered customer orders)
+        rows=(await pool.query(
+          `${orderSelect}
+           WHERE o.customer_id IS NULL AND o.anonymized_at IS NULL
+           ORDER BY o.created_at DESC, o.id DESC LIMIT 25 OFFSET $1`,
+          [(page - 1) * 25]
+        )).rows;
+      }
 
       const statusLabels={pending:'Chờ xác nhận',confirmed:'Đã xác nhận',processing:'Đang chuẩn bị',shipped:'Đang giao hàng',completed:'Hoàn tất',cancelled:'Đã hủy'};
       const paymentLabels={pending:'Chưa thanh toán',paid:'Đã thanh toán'};

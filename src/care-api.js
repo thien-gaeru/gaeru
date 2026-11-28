@@ -270,13 +270,43 @@ function createCareCustomerApi(pool, config = {}) {
     } catch (e) { next(e); }
   });
 
-  router.post('/:id/files', requireCsrf, careUploadGate, parseUpload, withUploadWork(async (req, res, next) => {
+  const { rateLimit } = require('express-rate-limit');
+  const careFileUploadLimit = rateLimit({
+    ...require('./security-hardening').sharedStore(pool, config || {}, 'care-customer-upload'),
+    windowMs: 15 * 60 * 1000,
+    limit: (config?.NODE_ENV === 'test' || process.env.NODE_ENV === 'test') ? 200 : 30,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Bạn đã gửi quá nhiều tệp đính kèm. Vui lòng thử lại sau.' }
+  });
+
+  const precheckCustomerCareUpload = async (req, res, next) => {
+    if (!z.string().uuid().safeParse(req.params.id).success) return res.status(400).json({ error: 'Mã yêu cầu không hợp lệ.' });
+    try {
+      const row = (await pool.query('SELECT id, status, response FROM care_requests WHERE id=$1 AND customer_id=$2', [req.params.id, req.customerId])).rows[0];
+      if (!row) return res.status(404).json({ error: 'Không tìm thấy yêu cầu.' });
+      if (row.status === 'closed') return res.status(409).json({ error: 'Yêu cầu đã đóng. Vui lòng tạo yêu cầu mới.' });
+      if (!row.response) {
+        const existingFileCount = Number((await pool.query('SELECT count(*)::int AS total FROM care_message_files WHERE care_id=$1', [row.id])).rows[0]?.total || 0);
+        if (row.status !== 'submitted' || existingFileCount >= 5) {
+          return res.status(409).json({ error: 'Vui lòng chờ phản hồi đầu tiên từ GAERU.' });
+        }
+      }
+      const hourlyCount = Number((await pool.query("SELECT count(*) total FROM care_messages WHERE care_id=$1 AND sender='customer' AND created_at>now()-interval '1 hour'", [row.id])).rows[0].total);
+      if (hourlyCount >= 30) return res.status(429).json({ error: 'Bạn đã gửi nhiều tệp. Vui lòng thử lại sau.' });
+      next();
+    } catch (e) { next(e); }
+  };
+
+  router.post('/:id/files', requireCsrf, careFileUploadLimit, precheckCustomerCareUpload, careUploadGate, parseUpload, withUploadWork(async (req, res, next) => {
     if (!z.string().uuid().safeParse(req.params.id).success) return res.status(400).json({ error: 'Mã yêu cầu không hợp lệ.' });
     if (!req.file || !req.file.buffer?.length) return res.status(400).json({ error: 'Vui lòng chọn tệp tải lên.' });
     const mime = fileType(req.file);
     if (!mime) return res.status(400).json({ error: 'Chỉ nhận tệp ảnh (JPG, PNG, WebP, GIF, HEIC), video (MP4, MOV, WebM), PDF hoặc tài liệu văn bản.' });
     let uploadedContent = null;
     try {
+      const quotaPrecheck = await checkCareUploadQuota(pool, req.params.id, req.file.buffer.length);
+      if (quotaPrecheck) return res.status(quotaPrecheck.status).json({ error: quotaPrecheck.error });
       const preUploaded = await storeUpload('care', req.file.buffer, mime);
       uploadedContent = preUploaded.content;
       const result = await withTransaction(pool, async client => {
@@ -478,18 +508,35 @@ function createCareAdminApi(pool, config = {}) {
     } catch (e) { next(e); }
   });
 
-  router.post('/care-requests/:id/files', requirePermission('orders.write'), requireCsrf, careUploadGate, parseUpload, withUploadWork(async (req, res, next) => {
+  const precheckAdminCareUpload = async (req, res, next) => {
+    if (!z.string().uuid().safeParse(req.params.id).success) return res.status(400).json({ error: 'Mã yêu cầu không hợp lệ.' });
+    try {
+      const before = (await pool.query('SELECT id, status FROM care_requests WHERE id=$1', [req.params.id])).rows[0];
+      if (!before) return res.status(404).json({ error: 'Không tìm thấy yêu cầu.' });
+      if (before.status === 'closed') return res.status(409).json({ error: 'Yêu cầu đã đóng.' });
+      next();
+    } catch (e) { next(e); }
+  };
+
+  router.post('/care-requests/:id/files', requirePermission('orders.write'), requireCsrf, precheckAdminCareUpload, careUploadGate, parseUpload, withUploadWork(async (req, res, next) => {
     if (!z.string().uuid().safeParse(req.params.id).success) return res.status(400).json({ error: 'Mã yêu cầu không hợp lệ.' });
     if (!req.file || !req.file.buffer?.length) return res.status(400).json({ error: 'Vui lòng chọn tệp tải lên.' });
     const mime = fileType(req.file);
     if (!mime) return res.status(400).json({ error: 'Chỉ nhận tệp ảnh (JPG, PNG, WebP, GIF, HEIC), video (MP4, MOV, WebM), PDF hoặc tài liệu văn bản.' });
+    const expectedVersion = req.body?.version !== undefined && req.body?.version !== '' ? Number(req.body.version) : null;
+    if (expectedVersion !== null && (!Number.isInteger(expectedVersion) || expectedVersion < 1)) {
+      return res.status(400).json({ error: 'Phiên bản yêu cầu không hợp lệ.' });
+    }
     let uploadedContent = null;
     try {
+      const quotaPrecheck = await checkCareUploadQuota(pool, req.params.id, req.file.buffer.length);
+      if (quotaPrecheck) return res.status(quotaPrecheck.status).json({ error: quotaPrecheck.error });
       const preUploaded = await storeUpload('care', req.file.buffer, mime);
       uploadedContent = preUploaded.content;
       const result = await withTransaction(pool, async client => {
         const before = (await client.query('SELECT * FROM care_requests WHERE id=$1 FOR UPDATE', [req.params.id])).rows[0];
         if (!before) return { status: 404, error: 'Không tìm thấy yêu cầu.' };
+        if (expectedVersion !== null && before.version !== expectedVersion) return { status: 409, error: 'Yêu cầu vừa được cập nhật. Hãy tải lại.' };
         if (before.status === 'closed') return { status: 409, error: 'Yêu cầu đã đóng.' };
         const quotaError = await checkCareUploadQuota(client, before.id, req.file.buffer.length);
         if (quotaError) return quotaError;

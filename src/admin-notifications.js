@@ -53,33 +53,43 @@ function isSubscriberAuthorized(row,requiredPermissions){
 
 async function deliverPushToRows(pool,subs,payload,vapid,fetcher=globalThis.fetch){
   if(!Array.isArray(subs)||!subs.length)return {sent:0,failed:0,gone:0};
-  const results=await Promise.allSettled(subs.map(async s=>{
-    const host=(()=>{try{return new URL(s.endpoint).origin;}catch{return 'unknown';}})();
-    try{
-      if(fetcher===globalThis.fetch){
-        await assertSafePushEndpoint(s.endpoint);
+  const cappedSubs=subs.slice(0,200);
+  const MAX_CONCURRENCY=8;
+  const results=new Array(cappedSubs.length);
+  let cursor=0;
+  const workers=Array.from({length:Math.min(MAX_CONCURRENCY,cappedSubs.length)},async()=>{
+    while(cursor<cappedSubs.length){
+      const idx=cursor++;
+      const s=cappedSubs[idx];
+      const host=(()=>{try{return new URL(s.endpoint).origin;}catch{return 'unknown';}})();
+      try{
+        if(fetcher===globalThis.fetch){
+          await assertSafePushEndpoint(s.endpoint);
+        }
+        const r=await sendWebPushNotification(
+          {endpoint:s.endpoint,keys:{p256dh:s.p256dh,auth:s.auth}},
+          payload,
+          vapid,
+          fetcher
+        );
+        if(r.gone){
+          await pool.query('DELETE FROM admin_push_subscriptions WHERE endpoint=$1',[s.endpoint]).catch(()=>{});
+          results[idx]='gone';
+        }else if(r.ok){
+          results[idx]='sent';
+        }else{
+          console.warn('[web-push] push rejected:',JSON.stringify({host,status:r.status}));
+          results[idx]='failed';
+        }
+      }catch(err){
+        console.warn('[web-push] delivery error:',JSON.stringify({host,error:err?.message||String(err)}));
+        results[idx]='failed';
       }
-      const r=await sendWebPushNotification(
-        {endpoint:s.endpoint,keys:{p256dh:s.p256dh,auth:s.auth}},
-        payload,
-        vapid,
-        fetcher
-      );
-      if(r.gone){
-        await pool.query('DELETE FROM admin_push_subscriptions WHERE endpoint=$1',[s.endpoint]).catch(()=>{});
-        return 'gone';
-      }
-      if(r.ok)return 'sent';
-      console.warn('[web-push] push rejected:',JSON.stringify({host,status:r.status}));
-      return 'failed';
-    }catch(err){
-      console.warn('[web-push] delivery error:',JSON.stringify({host,error:err?.message||String(err)}));
-      return 'failed';
     }
-  }));
+  });
+  await Promise.all(workers);
   let sent=0,failed=0,gone=0;
-  for(const item of results){
-    const val=item.status==='fulfilled'?item.value:'failed';
+  for(const val of results){
     if(val==='sent')sent+=1;
     else if(val==='gone')gone+=1;
     else failed+=1;

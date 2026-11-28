@@ -155,8 +155,9 @@ test("password reset requires matching email and phone, sends a single-use link,
   let tokenUsed = false;
   const pool = {
     query: async (sql, values) => {
-      if (sql.includes("SELECT id, email FROM customers WHERE email = $1 AND phone = $2")) {
-        return { rows: values[0] === customer.email && values[1] === customer.phone ? [customer] : [] };
+      if (sql.includes("SELECT id, email FROM customers WHERE email = $1") && (sql.includes("phone = $2") || sql.includes("phone = ANY($2::text[])"))) {
+        const phoneMatched = Array.isArray(values[1]) ? values[1].includes(customer.phone) : values[1] === customer.phone;
+        return { rows: values[0] === customer.email && phoneMatched ? [customer] : [] };
       }
       if (sql.includes("DELETE FROM customer_password_reset_tokens")) return { rows: [] };
       if (sql.includes("INSERT INTO customer_password_reset_tokens")) {
@@ -188,7 +189,10 @@ test("password reset requires matching email and phone, sends a single-use link,
           tokenUsed = true;
           return { rowCount: 1, rows: [] };
         }
-        if (sql.includes("UPDATE customer_password_reset_tokens")||sql.includes("UPDATE customer_account_setup_tokens")) return { rowCount: 1, rows: [] };
+        if (sql.includes("UPDATE customer_password_reset_tokens") || sql.includes("UPDATE customer_account_setup_tokens")) return { rowCount: 1, rows: [] };
+        if (sql.includes("UPDATE security_challenges") || sql.includes("DELETE FROM security_challenges") || sql.includes("INSERT INTO audit_events") || sql.includes("SAVEPOINT") || sql.includes("RELEASE SAVEPOINT") || sql.includes("ROLLBACK TO SAVEPOINT")) {
+          return { rowCount: 0, rows: [] };
+        }
         throw new Error(`Unexpected client query: ${sql}`);
       },
       release() {}

@@ -323,8 +323,8 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
       }
 
       const customerResult = await pool.query(
-        "SELECT id, email FROM customers WHERE email = $1 AND phone = $2 AND active = true AND deleted_at IS NULL",
-        [parsed.data.email, parsed.data.phone]
+        "SELECT id, email FROM customers WHERE email = $1 AND phone = ANY($2::text[]) AND active = true AND deleted_at IS NULL",
+        [parsed.data.email, loginPhoneCandidates(parsed.data.phone)]
       );
       const customer = customerResult.rows[0];
       if (!customer) {
@@ -399,7 +399,8 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
         );
         if (updateResult.rowCount !== 1) return false;
         await client.query("UPDATE customer_account_setup_tokens SET used_at=now() WHERE customer_id=$1 AND used_at IS NULL",[resetToken.customerId]);
-        if(accountSecurity){await client.query("INSERT INTO account_security(account_key) VALUES($1) ON CONFLICT DO NOTHING",["customer:"+resetToken.customerId]);await client.query("UPDATE account_security SET version=version+1 WHERE account_key=$1",["customer:"+resetToken.customerId]);}
+        if(accountSecurity){await client.query("INSERT INTO account_security(account_key) VALUES($1) ON CONFLICT DO NOTHING",["customer:"+resetToken.customerId]);await client.query("UPDATE account_security SET version=version+1,updated_at=now() WHERE account_key=$1",["customer:"+resetToken.customerId]);}
+        await client.query("UPDATE security_challenges SET used_at = now() WHERE account_key = $1 AND used_at IS NULL", ["customer:" + resetToken.customerId]);
         await client.query(
           "UPDATE customer_password_reset_tokens SET used_at = now() WHERE id = $1",
           [resetToken.id]
@@ -409,10 +410,17 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
            WHERE customer_id = $1 AND used_at IS NULL`,
           [resetToken.customerId]
         );
+        await require("./audit").appendAudit(client, {
+          actor: { id: resetToken.customerId, username: resetToken.customerId, source: "customer" },
+          action: "customer.password.reset_completed",
+          entityType: "account",
+          entityId: "customer:" + resetToken.customerId
+        });
         return true;
       });
 
       if (!updated) return res.status(400).json({ error: "Liên kết khôi phục đã hết hạn hoặc không còn hợp lệ. Hãy yêu cầu liên kết mới." });
+      try { require("./cache").invalidateTags(["account-security"], { immediate: true }); } catch (_) {}
       res.json({ message: "Mật khẩu đã được cập nhật. Hãy đăng nhập bằng mật khẩu mới." });
     } catch (error) {
       next(error);

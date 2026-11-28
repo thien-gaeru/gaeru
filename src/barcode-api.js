@@ -264,6 +264,11 @@ async function resolveBarcode(pool, rawCode, { actor = null, logScan = true, ens
     };
   }
 
+  const canReadOrders = !actor ||
+    actor.role === "owner" ||
+    actor.source === "bootstrap" ||
+    (Array.isArray(actor.permissions) && (actor.permissions.includes("orders.read") || actor.permissions.includes("orders.write")));
+
   // 2. Check Order (by Order Number or ID)
   const orderQuery = `
     SELECT o.id, o.order_number, o.customer_name, o.phone, o.email, o.address, o.city,
@@ -275,6 +280,9 @@ async function resolveBarcode(pool, rawCode, { actor = null, logScan = true, ens
   const orderRes = await pool.query(orderQuery, isUuid ? [code, code] : [code]);
 
   if (orderRes.rows.length > 0) {
+    if (!canReadOrders) {
+      throw fail("Tài khoản không có quyền xem thông tin đơn hàng khách hàng (cần orders.read).", 403);
+    }
     const o = orderRes.rows[0];
     const itemsRes = await pool.query(`
       SELECT oi.id, oi.variant_id, oi.product_name, oi.variant_name, oi.sku, oi.unit_price_vnd, oi.quantity, oi.line_total_vnd,
@@ -376,6 +384,9 @@ async function resolveBarcode(pool, rawCode, { actor = null, logScan = true, ens
   `, [code]);
 
   if (shipRes.rows.length > 0) {
+    if (!canReadOrders) {
+      throw fail("Tài khoản không có quyền xem thông tin vận đơn và khách hàng (cần orders.read).", 403);
+    }
     const s = shipRes.rows[0];
     if (logScan) {
       await pool.query(`
@@ -1019,6 +1030,7 @@ async function getBarcodeHistory(pool, { limit = 50, offset = 0, action = null, 
 function createBarcodeApi(pool, config = {}) {
   const admin = Router();
   const standardLimit = rateLimit({
+    ...require("./security-hardening").sharedStore(pool, config, "barcode-read"),
     windowMs: 60000,
     limit: 300,
     standardHeaders: "draft-8",

@@ -165,13 +165,14 @@ test('Double Opt-In subscribe flow, RFC 8058 One-Click unsubscribe and Admin tes
   assert.equal(aud.length, 1);
   assert.equal(aud[0], 'new-fan@gaeru.test');
 
-  // Re-subscribing returns already subscribed message
+  // Re-subscribing returns uniform anti-enumeration response without re-sending SMTP email (GAERU-FIND-P03-047)
   const reSub = await api('/api/marketing-email/subscribe', 'POST', {
     email: 'new-fan@gaeru.test',
     consent: true
   });
   assert.equal(reSub.status, 200);
-  assert.equal(reSub.data.status, 'subscribed');
+  assert.equal(reSub.data.status, 'pending');
+  assert.equal(messages.length, 1, 'already-subscribed email must not trigger duplicate confirmation mail');
 
   // 4. Admin Test-Send
   await api('/api/csrf');

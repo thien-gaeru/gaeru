@@ -1845,11 +1845,19 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
       } catch(error) { if(error instanceof z.ZodError)return res.status(400).json({error:'Xác nhận đã đối chiếu tại hãng và nhập bằng chứng ít nhất 20 ký tự.'});next(error); }
     });
 
+  const shippingShared = (prefix, limit) => rateLimit({
+    ...require('./security-hardening').sharedStore(pool, config || {}, prefix),
+    windowMs: 60000,
+    limit,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false
+  });
+
   // Admin routes
   adminRouter.post('/shipping/orders/:id/create-waybill',
     requirePermission('orders.write'),
     requireCsrf,
-    rateLimit({ windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false }),
+    shippingShared('shipping-create-waybill', 30),
     async (req, res, next) => {
       try {
         const orderId = z.string().uuid().parse(req.params.id);
@@ -1880,7 +1888,7 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
   adminRouter.post('/shipping/orders/:id/cancel-waybill',
     requirePermission('orders.write'),
     requireCsrf,
-    rateLimit({ windowMs: 60000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false }),
+    shippingShared('shipping-cancel-waybill', 20),
     async (req, res, next) => {
       try {
         const orderId = z.string().uuid().parse(req.params.id);
@@ -1906,7 +1914,7 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
   adminRouter.post('/shipping/orders/:id/sync-tracking',
     requirePermission('orders.write'),
     requireCsrf,
-    rateLimit({ windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false }),
+    shippingShared('shipping-sync-tracking', 30),
     async (req, res, next) => {
       try {
         const orderId = z.string().uuid().parse(req.params.id);
@@ -1952,7 +1960,7 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
   adminRouter.post('/shipping/cod-settlements/batch',
     requirePermission('payments.write'),
     requireCsrf,
-    rateLimit({ windowMs: 60000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false }),
+    shippingShared('shipping-cod-batch', 20),
     async (req, res, next) => {
       try {
         const body = z.object({
@@ -2005,7 +2013,7 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
   adminRouter.post('/shipping/orders/:id/confirm-carrier-status',
     requirePermission('orders.write'),
     requireCsrf,
-    rateLimit({ windowMs: 60000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false }),
+    shippingShared('shipping-confirm-status', 20),
     async (req, res, next) => {
       try {
         const orderId = z.string().uuid().parse(req.params.id);
@@ -2033,7 +2041,7 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
   adminRouter.post('/shipping/orders/:id/settle-cod',
     requirePermission('payments.write'),
     requireCsrf,
-    rateLimit({ windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false }),
+    shippingShared('shipping-settle-cod', 30),
     async (req, res, next) => {
       try {
         const orderId = z.string().uuid().parse(req.params.id);
@@ -2220,14 +2228,18 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
     }
   );
 
-  // Authenticated Customer or Signed Guest Token Tracking by Order Number
-  publicRouter.get('/shipping/tracking/:orderNumber',
-    rateLimit({ windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false }),
-    async (req, res, next) => {
+  // Authenticated Customer or Signed Guest Token Tracking by Order Number (prefer X-Tracking-Token / POST)
+  const handleGuestTrackingLookup = async (req, res, next) => {
       try {
+        res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
         const orderNumber = String(req.params.orderNumber).trim();
         const customerId = req.session?.customer?.id || null;
-        const guestToken = String(req.query?.token || req.headers['x-tracking-token'] || '').trim();
+        const authHeader = String(req.headers.authorization || '').trim();
+        const bearerToken = /^Bearer\s+(.+)$/i.test(authHeader) ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+        const guestToken = String((req.method === 'POST' ? req.body?.token : req.query?.token) || req.headers['x-tracking-token'] || bearerToken || '').trim();
+        if (req.method === 'GET' && req.query?.token) {
+          res.set('X-GAERU-Deprecation', 'Use X-Tracking-Token header or POST /api/shipping/tracking/:orderNumber');
+        }
         const hasValidGuestToken = guestToken ? verifyGuestTrackingToken(config, orderNumber, guestToken) : false;
 
         if (!customerId && !hasValidGuestToken) {
@@ -2272,8 +2284,10 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
       } catch (e) {
         next(e);
       }
-    }
-  );
+    };
+  const publicTrackingLimit = shippingShared('shipping-public-tracking', 30);
+  publicRouter.get('/shipping/tracking/:orderNumber', publicTrackingLimit, handleGuestTrackingLookup);
+  publicRouter.post('/shipping/tracking/:orderNumber', publicTrackingLimit, handleGuestTrackingLookup);
 
   return { admin: adminRouter, publicApi: publicRouter, createWaybill, cancelWaybill, syncShipmentTracking, settleCarrierCod, settleCarrierCodBatch, listCodSettlements, confirmCarrierPortalStatus, quoteShippingFee, handleCarrierWebhook };
 }

@@ -683,7 +683,15 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
   });
 
   // Tier 3.1: Hybrid Lexical + GPU AI Semantic Storefront Search (Products + News Guides)
-  router.get("/search/semantic", async (req, res, next) => {
+  const semanticSearchLimit = rateLimit({
+    ...sharedStore(pool, config || {}, "semantic-search"),
+    windowMs: 60 * 1000,
+    limit: (config?.NODE_ENV === "test" || process.env.NODE_ENV === "test") ? 600 : 60,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { error: "Quá nhiều yêu cầu tìm kiếm. Vui lòng thử lại sau." }
+  });
+  router.get("/search/semantic", semanticSearchLimit, async (req, res, next) => {
     try {
       const rawQ = String(req.query.q || '').trim().slice(0, 160);
       const limit = Math.max(1, Math.min(8, parseInt(String(req.query.limit || '4'), 10) || 4));
@@ -970,7 +978,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             body: "Đơn " + result.orderNumber + " đã thanh toán thành công qua VNPAY.",
             target: "orders",
             tag: "order-paid-" + result.orderNumber,
-            url: "/admin/#orders"
+            url: "/gaeru_ceo#orders"
           });
         } catch (_) {}
       }
@@ -984,15 +992,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     try {
       const orderNumber = require("./payment-channels").extractOrderNumber(req.query.order);
       if (!orderNumber) return res.status(400).json({ error: "Thiếu mã đơn hàng." });
-      const row = (await pool.query(
-        `SELECT id, order_number AS "orderNumber", customer_id AS "customerId", status, payment_method AS "paymentMethod",
-          payment_status AS "paymentStatus", total_vnd AS "totalVnd",
-          shipping_fee_vnd AS "shippingFeeVnd", subtotal_vnd AS "subtotalVnd",
-          updated_at AS "updatedAt"
-         FROM orders WHERE order_number = $1`,
-        [orderNumber]
-      )).rows[0];
-      if (!row) return res.status(404).json({ error: "Không tìm thấy đơn hàng." });
 
       const { verifyGuestTrackingToken } = require("./shipping-management");
       const guestToken = String(req.query?.token || req.headers["x-tracking-token"] || req.headers["x-order-token"] || "").trim();
@@ -1006,18 +1005,39 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           adminPrincipal = null;
         }
       }
-      const isSessionOwner = (req.session?.customer?.id && row.customerId === req.session.customer.id) ||
-                             (Array.isArray(req.session?.placedOrders) && req.session.placedOrders.includes(orderNumber)) ||
-                             Boolean(
-                               adminPrincipal &&
-                               (adminPrincipal.role === "owner" ||
-                                adminPrincipal.source === "bootstrap" ||
-                                (Array.isArray(adminPrincipal.permissions) && adminPrincipal.permissions.includes("orders.read")))
-                             );
+      const isAuthorizedAdmin = Boolean(
+        adminPrincipal &&
+        (adminPrincipal.role === "owner" ||
+         adminPrincipal.source === "bootstrap" ||
+         (Array.isArray(adminPrincipal.permissions) && adminPrincipal.permissions.includes("orders.read")))
+      );
+      const isPlacedOrderSession = Array.isArray(req.session?.placedOrders) && req.session.placedOrders.includes(orderNumber);
+      const sessionCustomerId = req.session?.customer?.id || null;
+
+      // GAERU-FIND-P06-001: Reject unauthenticated requests before DB existence lookup to prevent 401 vs 404 order oracle
+      if (!hasValidToken && !isAuthorizedAdmin && !isPlacedOrderSession && !sessionCustomerId) {
+        return res.status(401).json({ error: "Yêu cầu mã xác thực đơn hàng hoặc phiên đăng nhập hợp lệ." });
+      }
+
+      const row = (await pool.query(
+        `SELECT id, order_number AS "orderNumber", customer_id AS "customerId", status, payment_method AS "paymentMethod",
+          payment_status AS "paymentStatus", total_vnd AS "totalVnd",
+          shipping_fee_vnd AS "shippingFeeVnd", subtotal_vnd AS "subtotalVnd",
+          updated_at AS "updatedAt"
+         FROM orders WHERE order_number = $1`,
+        [orderNumber]
+      )).rows[0];
+
+      const isSessionOwner = Boolean(
+        (sessionCustomerId && row && row.customerId === sessionCustomerId) ||
+        isPlacedOrderSession ||
+        isAuthorizedAdmin
+      );
 
       if (!hasValidToken && !isSessionOwner) {
         return res.status(401).json({ error: "Yêu cầu mã xác thực đơn hàng hoặc phiên đăng nhập hợp lệ." });
       }
+      if (!row) return res.status(404).json({ error: "Không tìm thấy đơn hàng." });
 
       const items = (await pool.query(
         `SELECT sku, product_name AS "name", variant_name AS "variantName",
@@ -1087,7 +1107,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
                   body: 'Đơn ' + m.orderNumber + ' đã thanh toán thành công qua Chuyển khoản ngân hàng.',
                   target: 'orders',
                   tag: 'order-paid-' + m.orderNumber,
-                  url: '/admin/#orders'
+                  url: '/gaeru_ceo#orders'
                 });
               } catch (_) {}
             }
@@ -1159,7 +1179,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             body: 'Nhận IPN hợp lệ cho mã ' + verified.orderNumber + ' nhưng chưa khớp đơn hệ thống. Cần đối chiếu ngay.',
             target: 'orders',
             tag: 'payment-alert-' + verified.orderNumber,
-            url: '/admin/#orders'
+            url: '/gaeru_ceo#orders'
           });
         } catch (_) {}
       }
@@ -1175,7 +1195,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               body: 'Đơn ' + outcome.orderNumber + ' đã thanh toán thành công qua ' + (provider === 'momo' ? 'MoMo' : provider === 'zalopay' ? 'ZaloPay' : provider.toUpperCase()) + '.',
               target: 'orders',
               tag: 'order-paid-' + outcome.orderNumber,
-              url: '/admin/#orders'
+              url: '/gaeru_ceo#orders'
             });
           } catch (_) {}
         }

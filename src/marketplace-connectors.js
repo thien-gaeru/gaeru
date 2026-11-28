@@ -44,13 +44,21 @@ const shopeeConnector = {
     return crypto.createHmac('sha256', partnerKey).update(baseStr, 'utf8').digest('hex');
   },
 
-  getAuthUrl({ partnerId, partnerKey, redirectUrl }) {
+  getAuthUrl({ partnerId, partnerKey, redirectUrl, state = null }) {
     if (!partnerId || !partnerKey) throw fail('Cần partnerId và partnerKey của Shopee.', 400);
     const timestamp = Math.floor(Date.now() / 1000);
     const path = '/api/v2/shop/auth_partner';
     const sign = crypto.createHmac('sha256', partnerKey).update(`${partnerId}${path}${timestamp}`, 'utf8').digest('hex');
-    const redirect = encodeURIComponent(redirectUrl || 'https://gaeru.com/api/marketplace/shopee/callback');
-    return `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=${partnerId}&timestamp=${timestamp}&sign=${sign}&redirect=${redirect}`;
+    const oauthState = state || crypto.randomBytes(24).toString('hex');
+    const redirectBase = redirectUrl || 'https://gaeru.com/api/marketplace/shopee/callback';
+    const redirectWithState = `${redirectBase}${redirectBase.includes('?') ? '&' : '?'}state=${encodeURIComponent(oauthState)}`;
+    const qs = new URLSearchParams({
+      partner_id: String(partnerId),
+      timestamp: String(timestamp),
+      sign,
+      redirect: redirectWithState
+    });
+    return `https://partner.shopeemobile.com${path}?${qs.toString()}`;
   },
 
   async exchangeToken({ partnerId, partnerKey, code, shopId }, { fetcher = fetch } = {}) {
@@ -98,7 +106,33 @@ const shopeeConnector = {
       const next=String(json.response.next_cursor||'');if(!next||seenCursors.has(next)||page===19)throw fail('Chưa nhận hết đơn sàn. Chọn khoảng ngày ngắn hơn rồi thử lại.',409);
       seenCursors.add(next);cursor=next;
     }
-    for(const order of orderList){if(!Array.isArray(order.item_list)){const detailPath='/api/v2/order/get_order_detail',detailTimestamp=Math.floor(Date.now()/1000);const detailSign=this.createSignature(partnerKey,partnerId,detailPath,detailTimestamp,accessToken,shopId);const detailUrl='https://partner.shopeemobile.com'+detailPath+'?'+new URLSearchParams({partner_id:partnerId,timestamp:String(detailTimestamp),access_token:accessToken,shop_id:shopId,sign:detailSign,order_sn_list:order.order_sn,response_optional_fields:'item_list,total_amount,order_status,create_time'});const d=await fetcher(detailUrl,{signal:AbortSignal.timeout(15000)});if(!d.ok)throw fail('Shopee chưa trả chi tiết đơn hàng.',502);const body=await readBoundedJson(d,{label:'Shopee'});if(body.error||!body.response?.order_list?.[0])throw fail('Shopee chưa trả chi tiết đơn hàng.',502);Object.assign(order,body.response.order_list[0]);}}
+    const missingDetails = orderList.filter((o) => !Array.isArray(o.item_list));
+    if (missingDetails.length > 200) throw fail('Quá nhiều đơn hàng cần đồng bộ chi tiết cùng lúc. Hãy chọn khoảng ngày ngắn hơn.', 409);
+    for (let i = 0; i < missingDetails.length; i += 50) {
+      const batch = missingDetails.slice(i, i + 50);
+      const detailPath = '/api/v2/order/get_order_detail';
+      const detailTimestamp = Math.floor(Date.now() / 1000);
+      const detailSign = this.createSignature(partnerKey, partnerId, detailPath, detailTimestamp, accessToken, shopId);
+      const detailUrl = 'https://partner.shopeemobile.com' + detailPath + '?' + new URLSearchParams({
+        partner_id: String(partnerId),
+        timestamp: String(detailTimestamp),
+        access_token: String(accessToken),
+        shop_id: String(shopId),
+        sign: detailSign,
+        order_sn_list: batch.map((o) => o.order_sn).join(','),
+        response_optional_fields: 'item_list,total_amount,order_status,create_time'
+      });
+      const d = await fetcher(detailUrl, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+      if (!d.ok) throw fail('Shopee chưa trả chi tiết đơn hàng.', 502);
+      const body = await readBoundedJson(d, { label: 'Shopee' });
+      if (body.error || !Array.isArray(body.response?.order_list)) throw fail('Shopee chưa trả chi tiết đơn hàng.', 502);
+      const bySn = new Map(body.response.order_list.map((row) => [String(row.order_sn), row]));
+      for (const order of batch) {
+        const detail = bySn.get(String(order.order_sn)) || (batch.length === 1 ? body.response.order_list[0] : null);
+        if (!detail) throw fail('Shopee chưa trả chi tiết đơn hàng.', 502);
+        Object.assign(order, detail);
+      }
+    }
     return orderList.map(o => ({
       externalOrderId: String(o.order_sn),
       orderDate: new Date((o.create_time || startTimestamp) * 1000).toISOString().slice(0, 10),
@@ -168,15 +202,31 @@ const shopeeConnector = {
 // 2. TIKTOK SHOP OPEN API CONNECTOR
 // -----------------------------------------------------------------------------
 const tiktokConnector = {
-  getAuthUrl({ appKey, redirectUrl }) {
+  getAuthUrl({ appKey, redirectUrl, state = null }) {
     if (!appKey) throw fail('Cần appKey của TikTok Shop.', 400);
-    const redirect = encodeURIComponent(redirectUrl || 'https://gaeru.com/api/marketplace/tiktok/callback');
-    return `https://services.tiktokshops.us/open/authorize?app_key=${appKey}&state=gaeru_tiktok_state&redirect_uri=${redirect}`;
+    const oauthState = state || crypto.randomBytes(24).toString('hex');
+    const qs = new URLSearchParams({
+      app_key: String(appKey),
+      state: String(oauthState),
+      redirect_uri: redirectUrl || 'https://gaeru.com/api/marketplace/tiktok/callback'
+    });
+    return `https://services.tiktokshops.us/open/authorize?${qs.toString()}`;
   },
 
   async exchangeToken({ appKey, appSecret, authCode }, { fetcher = fetch } = {}) {
-    const url = `https://auth.tiktok-shops.com/api/v2/token/get?app_key=${appKey}&app_secret=${appSecret}&auth_code=${authCode}&grant_type=authorized_code`;
-    const res = await fetcher(url, { signal: AbortSignal.timeout(12000) });
+    const bodyParams = new URLSearchParams({
+      app_key: String(appKey || ''),
+      app_secret: String(appSecret || ''),
+      auth_code: String(authCode || ''),
+      grant_type: 'authorized_code'
+    });
+    const res = await fetcher('https://auth.tiktok-shops.com/api/v2/token/get', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8' },
+      body: bodyParams.toString(),
+      redirect: 'error',
+      signal: AbortSignal.timeout(12000)
+    });
     if (!res.ok) throw fail(`TikTok Shop token exchange failed HTTP ${res.status}`, 502);
     const json = await readBoundedJson(res, { label: 'TikTok Shop' });
     if (json.code !== 0) throw fail(`TikTok API error: ${json.message}`, 502);
@@ -282,10 +332,17 @@ const lazadaConnector = {
     return crypto.createHmac('sha256', appSecret).update(str, 'utf8').digest('hex').toUpperCase();
   },
 
-  getAuthUrl({ appKey, redirectUrl }) {
+  getAuthUrl({ appKey, redirectUrl, state = null }) {
     if (!appKey) throw fail('Cần appKey của Lazada.', 400);
-    const redirect = encodeURIComponent(redirectUrl || 'https://gaeru.com/api/marketplace/lazada/callback');
-    return `https://auth.lazada.com/oauth/authorize?response_type=code&force_auth=true&redirect_uri=${redirect}&client_id=${appKey}`;
+    const oauthState = state || crypto.randomBytes(24).toString('hex');
+    const qs = new URLSearchParams({
+      response_type: 'code',
+      force_auth: 'true',
+      redirect_uri: redirectUrl || 'https://gaeru.com/api/marketplace/lazada/callback',
+      client_id: String(appKey),
+      state: String(oauthState)
+    });
+    return `https://auth.lazada.com/oauth/authorize?${qs.toString()}`;
   },
 
   async exchangeToken({ appKey, appSecret, code }, { fetcher = fetch } = {}) {
@@ -329,7 +386,18 @@ const lazadaConnector = {
       if(rows.length<50)break;
       if(page===19)throw fail('Chưa nhận hết đơn sàn. Chọn khoảng ngày ngắn hơn rồi thử lại.',409);
     }
-    for(const order of orders){if(!Array.isArray(order.items)){const itemPath='/order/items/get',itemParams={app_key:appKey,access_token:accessToken,sign_method:'sha256',timestamp:Date.now(),order_id:order.order_id};itemParams.sign=this.createSignature(appSecret,itemPath,itemParams);const d=await fetcher('https://api.lazada.vn/rest'+itemPath+'?'+new URLSearchParams(itemParams),{signal:AbortSignal.timeout(15000)});if(!d.ok)throw fail('Lazada chưa trả chi tiết đơn hàng.',502);const body=await readBoundedJson(d,{label:'Lazada'});if(!['0',0].includes(body.code)||!Array.isArray(body.data))throw fail('Lazada chưa trả chi tiết đơn hàng.',502);order.items=body.data;}}
+    const lazadaMissing = orders.filter((o) => !Array.isArray(o.items));
+    if (lazadaMissing.length > 200) throw fail('Quá nhiều đơn Lazada cần đồng bộ chi tiết cùng lúc. Hãy chọn khoảng ngày ngắn hơn.', 409);
+    for (const order of lazadaMissing) {
+      const itemPath = '/order/items/get';
+      const itemParams = { app_key: appKey, access_token: accessToken, sign_method: 'sha256', timestamp: Date.now(), order_id: order.order_id };
+      itemParams.sign = this.createSignature(appSecret, itemPath, itemParams);
+      const d = await fetcher('https://api.lazada.vn/rest' + itemPath + '?' + new URLSearchParams(itemParams), { signal: AbortSignal.timeout(15000), redirect: 'error' });
+      if (!d.ok) throw fail('Lazada chưa trả chi tiết đơn hàng.', 502);
+      const body = await readBoundedJson(d, { label: 'Lazada' });
+      if (!['0', 0].includes(body.code) || !Array.isArray(body.data)) throw fail('Lazada chưa trả chi tiết đơn hàng.', 502);
+      order.items = body.data;
+    }
     return orders.map(o => ({
       externalOrderId: String(o.order_id),
       orderDate: new Date(o.created_at || Date.now()).toISOString().slice(0, 10),
@@ -348,7 +416,9 @@ const lazadaConnector = {
   async updateStock({ appKey, appSecret, accessToken, sku, quantity }, { fetcher = fetch } = {}) {
     const timestamp = Date.now();
     const path = '/product/price_quantity/update';
-    const payloadXml = `<Request><Product><Skus><Sku><SellerSku>${xml(sku)}</SellerSku><Quantity>${quantity}</Quantity></Sku></Skus></Product></Request>`;
+    const safeQty = Math.max(0, Math.floor(Number(quantity)));
+    if (!Number.isFinite(safeQty)) throw fail('Số lượng tồn kho Lazada không hợp lệ.', 400);
+    const payloadXml = `<Request><Product><Skus><Sku><SellerSku>${xml(sku)}</SellerSku><Quantity>${xml(safeQty)}</Quantity></Sku></Skus></Product></Request>`;
     const params = {
       app_key: appKey,
       access_token: accessToken,

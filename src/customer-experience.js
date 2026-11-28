@@ -230,12 +230,12 @@ function createCustomerExperience(pool, { inventory = null, audit = null, config
       evidenceUrls: z.array(z.string().trim().max(500).refine((u) => {
         if (u.startsWith('/') && !u.startsWith('//')) return true;
         try {
-          const p = new URL(u).protocol;
-          return p === 'https:' || p === 'http:';
+          require('./audit-fixes/push-url-guard').assertHttpsUrlWithoutCredentials(u);
+          return true;
         } catch (_) {
           return false;
         }
-      }, 'Đường dẫn bằng chứng không hợp lệ.')).max(5).optional().default([])
+      }, 'Đường dẫn bằng chứng phải là đường dẫn nội bộ hoặc liên kết HTTPS hợp lệ.')).max(5).optional().default([])
     });
 
     const parsed = returnSchema.safeParse(normalizedBody);
@@ -347,9 +347,14 @@ function createCustomerExperience(pool, { inventory = null, audit = null, config
            SET full_name = $2,
                phone = $3,
                email = $4,
+               email_verified_at = CASE WHEN $6::boolean THEN NULL ELSE email_verified_at END,
                phone_invalid_at = CASE WHEN $5::boolean THEN NULL ELSE phone_invalid_at END,
                reg_email_failed_at = CASE WHEN $6::boolean THEN NULL ELSE reg_email_failed_at END,
-               lock_reason = CASE WHEN $5::boolean OR $6::boolean THEN NULL ELSE lock_reason END,
+               lock_reason = CASE
+                 WHEN ($5::boolean AND lock_reason = 'invalid_phone_timeout')
+                   OR ($6::boolean AND lock_reason = 'reg_email_failed_timeout') THEN NULL
+                 ELSE lock_reason
+               END,
                updated_at = now()
            WHERE id = $1
            RETURNING id, full_name AS "fullName", email, phone, email_verified_at IS NOT NULL AS "emailVerified"`,
@@ -369,6 +374,15 @@ function createCustomerExperience(pool, { inventory = null, audit = null, config
             ['customer:' + req.customerId, emailUpdated, newEmail, phoneUpdated, newPhone]
           )).rows[0];
           if (Number.isInteger(secRow?.version)) updatedSecurityVersion = secRow.version;
+          const auditFn = typeof audit === 'function' ? audit : require('./audit').appendAudit;
+          await auditFn(client, {
+            actor: { id: req.customerId, username: current.email || req.customerId, source: 'customer' },
+            action: 'customer.profile.contact_updated',
+            entityType: 'customer',
+            entityId: req.customerId,
+            before: { email: current.email, phone: current.phone },
+            after: { email: newEmail, phone: newPhone, emailVerifiedReset: emailUpdated }
+          });
         }
         return { status: 200, customer, updatedSecurityVersion };
       });

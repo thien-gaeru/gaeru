@@ -528,6 +528,15 @@ async function queryMomoRefundStatus(pool, config, refundId, { actor = null, fet
 
   if (updatedRefund.status === 'succeeded') {
     try { require('./cache').invalidateTags(['orders', `order:${updatedRefund.orderId}`, 'finance']); } catch (_) {}
+    try {
+      require('./realtime-sse').publishAdminEvent('order:update', {
+        orderId: updatedRefund.orderId,
+        orderNumber: updatedRefund.orderNumber,
+        provider: 'momo',
+        refundStatus: updatedRefund.status,
+        refundAmountVnd: updatedRefund.amountVnd
+      });
+    } catch (_) {}
   }
 
   return { updated: true, found: queried.found, refund: updatedRefund, message: refundStatusMessage(updatedRefund) };

@@ -64,6 +64,17 @@ async function runAtomic(pool, fn) {
 function createInternalAiRouter(pool, config) {
   const router = express.Router();
   const { requireCsrf } = require('./security');
+  const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
+  const { sharedStore } = require('./security-hardening');
+  const internalAiRateLimit = rateLimit({
+    ...sharedStore(pool, config || {}, 'internal-ai'),
+    windowMs: 60 * 1000,
+    limit: (config?.NODE_ENV === 'test' || process.env.NODE_ENV === 'test') ? 600 : 60,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Quá nhiều yêu cầu GAERU AI. Vui lòng thử lại sau 1 phút.' }
+  });
+  router.use(internalAiRateLimit);
   router.use((req, res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
     if (req.session || req.get('cookie')) return requireCsrf(req, res, next);
@@ -1199,8 +1210,8 @@ Quy tắc cốt lõi:
     }
   });
 
-  const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
   const aiChatLimiter = rateLimit({
+    ...sharedStore(pool, config || {}, 'internal-ai-chat'),
     windowMs: 60000,
     limit: process.env.NODE_ENV === 'test' ? 120 : 30,
     standardHeaders: 'draft-8',
@@ -1473,6 +1484,13 @@ Quy tắc cốt lõi:
 
         if (!row) return { status: 404, body: { error: 'Không tìm thấy thẻ hành động.' } };
         if (row.status === 'executing' && row.executedAt && (Date.now() - new Date(row.executedAt).getTime()) > 120000) {
+          if (externalActions.has(row.actionType)) {
+            await client.query(
+              "UPDATE internal_ai_action_logs SET status = 'ambiguous' WHERE id = $1 AND status = 'executing'",
+              [actionId]
+            );
+            return { status: 409, body: { error: 'Tác vụ ngoài quá thời gian chờ phản hồi. Vui lòng kiểm tra trạng thái đơn/vận đơn trước khi thao tác lại để tránh thực thi trùng.' } };
+          }
           await client.query(
             "UPDATE internal_ai_action_logs SET status = 'pending', executed_at = NULL WHERE id = $1 AND status = 'executing'",
             [actionId]

@@ -169,7 +169,7 @@ test('GAERU AI Customer Assistant Test Suite', async (t) => {
     assert.ok(!res.answer.includes('Nguyễn Văn A'), 'Không được tiết lộ họ tên khách!');
   });
 
-  await t.test('10. F01 Security: Khách tra cứu qua mã đơn nhưng chưa đăng nhập sẽ bị ẩn địa chỉ chi tiết', async () => {
+  await t.test('10. F01 Security: Khách tra cứu qua mã đơn không thuộc tài khoản nhận phản hồi đồng nhất, không lộ địa chỉ hay trạng thái đơn (REM-041)', async () => {
     const mockPool = {
       async query(sql) {
         if (sql.includes('FROM orders')) {
@@ -201,7 +201,9 @@ test('GAERU AI Customer Assistant Test Suite', async (t) => {
     });
 
     assert.equal(res.handoff, false);
-    assert.ok(res.answer.includes('Đã ẩn địa chỉ chi tiết'));
+    assert.ok(res.answer.includes('quyền riêng tư') || res.answer.includes('không thể xác nhận'));
     assert.ok(!res.answer.includes('Số 99 Phố Bí Mật'));
+    assert.ok(!res.answer.includes('Nguyễn Văn A'));
+    assert.ok(!res.answer.includes('1.250.000'));
   });
 });

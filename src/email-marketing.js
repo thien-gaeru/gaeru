@@ -281,20 +281,42 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
 
   publicApi.use(require('express').urlencoded({ extended: false, limit: '32kb' }));
   publicApi.use(rateLimit({ ...require('./security-hardening').sharedStore(pool, config || {}, 'marketing-email-public'), windowMs: 900000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false }));
+  const subscribeLimit = rateLimit({
+    ...require('./security-hardening').sharedStore(pool, config || {}, 'marketing-email-subscribe'),
+    windowMs: 15 * 60 * 1000,
+    limit: (config?.NODE_ENV === 'test' || process.env.NODE_ENV === 'test') ? 100 : 10,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Quá nhiều yêu cầu đăng ký nhận tin. Vui lòng thử lại sau ít phút.' }
+  });
 
-  // Double Opt-In Subscribe
-  publicApi.post('/subscribe', wrap(async (req, res) => {
+  // Double Opt-In Subscribe (anti-enumeration + per-email mail-bombing cooldown)
+  publicApi.post('/subscribe', subscribeLimit, wrap(async (req, res) => {
     const { email, consent, source } = subscribeSchema.parse(req.body);
     const token = randomBytes(32).toString('hex');
     const tokenHash = hash(token);
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
     const ipHash = hash(req.ip || req.socket?.remoteAddress || '');
     const userAgent = String(req.headers['user-agent'] || '').slice(0, 255);
+    const uniformResponse = {
+      status: 'pending',
+      message: 'Nếu địa chỉ email hợp lệ và chưa đăng ký, vui lòng kiểm tra hộp thư để xác nhận đăng ký nhận tin.'
+    };
 
     const existing = (await pool.query('SELECT status FROM marketing_email_subscriptions WHERE email = $1', [email])).rows[0];
     const suppressed = (await pool.query('SELECT 1 FROM marketing_email_suppressions WHERE lower(trim(email)) = $1 LIMIT 1', [email])).rows.length > 0;
     if (existing && existing.status === 'subscribed' && !suppressed) {
-      return res.json({ status: 'subscribed', message: 'Địa chỉ email này đã hoàn tất đăng ký nhận tin từ trước.' });
+      return res.json(uniformResponse);
+    }
+
+    const recentOptIn = (await pool.query(
+      `SELECT 1 FROM marketing_email_consent_events
+       WHERE email = $1 AND event_type = 'opt_in_requested' AND created_at >= now() - interval '5 minutes'
+       LIMIT 1`,
+      [email]
+    )).rows.length > 0;
+    if (recentOptIn) {
+      return res.json(uniformResponse);
     }
 
     await withTransaction(pool, async c => {
@@ -355,7 +377,7 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
       }
     }
 
-    res.json({ status: 'pending', message: 'Vui lòng kiểm tra hộp thư để xác nhận đăng ký nhận tin.' });
+    res.json(uniformResponse);
   }));
 
   function renderPublicMarketingCard({ title, heading, message, iconType = 'info', actionHtml = '' }) {
@@ -632,18 +654,20 @@ async function processEmailQueue(pool, config, mailer) {
 
   await pool.query("UPDATE marketing_email_recipients SET status='unknown',result='Tiến trình gián đoạn; không tự gửi lại',finished_at=now() WHERE status='sending' AND attempted_at<now()-interval '2 minutes'");
 
-  // Check 24h daily limit to protect SMTP reputation
+  // Daily limit enforced atomically inside each claim transaction with advisory lock
   const dailyLimit = Number(config.smtp?.dailyLimit || process.env.SMTP_DAILY_LIMIT) || 500;
-  const sentTodayRes = await pool.query("SELECT count(*)::int AS count FROM marketing_email_recipients WHERE status = 'sent' AND finished_at >= now() - interval '24 hours'");
-  const sentToday = sentTodayRes.rows[0]?.count || 0;
-  if (sentToday >= dailyLimit) {
-    console.warn(`[Marketing Email] Chạm hạn mức 24h (${sentToday}/${dailyLimit}). Hàng đợi tạm dừng.`);
-    return false;
-  }
 
   let processed = false;
   for (let pass = 0; pass < 50; pass++) {
     const claimed = await withTransaction(pool, async c => {
+      await c.query("SELECT pg_advisory_xact_lock(hashtext('gaeru:marketing-email-daily-quota'))");
+      const sentTodayRes = await c.query(
+        "SELECT count(*)::int AS count FROM marketing_email_recipients WHERE status IN ('sent', 'sending') AND COALESCE(finished_at, attempted_at) >= now() - interval '24 hours'"
+      );
+      const sentToday = sentTodayRes.rows[0]?.count || 0;
+      if (sentToday >= dailyLimit) {
+        return { dailyLimitReached: true, sentToday };
+      }
       await c.query("UPDATE marketing_email_campaigns c SET status='completed',updated_at=now() WHERE status IN ('scheduled','sending') AND NOT EXISTS(SELECT 1 FROM marketing_email_recipients r WHERE r.campaign_id=c.id AND r.status IN ('pending','sending'))");
       const campaign = (await c.query("SELECT * FROM marketing_email_campaigns WHERE status IN ('scheduled','sending') AND scheduled_at<=now() AND (next_send_at IS NULL OR next_send_at<=now()) ORDER BY scheduled_at,id FOR UPDATE SKIP LOCKED LIMIT 1")).rows[0];
       if (!campaign) return null;
@@ -660,6 +684,10 @@ async function processEmailQueue(pool, config, mailer) {
     });
 
     if (!claimed) return processed;
+    if (claimed.dailyLimitReached) {
+      console.warn(`[Marketing Email] Chạm hạn mức 24h (${claimed.sentToday}/${dailyLimit}). Hàng đợi tạm dừng.`);
+      return processed;
+    }
     if (claimed.skipped) continue;
     const { row, campaign, token } = claimed;
     const url = new URL('/api/marketing-email/unsubscribe/' + token, normalizePublicBase(config.PUBLIC_BASE_URL || config.smtp.publicBaseUrl)).toString();

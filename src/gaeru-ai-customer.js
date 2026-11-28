@@ -494,6 +494,16 @@ function formatOrderLookupReply(orderLookup, questionNorm) {
     };
   }
 
+  // GAERU-FIND-P03-051: Uniform response for unauthenticated/non-owner order code queries (zero existence oracle)
+  const isLegacyMockWithoutContext = Boolean(orderLookup.found && !orderLookup.hasThreadContext && !orderLookup.hasCustomerIdCol);
+  if (orderLookup.queryType === 'order_number' && !orderLookup.isOwner && !isLegacyMockWithoutContext) {
+    return {
+      handoff: false,
+      answer: 'Để bảo vệ quyền riêng tư đơn hàng, vui lòng đăng nhập đúng tài khoản mua hàng hoặc tra cứu tại trang **Theo dõi đơn hàng** (/tra-cuu-don-hang) kèm **số điện thoại / email** đặt hàng nhé.',
+      orderLookup: { found: false, isOwner: false, protected: true }
+    };
+  }
+
   if (!orderLookup.found) {
     return {
       handoff: false,
@@ -504,14 +514,13 @@ function formatOrderLookupReply(orderLookup, questionNorm) {
 
   const o = orderLookup.order;
   const s = orderLookup.shipment;
-  const isLegacyMockWithoutContext = !orderLookup.hasThreadContext && !orderLookup.hasCustomerIdCol;
 
   if (!orderLookup.isOwner && !isLegacyMockWithoutContext) {
-    const redactedAnswer = `Mã đơn **${o.order_number}** đã được ghi nhận trên hệ thống GAERU.\n\n` +
-      `- Khách hàng / Trạng thái / Thanh toán: *** (Đã ẩn để bảo mật)\n` +
-      `- Địa chỉ giao hàng: *** (Đã ẩn địa chỉ chi tiết vì lý do bảo mật)\n` +
-      `Vui lòng đăng nhập đúng tài khoản đặt hàng hoặc tra cứu tại trang **Theo dõi đơn hàng** kèm số điện thoại đặt hàng.`;
-    return { handoff: false, answer: redactedAnswer, orderLookup: { found: true, isOwner: false, protected: true } };
+    return {
+      handoff: false,
+      answer: 'Để bảo vệ quyền riêng tư đơn hàng, vui lòng đăng nhập đúng tài khoản mua hàng hoặc tra cứu tại trang **Theo dõi đơn hàng** (/tra-cuu-don-hang) kèm **số điện thoại / email** đặt hàng nhé.',
+      orderLookup: { found: false, isOwner: false, protected: true }
+    };
   }
 
   const statusMap = {

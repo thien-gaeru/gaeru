@@ -244,13 +244,21 @@ async function resolveGoogleIdentity(pool, googleUser) {
             }
           };
         }
-        await client.query(
+        const linkedCollision = await client.query(
           `INSERT INTO auth_identities (customer_id, provider, issuer, provider_subject, email_at_link)
            VALUES ($1, 'google', $2, $3, $4)
            ON CONFLICT (provider, issuer, provider_subject)
-           DO UPDATE SET customer_id = $1, email_at_link = $4, linked_at = now()`,
+           DO UPDATE SET email_at_link = $4, linked_at = now()
+           WHERE auth_identities.customer_id = $1
+           RETURNING customer_id`,
           [collision.id, issuer, subject, email]
         );
+        const linkedRowCount = Array.isArray(linkedCollision?.rows)
+          ? linkedCollision.rows.length
+          : Number(linkedCollision?.rowCount || 0);
+        if (linkedRowCount === 0) {
+          throw Object.assign(new Error('Tài khoản Google này đã được liên kết với một tài khoản GAERU khác.'), { status: 409 });
+        }
         await client.query(
           `UPDATE customers
            SET google_id = COALESCE(google_id, $1),

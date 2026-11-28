@@ -478,7 +478,10 @@ function createTrackingApi(pool, config = {}) {
       }
 
       const result = await getOrderTrackingDetails(pool, parsed.data);
-      res.set('Cache-Control', 'no-store');
+      res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+      if (req.method === 'GET' && req.query?.challenge) {
+        res.set('X-GAERU-Deprecation', 'Use POST /api/tracking/lookup so challenge is not sent in URL query string');
+      }
       if (!result.found) {
         return res.status(404).json({ error: result.error });
       }

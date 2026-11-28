@@ -18,6 +18,21 @@ function safeTokenEqual(a, b) {
   return bufA.byteLength === bufB.byteLength && crypto.timingSafeEqual(bufA, bufB);
 }
 
+function hashRmaToken(token) {
+  return crypto.createHash('sha256').update(String(token || '')).digest('hex');
+}
+
+function matchesStoredRmaToken(provided, storedToken, storedHash = null) {
+  if (typeof provided !== 'string' || !provided.trim()) return false;
+  const raw = provided.trim();
+  const digest = hashRmaToken(raw);
+  if (storedHash && safeTokenEqual(digest, String(storedHash))) return true;
+  if (typeof storedToken === 'string' && storedToken.startsWith('sha256:')) {
+    return safeTokenEqual('sha256:' + digest, storedToken);
+  }
+  return safeTokenEqual(raw, storedToken);
+}
+
 const RETURN_WAREHOUSE_ADDRESS = Object.freeze({
   facility: 'Trung tâm Tiếp nhận Bảo hành & Đổi trả GAERU',
   address: 'Thôn 2, Xã Rạng Đông, Tỉnh Ninh Bình',
@@ -62,9 +77,9 @@ async function updateRmaInboundTracking(pool, {
     if (!reference) throw fail('Không tìm thấy phiếu RMA.', 404);
     const row = await require('./rma-exchange').lockCase(client, reference.id);
 
-    // Verify capability token, guest phone challenge (for non-anonymized guest orders), or order ownership (fail closed)
+    // Verify capability token (hashed or legacy), guest phone challenge (for non-anonymized guest orders), or order ownership (fail closed)
     const { normalizePhone, isAnonymizedOrder } = require('./tracking-api');
-    const tokenOk = safeTokenEqual(token, row.rma_token);
+    const tokenOk = matchesStoredRmaToken(token, row.rma_token, row.rma_token_hash);
     const ownerOk = Boolean(actor?.id && row.customer_id && actor.id === row.customer_id);
     const anonymized = isAnonymizedOrder(row);
     const inputPhone = normalizePhone(phone || '');
@@ -245,12 +260,19 @@ function createRmaApi(pool, config = {}) {
     message: { error: 'Bạn đã thực hiện quá nhiều yêu cầu. Vui lòng thử lại sau 1 phút.' }
   });
 
-  // 1. GET /api/rma/:rmaNumber (Lookup RMA status by RMA number & token/challenge)
-  router.get('/rma/:rmaNumber', rmaLimiter, async (req, res, next) => {
+  // 1. GET /api/rma/:rmaNumber & POST /api/rma/:rmaNumber/lookup (prefer POST/header over URL query token)
+  const handleRmaLookup = async (req, res, next) => {
     try {
       const rmaNumber = String(req.params.rmaNumber).trim().toUpperCase();
-      const token = String(req.query.token || req.headers['x-rma-token'] || '').trim();
-      const phone = String(req.query.phone || '').trim();
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearerToken = /^Bearer\s+(.+)$/i.test(authHeader) ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+      const isPost = req.method === 'POST';
+      const token = String((isPost ? req.body?.token : req.query.token) || req.headers['x-rma-token'] || bearerToken || '').trim();
+      const phone = String((isPost ? req.body?.phone : req.query.phone) || '').trim();
+
+      if (!isPost && (req.query.token || req.query.phone)) {
+        res.set('X-GAERU-Deprecation', 'Use POST /api/rma/:rmaNumber/lookup or X-RMA-Token header instead of query params');
+      }
 
       const result = await pool.query(
         `SELECT a.*, o.order_number, o.customer_id, o.customer_name, o.phone, o.email, o.address, o.city, o.anonymized_at
@@ -265,10 +287,10 @@ function createRmaApi(pool, config = {}) {
         return res.status(404).json({ error: 'Không tìm thấy phiếu RMA.' });
       }
 
-      // Check access permission: capability token, guest phone suffix (non-anonymized guest orders only), order owner session, or admin
+      // Check access permission: capability token (hashed/legacy), guest phone suffix (non-anonymized guest orders only), order owner session, or admin
       res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
       const { normalizePhone, isAnonymizedOrder } = require('./tracking-api');
-      const tokenMatches = safeTokenEqual(token, item.rma_token);
+      const tokenMatches = matchesStoredRmaToken(token, item.rma_token, item.rma_token_hash);
       const anonymized = isAnonymizedOrder(item);
       const inputPhone = normalizePhone(phone), orderPhone = normalizePhone(item.phone);
       const phoneMatches = Boolean(!anonymized && !item.customer_id && inputPhone.length >= 9 && orderPhone.length >= 9 && !/^0+$/.test(orderPhone) && inputPhone.slice(-9) === orderPhone.slice(-9));
@@ -317,7 +339,9 @@ function createRmaApi(pool, config = {}) {
     } catch (err) {
       next(err);
     }
-  });
+  };
+  router.get('/rma/:rmaNumber', rmaLimiter, handleRmaLookup);
+  router.post('/rma/:rmaNumber/lookup', rmaLimiter, handleRmaLookup);
 
   // 2. POST /api/rma/:rmaNumber/inbound (Customer submits inbound waybill tracking code)
   router.post('/rma/:rmaNumber/inbound', rmaLimiter, (req,res,next)=>{const rawToken=String(req.body?.token||req.headers['x-rma-token']||req.query?.token||'').trim();if(req.session?.customer&&!rawToken)return require('./security').requireCsrf(req,res,next);next();}, async (req, res, next) => {
@@ -418,6 +442,8 @@ module.exports = {
   createRmaApi,
   generateRmaNumber,
   generateRmaToken,
+  hashRmaToken,
+  matchesStoredRmaToken,
   updateRmaInboundTracking,
   updateRmaLogisticsByAdmin,
   RETURN_WAREHOUSE_ADDRESS

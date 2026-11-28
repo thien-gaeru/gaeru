@@ -109,8 +109,12 @@ test("Barcode Station & Scanner Workflows Comprehensive Test Suite", async (t) =
     assert.equal(byMfr.type, "sku");
     assert.equal(byMfr.variant.sku, "AIRPRO-BLK");
 
-    // 2.3 Resolve by Order Number
-    const byOrder = await resolveBarcode(pool, "GA-BC-2026", { actor: { username: "kho_staff" } });
+    // 2.3 Resolve by Order Number (requires orders.read permission — REM-024)
+    await assert.rejects(
+      () => resolveBarcode(pool, "GA-BC-2026", { actor: { username: "kho_staff", permissions: ["inventory.read"] } }),
+      (err) => err && err.status === 403
+    );
+    const byOrder = await resolveBarcode(pool, "GA-BC-2026", { actor: { username: "kho_staff", permissions: ["inventory.read", "orders.read"] } });
     assert.equal(byOrder.type, "order");
     assert.equal(byOrder.order.orderNumber, "GA-BC-2026");
     assert.equal(byOrder.items.length, 1);
@@ -122,8 +126,8 @@ test("Barcode Station & Scanner Workflows Comprehensive Test Suite", async (t) =
     assert.ok(byOrder.carrierShipment);
     assert.equal(byOrder.carrierShipment.tracking_number, "SPX9988776655VN");
 
-    // 2.4 Resolve by Tracking Number
-    const byTracking = await resolveBarcode(pool, "SPX9988776655VN", { actor: { username: "kho_staff" } });
+    // 2.4 Resolve by Tracking Number (requires orders.read permission — REM-024)
+    const byTracking = await resolveBarcode(pool, "SPX9988776655VN", { actor: { username: "kho_staff", permissions: ["inventory.read", "orders.read"] } });
     assert.equal(byTracking.type, "waybill");
     assert.equal(byTracking.shipment.tracking_number, "SPX9988776655VN");
     assert.equal(byTracking.order.orderNumber, "GA-BC-2026");

@@ -107,7 +107,7 @@ async function reconcileNextMomoPayment(pool, config, options = {}) {
             body: 'Đơn ' + outcome.orderNumber + ' đã đối soát thanh toán thành công qua MoMo.',
             target: 'orders',
             tag: 'order-paid-' + outcome.orderNumber,
-            url: '/admin/#orders'
+            url: '/gaeru_ceo#orders'
           });
         } catch (_) {}
       }

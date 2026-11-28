@@ -50,9 +50,24 @@ function createWafShield() {
       });
     }
 
-    // 2. Block Path Traversal Attempts on requested path
+    const decodeRepeated = (input, maxPasses = 3) => {
+      let cur = String(input || '');
+      for (let i = 0; i < maxPasses; i++) {
+        try {
+          const next = decodeURIComponent(cur);
+          if (next === cur) break;
+          cur = next;
+        } catch {
+          break;
+        }
+      }
+      return cur;
+    };
+
+    // 2. Block Path Traversal Attempts on requested path (multi-decoded to defeat double encoding)
+    const decodedPath = decodeRepeated(pathOnly, 3);
     for (const pattern of MALICIOUS_PATH_PATTERNS) {
-      if (pattern.test(pathOnly)) {
+      if (pattern.test(pathOnly) || pattern.test(decodedPath)) {
         securityMetrics.threatsBlocked++;
         securityMetrics.lastIncident = { type: 'path_traversal_blocked', target: req.path, time: new Date().toISOString() };
         return res.status(403).json({
@@ -62,13 +77,10 @@ function createWafShield() {
       }
     }
 
-    // 3. Block SQLi and XSS Injection Probes in Query String
+    // 3. Block SQLi and XSS Injection Probes in Query String (multi-decoded up to 3 passes)
     const queryString = rawUrl.includes('?') ? rawUrl.slice(rawUrl.indexOf('?') + 1) : '';
     if (queryString) {
-      let decodedQuery = queryString.replace(/\+/g, ' ');
-      try {
-        decodedQuery = decodeURIComponent(queryString).replace(/\+/g, ' ');
-      } catch {}
+      const decodedQuery = decodeRepeated(queryString.replace(/\+/g, ' '), 3).replace(/\+/g, ' ');
       for (const pattern of MALICIOUS_QUERY_PATTERNS) {
         if (pattern.test(decodedQuery)) {
           securityMetrics.threatsBlocked++;

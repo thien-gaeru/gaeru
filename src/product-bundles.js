@@ -504,7 +504,16 @@ function mountBundles({ admin, publicRouter }, pool) {
     });
 
     // Public endpoint: Quote combo pricing for given items
-    publicRouter.post('/bundles/quote', async (req, res, next) => {
+    const { rateLimit } = require('express-rate-limit');
+    const bundleQuoteLimit = rateLimit({
+      ...require('./security-hardening').sharedStore(pool, {}, 'bundle-quote'),
+      windowMs: 60 * 1000,
+      limit: process.env.NODE_ENV === 'test' ? 600 : 60,
+      standardHeaders: 'draft-8',
+      legacyHeaders: false,
+      message: { error: 'Quá nhiều yêu cầu tính giá combo. Vui lòng thử lại sau.' }
+    });
+    publicRouter.post('/bundles/quote', bundleQuoteLimit, async (req, res, next) => {
       try {
         const quoteSchema = z.object({
           items: z.array(z.object({

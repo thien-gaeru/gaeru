@@ -183,6 +183,7 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
 
      // Concurrency bounded runner: sequential on ARM64 to protect RAM/CPU during sharp decoding
      const results = new Array(files.length);
+     const storedMediaRefs = [];
      let cursor = 0;
      const concurrency = process.arch === 'arm64' ? 1 : Math.min(3, files.length);
      const workers = Array.from({ length: concurrency }, async () => {
@@ -200,23 +201,44 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
            f.buffer = null;
          }
          const content = optimized.content;
+         storedMediaRefs.push({ content, committed: false });
+         const mainRef = storedMediaRefs[storedMediaRefs.length - 1];
 
          const row = (await pool.query(
            'INSERT INTO catalog_images(content,mime_type) VALUES($1,$2) RETURNING id',
            [content, optimized.mimeType]
          )).rows[0];
+         mainRef.committed = true;
 
          let thumbUrl = null;
          if (optimized.thumbBuffer) {
            const thumbSaved = await require('./lib/stored-media').storeUpload('products', optimized.thumbBuffer, 'image/webp', pool, { removeBackground: false });
+           const thumbRef = { content: thumbSaved.content, committed: false };
+           storedMediaRefs.push(thumbRef);
            const thumbRow = (await pool.query('INSERT INTO catalog_images(content,mime_type) VALUES($1,$2) RETURNING id', [thumbSaved.content, thumbSaved.mimeType])).rows[0];
+           thumbRef.committed = true;
            thumbUrl = '/api/catalog-images/' + thumbRow.id;
          }
 
          results[i] = { originalName: f.originalname || `image-${i + 1}`, imageUrl: '/api/catalog-images/' + row.id, thumbUrl, backgroundRemoved: Boolean(optimized.backgroundRemoved) };
        }
      });
-     await Promise.all(workers);
+     try {
+       await Promise.all(workers);
+     } catch (batchErr) {
+       const { removeUploadedMedia } = require('./lib/stored-media');
+       await Promise.allSettled(
+         storedMediaRefs.filter((ref) => !ref.committed && ref.content).map((ref) => removeUploadedMedia(ref.content))
+       );
+       throw batchErr;
+     }
+
+     await appendAudit(pool, {
+       actor: req.admin,
+       action: 'catalog.image.batch_upload',
+       entityType: 'catalog_image',
+       metadata: { count: results.length, imageUrls: results.map((r) => r?.imageUrl).filter(Boolean) }
+     }).catch(() => {});
 
      if (files.length === 1 && !req.path.includes('batch') && !req.path.includes('upload-batch-products')) {
        return res.status(201).json({

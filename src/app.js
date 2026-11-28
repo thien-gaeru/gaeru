@@ -356,7 +356,19 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   app.get("/api/health", async (req, res) => {
     try {
       await pool.query("SELECT 1");
-      res.set({'Cache-Control':'no-store','X-GAERU-Web-TLS':req.secure?'observed_https':'observed_http','X-GAERU-Media-Backend':require('./lib/filesystem-media').status().provider+'-'+(require('./lib/filesystem-media').status().verified?'ready':'unverified'),'X-GAERU-Media-Local-References':require('./media-storage-audit').auditStatus().state,'X-GAERU-Media-Volume':require('./lib/filesystem-media').status().volumeFingerprint||'unverified','X-GAERU-Media-Error':require('./lib/filesystem-media').status().errorCode||'none','X-GAERU-Media-Persistence':require('./lib/filesystem-media').status().verified?(require('./lib/filesystem-media').status().persistenceMarkerFound?'seen':'new'):'unverified'}).json({ status: "ok" });
+      const headers = {
+        'Cache-Control': 'no-store',
+        'X-GAERU-Web-TLS': req.secure ? 'observed_https' : 'observed_http'
+      };
+      if (req.session?.admin) {
+        const fsMedia = require('./lib/filesystem-media').status();
+        headers['X-GAERU-Media-Backend'] = fsMedia.provider + '-' + (fsMedia.verified ? 'ready' : 'unverified');
+        headers['X-GAERU-Media-Local-References'] = require('./media-storage-audit').auditStatus().state;
+        headers['X-GAERU-Media-Volume'] = fsMedia.volumeFingerprint || 'unverified';
+        headers['X-GAERU-Media-Error'] = fsMedia.errorCode || 'none';
+        headers['X-GAERU-Media-Persistence'] = fsMedia.verified ? (fsMedia.persistenceMarkerFound ? 'seen' : 'new') : 'unverified';
+      }
+      res.set(headers).json({ status: "ok" });
     } catch (_error) {
       res.set({ 'Cache-Control': 'no-store' }).status(503).json({
         status: "error",
@@ -415,6 +427,7 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
     app.post(['/auth/google', '/account.html', '/tai-khoan', '/account'], ...gisRedirectMiddlewares);
   }
   const linkRequiredLimit = rateLimit({
+    ...require('./security-hardening').sharedStore(pool, config || {}, 'link-required'),
     windowMs: 15 * 60 * 1000,
     limit: config?.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' ? 500 : 20,
     standardHeaders: 'draft-8',
@@ -422,6 +435,10 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   });
   app.get('/account/link-required', linkRequiredLimit, (req, res) => {
     res.set('Cache-Control', 'no-store');
+    // GAERU-FIND-P03-020: Never mutate session state via unauthenticated GET in production
+    if ((config?.NODE_ENV || process.env.NODE_ENV) === 'production') {
+      return res.redirect(303, '/account.html?linkRequired=1');
+    }
     const email = typeof req.query.email === 'string' ? req.query.email.trim().slice(0, 254) : '';
     const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
     if (req.session && validEmail && !req.session.pendingOAuthLink?.googleSub) {
@@ -526,8 +543,7 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
         const parsed = new URL(String(rawUrl));
         if (!['http:', 'https:'].includes(parsed.protocol)) return false;
         const normalizedOrigin = parsed.origin.toLowerCase();
-        const normalizedHost = parsed.host.toLowerCase();
-        return trustedOrigins.has(normalizedOrigin) || trustedHosts.has(normalizedHost);
+        return trustedOrigins.has(normalizedOrigin);
       } catch {
         return false;
       }
@@ -700,19 +716,26 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   app.get('/gaeru_ceo/notification-worker.js',(_req,res)=>res.set({'Cache-Control':'no-store','Service-Worker-Allowed':'/gaeru_ceo'}).sendFile('notification-worker.js',{root:adminRoot}));
   app.get(['/gaeru_ceo/manifest.webmanifest','/gaeru_ceo/manifest.json'],(_req,res)=>res.set({'Content-Type':'application/manifest+json; charset=utf-8','Cache-Control':'no-store'}).sendFile('manifest.webmanifest',{root:adminRoot}));
   const qrBufferCache = new Map();
-  const qrRateLimit = rateLimit({ windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false });
+  const qrRateLimit = rateLimit({
+    ...require('./security-hardening').sharedStore(pool, config || {}, 'pwa-qr'),
+    windowMs: 60000,
+    limit: 30,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false
+  });
   app.get('/gaeru_ceo/pwa-qr.png', qrRateLimit, async(req,res,next)=>{
     try{
       const QRCode=require('qrcode');
+      const isProd = (config?.NODE_ENV || process.env.NODE_ENV) === 'production';
       const baseOrigin=(()=>{try{return new URL(config.PUBLIC_BASE_URL||'https://gaeru.com');}catch{return new URL('https://gaeru.com');}})();
-      const isTrustedQrHost=h=>{const v=String(h||'').toLowerCase();return Boolean(v&&(v===baseOrigin.hostname.toLowerCase()||v==='gaeru.com'||v.endsWith('.gaeru.com')||v==='localhost'||v==='127.0.0.1'));};
+      const isTrustedQrHost=h=>{const v=String(h||'').toLowerCase();return Boolean(v&&(v===baseOrigin.hostname.toLowerCase()||v==='gaeru.com'||v.endsWith('.gaeru.com')||(!isProd&&(v==='localhost'||v==='127.0.0.1'))));};
       const reqHostUrl=(()=>{try{return new URL('http://'+String(req.get('host')||'').trim());}catch{return null;}})();
-      let target=(reqHostUrl&&isTrustedQrHost(reqHostUrl.hostname))?`${req.protocol}://${reqHostUrl.host}/gaeru_ceo`:`${baseOrigin.origin}/gaeru_ceo`;
+      let target=(!isProd&&reqHostUrl&&isTrustedQrHost(reqHostUrl.hostname))?`${req.protocol}://${reqHostUrl.host}/gaeru_ceo`:`${baseOrigin.origin}/gaeru_ceo`;
       if(typeof req.query.url==='string'&&/^https?:\/\//i.test(req.query.url)){
         try{
           const parsed=new URL(req.query.url);
           const host=parsed.hostname.toLowerCase();
-          if(isTrustedQrHost(host)){
+          if(isTrustedQrHost(host)&&(!isProd||parsed.protocol==='https:')){
             target=parsed.href;
           }
         }catch(_){}
