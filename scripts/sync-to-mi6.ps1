@@ -119,9 +119,13 @@ PREV_BACKUP_TAR="/storage/releases/.prev-snapshot.$$.tar.gz"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR" && chown root:root "$STAGE_DIR" && chmod 0750 "$STAGE_DIR"
 
-# Verify tar archives contain no symlinks, hardlinks, absolute paths, or .. traversal before extraction
-if (set +o pipefail; tar -tvzf "$CODE_TAR" | grep -qE '^[lhbcps]|(^|/)\.\.(/|$)|^/'); then
+# Verify both tar archives contain no symlinks, hardlinks, device nodes, absolute paths, or .. traversal before extraction
+if (set +o pipefail; tar -tvzf "$CODE_TAR" | grep -qE '^[lhbcps]') || (set +o pipefail; tar -tzf "$CODE_TAR" | grep -qE '(^|/)\.\.(/|$)|^/'); then
   echo "ERROR: Unsafe entry detected in $CODE_TAR" >&2
+  exit 1
+fi
+if (set +o pipefail; tar -tvzf "$GIT_TAR" | grep -qE '^[lhbcps]') || (set +o pipefail; tar -tzf "$GIT_TAR" | grep -qE '(^|/)\.\.(/|$)|^/'); then
+  echo "ERROR: Unsafe entry detected in $GIT_TAR" >&2
   exit 1
 fi
 tar --warning=no-unknown-keyword --no-same-owner -xzf "$CODE_TAR" -C "$STAGE_DIR"
@@ -143,21 +147,24 @@ chmod -R g+rX,o-rwx "$STAGE_DIR"
 rm -rf "$RELEASE_DIR"
 mv "$STAGE_DIR" "$RELEASE_DIR"
 
-if [ -d "$APP_DIR/.git" ]; then
-  git -C "$APP_DIR" ls-files | sort > "$OLD_LIST"
-  tar --exclude='node_modules' --exclude='media' --exclude='logs' --exclude='.env' --exclude='app.env' -czf "$PREV_BACKUP_TAR" -C "$APP_DIR" . 2>/dev/null || true
+PREV_RELEASE_LINK=$(readlink "$APP_DIR/current" 2>/dev/null || true)
+if [ -n "$PREV_RELEASE_LINK" ] && [ -d "$PREV_RELEASE_LINK/.git" ] && [ "${PREV_RELEASE_LINK#/storage/releases/}" != "$PREV_RELEASE_LINK" ]; then
+  git -C "$PREV_RELEASE_LINK" ls-files | sort > "$OLD_LIST"
 else
   : > "$OLD_LIST"
 fi
+if [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ]; then
+  tar --exclude='node_modules' --exclude='media' --exclude='logs' --exclude='.env' --exclude='app.env' -czf "$PREV_BACKUP_TAR" -C "$APP_DIR" . 2>/dev/null || true
+fi
 
-# Sync verified root-owned release contents into APP_DIR without running root git/tar inside www-data dir
+# Sync verified root-owned release contents into APP_DIR without running root git inside www-data dir or following symlinks
 if [ -L "$APP_DIR" ]; then
   echo "ERROR: $APP_DIR must not be an unverified symlink" >&2
   exit 1
 fi
-PREV_RELEASE_LINK=$(readlink "$APP_DIR/current" 2>/dev/null || true)
 ln -sfn "$RELEASE_DIR" "$APP_DIR/current"
-cp -a "$RELEASE_DIR/." "$APP_DIR/"
+rm -rf "$APP_DIR/.git"
+tar -C "$RELEASE_DIR" -cf - . | tar --no-same-owner --unlink-first -C "$APP_DIR" -xf -
 
 git -C "$RELEASE_DIR" ls-files | sort > "$NEW_LIST"
 comm -23 "$OLD_LIST" "$NEW_LIST" | while IFS= read -r obsolete; do
@@ -187,7 +194,7 @@ fi
 find "$APP_DIR/scripts" -type f \( -name '*.sh' -o -name '*.conf' \) | while IFS= read -r f; do
   tr -d '\r' < "$f" > "${f}.lf.$$"
   if ! cmp -s "$f" "${f}.lf.$$"; then
-    chown www-data:www-data "${f}.lf.$$"
+    chown root:www-data "${f}.lf.$$"
     mv -f "${f}.lf.$$" "$f"
   else
     rm -f "${f}.lf.$$"
@@ -198,7 +205,7 @@ find "$APP_DIR/scripts" -type f \( -name '*.sh' -o -name '*.conf' \) | while IFS
   esac
 done
 
-for s in "$APP_DIR"/scripts/mi6-backup/gaeru-*.sh; do
+for s in "$RELEASE_DIR"/scripts/mi6-backup/gaeru-*.sh; do
   [ -f "$s" ] || continue
   base=$(basename "$s")
   tr -d '\r' < "$s" > "/usr/local/sbin/$base"
@@ -207,13 +214,13 @@ for s in "$APP_DIR"/scripts/mi6-backup/gaeru-*.sh; do
   bash -n "/usr/local/sbin/$base"
 done
 
-tr -d '\r' < "$APP_DIR/scripts/node-app.conf" > /etc/init/node-app.conf
+tr -d '\r' < "$RELEASE_DIR/scripts/node-app.conf" > /etc/init/node-app.conf
 chown root:root /etc/init/node-app.conf
 chmod 0644 /etc/init/node-app.conf
 
-if [ -f "$APP_DIR/scripts/network_watchdog.sh" ]; then
+if [ -f "$RELEASE_DIR/scripts/network_watchdog.sh" ]; then
   OLD_WATCHDOG_SHA=$(sha256sum /usr/local/bin/network_watchdog.sh 2>/dev/null | awk '{print $1}' || true)
-  tr -d '\r' < "$APP_DIR/scripts/network_watchdog.sh" > /usr/local/bin/network_watchdog.sh
+  tr -d '\r' < "$RELEASE_DIR/scripts/network_watchdog.sh" > /usr/local/bin/network_watchdog.sh
   chown root:root /usr/local/bin/network_watchdog.sh
   chmod 0755 /usr/local/bin/network_watchdog.sh
   bash -n /usr/local/bin/network_watchdog.sh
@@ -223,14 +230,14 @@ if [ -f "$APP_DIR/scripts/network_watchdog.sh" ]; then
   fi
 fi
 
-ACTUAL_SHA=$(git -C "$APP_DIR" rev-parse HEAD)
+ACTUAL_SHA=$(git -c core.fsmonitor=false -C "$RELEASE_DIR" rev-parse HEAD)
 if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
   echo "ERROR: Mi 6 HEAD ($ACTUAL_SHA) != expected ($EXPECTED_SHA)" >&2
   exit 1
 fi
 echo "GIT_HEAD_VERIFIED=$ACTUAL_SHA"
 
-DIRTY_OUT=$(git -C "$APP_DIR" status --porcelain)
+DIRTY_OUT=$(git -c core.fsmonitor=false -C "$APP_DIR" status --porcelain)
 if [ -n "$DIRTY_OUT" ]; then
   echo "ERROR: Unclean git status on Mi 6:" >&2
   printf '%s\n' "$DIRTY_OUT" >&2
@@ -436,17 +443,17 @@ sync_host_file() {
   fi
 }
 
-sync_host_file "$APP_DIR/infra/mi6/sbin/gaeru-healthcheck.sh" /usr/local/sbin/gaeru-healthcheck.sh 0755 gaeru-health
-sync_host_file "$APP_DIR/infra/mi6/sbin/gaeru-screen.py" /usr/local/sbin/gaeru-screen.py 0755 gaeru-screen
-sync_host_file "$APP_DIR/infra/mi6/bin/hw_tune.sh" /usr/local/bin/hw_tune.sh 0755 ""
-sync_host_file "$APP_DIR/infra/mi6/bin/battery_limiter.py" /usr/local/bin/battery_limiter.py 0755 battery-limiter
-sync_host_file "$APP_DIR/scripts/pty_helper.py" /userdata/storage/admin/pty_helper.py 0700 ""
+sync_host_file "$RELEASE_DIR/infra/mi6/sbin/gaeru-healthcheck.sh" /usr/local/sbin/gaeru-healthcheck.sh 0755 gaeru-health
+sync_host_file "$RELEASE_DIR/infra/mi6/sbin/gaeru-screen.py" /usr/local/sbin/gaeru-screen.py 0755 gaeru-screen
+sync_host_file "$RELEASE_DIR/infra/mi6/bin/hw_tune.sh" /usr/local/bin/hw_tune.sh 0755 ""
+sync_host_file "$RELEASE_DIR/infra/mi6/bin/battery_limiter.py" /usr/local/bin/battery_limiter.py 0755 battery-limiter
+sync_host_file "$RELEASE_DIR/scripts/pty_helper.py" /userdata/storage/admin/pty_helper.py 0700 ""
 for asset in index.html logo.png favicon.ico favicon-16x16.png favicon-32x32.png apple-touch-icon.png icon-192.png icon-512.png manifest.webmanifest; do
-  sync_host_file "$APP_DIR/infra/mi6/admin/public/$asset" "/userdata/storage/admin/public/$asset" 0644 ""
+  sync_host_file "$RELEASE_DIR/infra/mi6/admin/public/$asset" "/userdata/storage/admin/public/$asset" 0644 ""
 done
-sync_host_file "$APP_DIR/infra/mi6/admin/server.js" /userdata/storage/admin/server.js 0600 server-dashboard
-sync_host_file "$APP_DIR/infra/mi6/gpu-ai/gaeru-gpu-ai.cpp" /storage/gpu-ai-build/gaeru-gpu-ai.cpp 0644 ""
-sync_host_file "$APP_DIR/infra/mi6/gpu-ai/hybris_opencl_icd.c" /storage/gpu-ai-build/hybris_opencl_icd.c 0644 ""
+sync_host_file "$RELEASE_DIR/infra/mi6/admin/server.js" /userdata/storage/admin/server.js 0600 server-dashboard
+sync_host_file "$RELEASE_DIR/infra/mi6/gpu-ai/gaeru-gpu-ai.cpp" /storage/gpu-ai-build/gaeru-gpu-ai.cpp 0644 ""
+sync_host_file "$RELEASE_DIR/infra/mi6/gpu-ai/hybris_opencl_icd.c" /storage/gpu-ai-build/hybris_opencl_icd.c 0644 ""
 
 # #17: Rebuild, install, and restart GPU AI binaries automatically whenever C/C++ sources change or diverge from built stamps
 NEW_GPU_CPP_SHA=$(sha256sum /storage/gpu-ai-build/gaeru-gpu-ai.cpp 2>/dev/null | awk '{print $1}' || true)

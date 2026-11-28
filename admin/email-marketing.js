@@ -389,10 +389,13 @@
       // Cancel campaign
       if (b.dataset.emailCancel) {
         const c = data.campaigns.find(x => x.id === b.dataset.emailCancel);
-        root.querySelector('[data-email-confirm="' + c.id + '"]').innerHTML = `
+        if (!c) return;
+        const safeCid = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(String(c.id)) : String(c.id).replace(/["\\]/g, '\\$&');
+        const confirmBox = root.querySelector('[data-email-confirm="' + safeCid + '"]');
+        if (confirmBox) confirmBox.innerHTML = `
           <div style="margin-top:10px;padding:12px 14px;background:#fff5f5;border:1px solid #fed7d7;border-radius:12px;">
             <p class="help-text" style="color:#c53030;margin:0 0 8px;">Thư đã chuyển cho SMTP không thể thu hồi; chỉ dừng các thư đang chờ trong hàng đợi.</p>
-            <button type="button" class="secondary-button" data-email-cancel-confirm="${c.id}" style="color:#c53030;border-color:#feb2b2;">Xác nhận dừng chiến dịch</button>
+            <button type="button" class="secondary-button" data-email-cancel-confirm="${esc(c.id)}" style="color:#c53030;border-color:#feb2b2;">Xác nhận dừng chiến dịch</button>
           </div>
         `;
       }

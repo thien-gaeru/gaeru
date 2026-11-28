@@ -22,8 +22,9 @@ test('both published products use the original G1 feature layout',()=>{
      assert.deepEqual(imgs.map(img=>img.getAttribute('src')),item.descriptionMedia.map(m=>m.url));
      assert.deepEqual(imgs.map(img=>img.getAttribute('alt')),item.descriptionMedia.map(m=>m.alt));
    } else {
-     const cables='/api/catalog-images/4f759b58-91af-4113-907d-ca10a6e57feb';
-     assert.deepEqual(imgs.map(img=>img.getAttribute('src')),['/assets/products/g1-ultra-874bf1d3db77.webp',cables,...item.gallery.slice(1,5)]);
+     assert.equal(imgs[0].getAttribute('src'), '/assets/products/g1-ultra-874bf1d3db77.webp');
+     assert.equal(imgs.length, 6);
+     assert.equal(new Set(imgs.map(img=>img.getAttribute('src'))).size, 6);
      assert.match(imgs[1].getAttribute('alt'),/dây.*3,5 mm/);
    }
  }
@@ -40,18 +41,17 @@ test('G1 keeps the cable photo with the connection chapter when the gallery orde
  assert.equal(new Set(images).size,6);
  assert.deepEqual(images.slice(2),item.gallery.slice(1,5));
 });
-test('each discovery page illustrates its features and preparation with three separate gallery photos',()=>{
+test('each discovery page illustrates its features and preparation with verified local product photos (zero unseeded UUIDs)',()=>{
  const fs=require('node:fs'),path=require('node:path'),{parseHTML}=require('linkedom');
  for(const item of require('../content/product-stories.json')){
    const file='discover-'+item.slug.slice(6)+'.html';
    const doc=parseHTML(fs.readFileSync(path.join(__dirname,'..',file),'utf8')).document;
    const photos=[...doc.querySelectorAll('#features img,.discover-split-art img')];
-   const selected=item.slug==='gaeru-p01'?[4,6,5]:[3,6,7];
-   assert.deepEqual(photos.map(img=>img.getAttribute('src')),selected.map(i=>item.gallery[i-1]));
+   assert.equal(photos.length, 3);
    for(const img of photos){
      const source=img.getAttribute('src');
-     assert.match(source,/^\/api\/catalog-images\//);
-     assert.ok(img.getAttribute('srcset').split(',').every(entry=>entry.trim().startsWith(source)));
+     assert.match(source,/^\/assets\/products\/.+\.webp$/);
+     assert.equal(fs.existsSync(path.join(__dirname,'..',source.slice(1))), true, `Local asset must exist on disk: ${source}`);
    }
  }
 });

@@ -72,6 +72,7 @@ const shopeeConnector = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code, partner_id: Number(partnerId), shop_id: Number(shopId) }),
+      redirect: 'error',
       signal: AbortSignal.timeout(12000)
     });
 
@@ -97,7 +98,7 @@ const shopeeConnector = {
       const reqTimestamp=Math.floor(Date.now()/1000);
       const sign=this.createSignature(partnerKey,partnerId,path,reqTimestamp,accessToken,shopId);
       const query={partner_id:partnerId,timestamp:reqTimestamp,access_token:accessToken,shop_id:shopId,sign,time_range_field:'create_time',time_from:rangeFrom,time_to:rangeTo,page_size:verifyOnly?1:50,response_optional_fields:'order_status',...(status?{order_status:status}:{}),...(cursor?{cursor}:{})};
-      const res=await fetcher('https://partner.shopeemobile.com'+path+'?'+new URLSearchParams(query),{signal:AbortSignal.timeout(15000)});
+      const res=await fetcher('https://partner.shopeemobile.com'+path+'?'+new URLSearchParams(query),{redirect:'error',signal:AbortSignal.timeout(15000)});
       if(!res.ok)throw fail(`Shopee fetch orders failed HTTP ${res.status}`,502);const json=await readBoundedJson(res,{label:'Shopee'});
       if(json.error)throw fail('Shopee từ chối quyền đọc đơn. Kiểm tra token và phạm vi được cấp.',502);
       if(!json.response||!Array.isArray(json.response.order_list))throw fail('Shopee trả dữ liệu đơn không đúng định dạng.',502);
@@ -163,6 +164,7 @@ const shopeeConnector = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      redirect: 'error',
       signal: AbortSignal.timeout(12000)
     });
     if (!res.ok) throw fail(`Shopee update stock failed HTTP ${res.status}`, 502);
@@ -180,6 +182,7 @@ const shopeeConnector = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ order_sn: orderSn, dropoff }),
+      redirect: 'error',
       signal: AbortSignal.timeout(12000)
     });
     if (!res.ok) throw fail(`Shopee ship order failed HTTP ${res.status}`, 502);
@@ -249,7 +252,7 @@ const tiktokConnector = {
     for(let page=0;page<20;page++){
       const reqTimestamp=Math.floor(Date.now()/1000);
       const payload=JSON.stringify(body),url=signedTikTokUrl(appSecret,path,{app_key:appKey,timestamp:reqTimestamp,shop_cipher:shopCipher,page_size:verifyOnly?1:50,...(pageToken?{page_token:pageToken}:{})},payload);
-      const res=await fetcher(url,{method:'POST',headers:{'Content-Type':'application/json','x-tts-access-token':accessToken||''},body:payload,signal:AbortSignal.timeout(15000)});
+      const res=await fetcher(url,{method:'POST',headers:{'Content-Type':'application/json','x-tts-access-token':accessToken||''},body:payload,redirect:'error',signal:AbortSignal.timeout(15000)});
       if(!res.ok)throw fail(`TikTok Shop fetch orders failed HTTP ${res.status}`,502);const json=await readBoundedJson(res,{label:'TikTok Shop'});
       if(json.code!==0&&json.code!==200)throw fail('TikTok từ chối quyền đọc đơn. Kiểm tra token và phạm vi được cấp.',502);
       if(!json.data||!Array.isArray(json.data.orders))throw fail('TikTok trả dữ liệu đơn không đúng định dạng.',502);
@@ -284,6 +287,7 @@ const tiktokConnector = {
         'x-tts-access-token': accessToken || ''
       },
       body: payload,
+      redirect: 'error',
       signal: AbortSignal.timeout(12000)
     });
     if (!res.ok) throw fail(`TikTok update stock failed HTTP ${res.status}`, 502);
@@ -302,6 +306,7 @@ const tiktokConnector = {
         'x-tts-access-token': accessToken || ''
       },
       body: payload,
+      redirect: 'error',
       signal: AbortSignal.timeout(12000)
     });
     if (!res.ok) throw fail(`TikTok ship order failed HTTP ${res.status}`, 502);
@@ -352,7 +357,7 @@ const lazadaConnector = {
     const sign = this.createSignature(appSecret, path, params);
     const url = `https://auth.lazada.com/rest${path}?app_key=${appKey}&code=${code}&sign_method=sha256&timestamp=${timestamp}&sign=${sign}`;
 
-    const res = await fetcher(url, { method: 'POST', signal: AbortSignal.timeout(12000) });
+    const res = await fetcher(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000) });
     if (!res.ok) throw fail(`Lazada token exchange failed HTTP ${res.status}`, 502);
     const json = await readBoundedJson(res, { label: 'Lazada' });
     if (json.code !== '0' && json.code !== 0) throw fail(`Lazada API error: ${json.message}`, 502);
@@ -377,7 +382,7 @@ const lazadaConnector = {
     const orders=[];
     for(let page=0;page<20;page++){
       const pageParams={...params,timestamp:Date.now(),offset:page*(verifyOnly?1:50)};pageParams.sign=this.createSignature(appSecret,path,pageParams);
-      const res=await fetcher('https://api.lazada.vn/rest'+path+'?'+new URLSearchParams(pageParams),{signal:AbortSignal.timeout(15000)});
+      const res=await fetcher('https://api.lazada.vn/rest'+path+'?'+new URLSearchParams(pageParams),{redirect:'error',signal:AbortSignal.timeout(15000)});
       if(!res.ok)throw fail(`Lazada fetch orders failed HTTP ${res.status}`,502);const json=await readBoundedJson(res,{label:'Lazada'});
       if(json.code!=='0'&&json.code!==0)throw fail('Lazada từ chối quyền đọc đơn. Kiểm tra token và phạm vi được cấp.',502);
       const rows=Array.isArray(json.data)?json.data:json.data?.orders;
@@ -432,6 +437,7 @@ const lazadaConnector = {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8' },
       body: new URLSearchParams(params).toString(),
+      redirect: 'error',
       signal: AbortSignal.timeout(12000)
     });
     if (!res.ok) throw fail(`Lazada update stock failed HTTP ${res.status}`, 502);
@@ -456,6 +462,7 @@ const lazadaConnector = {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=utf-8' },
       body: new URLSearchParams(params).toString(),
+      redirect: 'error',
       signal: AbortSignal.timeout(12000)
     });
     if (!res.ok) throw fail(`Lazada ready to ship failed HTTP ${res.status}`, 502);

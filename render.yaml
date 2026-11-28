@@ -14,7 +14,7 @@ services:
       - key: MEDIA_ROOT
         sync: false
       - key: NODE_VERSION
-        value: 26.13.1
+        value: 26.13.0
       - key: NODE_ENV
         value: production
       - key: PGSSL

@@ -270,8 +270,12 @@ function createRmaApi(pool, config = {}) {
       const token = String((isPost ? req.body?.token : req.query.token) || req.headers['x-rma-token'] || bearerToken || '').trim();
       const phone = String((isPost ? req.body?.phone : req.query.phone) || '').trim();
 
+      res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
       if (!isPost && (req.query.token || req.query.phone)) {
         res.set('X-GAERU-Deprecation', 'Use POST /api/rma/:rmaNumber/lookup or X-RMA-Token header instead of query params');
+      }
+      if (!token && !phone && !req.session?.customer?.id && !req.admin) {
+        return res.status(403).json({ error: 'Vui lòng cung cấp mã bảo mật RMA (Token) hoặc đăng nhập tài khoản để tra cứu.' });
       }
 
       const result = await pool.query(
@@ -288,7 +292,6 @@ function createRmaApi(pool, config = {}) {
       }
 
       // Check access permission: capability token (hashed/legacy), guest phone suffix (non-anonymized guest orders only), order owner session, or admin
-      res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
       const { normalizePhone, isAnonymizedOrder } = require('./tracking-api');
       const tokenMatches = matchesStoredRmaToken(token, item.rma_token, item.rma_token_hash);
       const anonymized = isAnonymizedOrder(item);

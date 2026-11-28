@@ -5,21 +5,22 @@
 - **RTO (Recovery Time Objective):** <= 30 minutes for Standby PC Failover promotion; <= 60 minutes for full PostgreSQL 19.0 bare-metal restore.
 
 ## 2. Encrypted Streaming Backup Verification
-Backups are streamed directly through `pg_dump | gzip | gpg --encrypt` (zero plaintext temp files on flash) with detached GPG signatures (`.sig`):
+Backups are streamed directly through `pg_dump | gzip | gpg --encrypt` (zero plaintext temp files on flash) and committed atomically with `.sha256` integrity manifests only after upstream pipeline exit 0 (plus optional detached `.sig` verification when `GAERU_REQUIRE_BACKUP_SIGNATURE=1`):
 - Backup script: `scripts/mi6-backup/gaeru-pg-backup.sh`
 - Offsite sync: `scripts/mi6-backup/gaeru-gdrive-sync.sh` (`umask 077`, atomic `mktemp`)
 - Cron schedule: `infra/mi6/cron/gaeru-backups`
 
 ## 3. Full Restore Procedure (`gaeru-full-restore.sh`)
-1. Obtain the latest `.gpg` archive and matching `.sig` detached signature.
-2. Run verification first (verifies GPG signature against trusted backup keyring and rejects any symlink/hardlink/path-traversal tar entries):
+1. Obtain the latest `.gpg` archive and matching `.sha256` manifest (and `.sig` detached signature when enforcing `GAERU_REQUIRE_BACKUP_SIGNATURE=1`).
+2. Run verification first (verifies SHA-256 checksums, optional detached GPG signature, and rejects any symlink/hardlink/path-traversal tar entries):
    ```bash
-   /usr/local/sbin/gaeru-full-restore.sh --verify-only /path/to/backup.tar.gz.gpg
+   /usr/local/sbin/gaeru-full-restore.sh --verify
    ```
 3. Stop application workers cleanly before restoring PostgreSQL (`initctl stop node-app APP=gaeru`).
 4. Execute full restore:
    ```bash
-   /usr/local/sbin/gaeru-full-restore.sh /path/to/backup.tar.gz.gpg
+   /usr/local/sbin/gaeru-full-restore.sh --restore-db /path/to/gaeru_store-latest.dump.gpg
+   /usr/local/sbin/gaeru-full-restore.sh --restore-media-code /path/to/gaeru-media-config-latest.tar.gz.gpg
    ```
 5. Run schema verification & smoke check:
    - Confirm `SELECT count(*) FROM schema_migrations;` matches expected count.

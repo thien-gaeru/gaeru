@@ -247,7 +247,6 @@ document.addEventListener('gaeru:customer-updated',()=>{accountSessionVersion++;
 const initialAccountQuery = new URLSearchParams(window.location.search);
 const initialOauthError = initialAccountQuery.get('oauthError');
 const linkRequired = initialAccountQuery.get('linkRequired');
-const linkEmail = initialAccountQuery.get('email');
 const initialMfaRequired = initialAccountQuery.get('mfaRequired');
 
 // REM-082: Strictly map ?oauthError= to fixed Vietnamese messages (block arbitrary URL content spoofing)
@@ -296,18 +295,17 @@ async function showInitialOAuthFeedback() {
     return;
   }
   if (linkRequired) {
-    let email = linkEmail;
-    if (!email) {
-      try {
-        const res = await fetch('/api/customer-auth/oauth/pending-link', { cache: 'no-store', credentials: 'same-origin' });
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.pending && data?.email) {
-            email = data.email;
-          }
+    // REM-082: Never reflect attacker-controlled ?email= query param into DOM; read verified pending email strictly from server session
+    let email = '';
+    try {
+      const res = await fetch('/api/customer-auth/oauth/pending-link', { cache: 'no-store', credentials: 'same-origin' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.pending && typeof data?.email === 'string' && data.email.trim()) {
+          email = data.email.trim();
         }
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
     activateAccountPanel('login');
     const identifier = document.querySelector('[data-account-form="login"] [name="identifier"]');
     if (identifier && email) identifier.value = email;

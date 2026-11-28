@@ -28,12 +28,15 @@ test('default account and workspace readiness keep settings closed until the cus
   const link=ui.document.createElement('a');link.dataset.accountTab='profile';ui.document.body.append(link);link.click();assert.equal(ui.opens,1);
 });
 
-test('OAuth redirect notices survive session initialization and percent signs do not break account loading',async()=>{
-  const ui=await accountPage('','?oauthError='+encodeURIComponent('Google 100% chưa sẵn sàng'));
-  assert.equal(ui.document.querySelector('[data-account-loading]').hidden,true);
-  assert.equal(ui.document.querySelector('[data-account-feedback]').textContent,'Google 100% chưa sẵn sàng');
-  const linked=await accountPage('','?linkRequired=1&email='+encodeURIComponent('fixture+100%@example.invalid'));
+test('OAuth redirect notices survive session initialization, enforce allowlist anti-spoofing and percent signs do not break account loading',async()=>{
+  const spoofed=await accountPage('','?oauthError='+encodeURIComponent('Google 100% chưa sẵn sàng'));
+  assert.equal(spoofed.document.querySelector('[data-account-loading]').hidden,true);
+  assert.equal(spoofed.document.querySelector('[data-account-feedback]').textContent,'Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.');
+  const allowed=await accountPage('','?oauthError=google_auth_failed');
+  assert.equal(allowed.document.querySelector('[data-account-feedback]').textContent,'Không thể xác thực Google. Vui lòng quay lại trang tài khoản và thử lại.');
+  const linked=await accountPage('','?linkRequired=1&email='+encodeURIComponent('attacker-phish@evil.invalid'),(url,_opts,resp)=>url==='/api/customer-auth/oauth/pending-link'?{ok:true,status:200,json:async()=>({pending:true,email:'fixture+100%@example.invalid'})}:resp);
   assert.equal(linked.document.querySelector('[name=identifier]').value,'fixture+100%@example.invalid');
+  assert.doesNotMatch(linked.document.querySelector('[data-account-feedback]').textContent,/attacker-phish/);
   assert.match(linked.document.querySelector('[data-account-feedback]').textContent,/đăng nhập bằng mật khẩu/);
 });
 

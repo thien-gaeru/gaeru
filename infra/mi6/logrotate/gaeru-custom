@@ -1,7 +1,10 @@
 /var/log/battery_limiter.log
 /var/log/network_watchdog.log
 /var/log/gaeru-healthcheck.log
-/var/log/gaeru-admin-audit.log
+/var/log/mi6-admin-audit.log
+/var/log/gaeru-backup.log
+/var/log/gaeru-gdrive-sync.log
+/var/log/gaeru-restore-verify.log
 /storage/apps/gaeru/logs/*.log {
     daily
     rotate 14

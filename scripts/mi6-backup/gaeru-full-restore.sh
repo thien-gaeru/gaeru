@@ -429,7 +429,7 @@ restore_media_code() {
       cp -f /userdata/storage/apps/gaeru/package.json /userdata/storage/apps/gaeru/package-lock.json "$stage_dir/"
       chown -R 33:33 "$stage_dir"
       env -u LD_PRELOAD chroot "$chroot_dir" runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
-        bash -euo pipefail -c "cd '/storage/apps/.gaeru-npm-stage.$$' && npm ci --omit=dev --no-audit --no-fund && node -e \"require('express'); require('pg');\""
+        bash -euo pipefail -c "cd '/storage/apps/.gaeru-npm-stage.$$' && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && node -e \"require('express'); require('pg');\""
       printf '%s\n' "$lock_sha" > "$stage_dir/node_modules/.gaeru-lock-sha256"
       chown 33:33 "$stage_dir/node_modules/.gaeru-lock-sha256"
       if [ -d /userdata/storage/apps/gaeru/node_modules ]; then
@@ -448,7 +448,7 @@ restore_media_code() {
 }
 
 case "${1:---help}" in
-  --verify) verify_all ;;
+  --verify|--verify-only) verify_all ;;
   --pull-from-gdrive) pull_from_gdrive ;;
   --restore-db) shift; restore_db "${1:-}" ;;
   --restore-media-code) shift; restore_media_code "${1:-}" ;;

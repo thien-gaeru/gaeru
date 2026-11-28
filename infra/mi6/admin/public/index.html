@@ -15,6 +15,7 @@
 :root{--bg:#0b1220;--panel:#131c2e;--panel2:#1b263b;--line:#26334d;--txt:#e2e8f0;--mut:#8ea0bd;--acc:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt);font-size:14px}
 .skip-link{position:absolute;left:-9999px;top:8px;z-index:100;padding:8px 14px;border-radius:99px;background:#0369a1;color:#fff;font-weight:600;text-decoration:none}.skip-link:focus{left:12px;outline:2px solid #fff;outline-offset:2px}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 a{color:var(--acc)}button,input,select,textarea{font:inherit;color:inherit}
 header{display:flex;align-items:center;gap:10px;padding:10px 18px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;flex-wrap:wrap}
 header h1{font-size:16px;margin:0;color:var(--acc)}header .sp{flex:1}.pill{padding:2px 10px;border-radius:99px;background:#064e3b;color:#6ee7b7;font-size:12px;font-weight:600}
@@ -236,7 +237,7 @@ canvas{width:100%;height:60px}
 
 <!-- PROCESSES -->
 <section id="t-procs" class="hide">
-  <div class="card"><div class="row"><h3 style="margin:0">Tiến trình</h3><input id="pf" type="text" placeholder="lọc..."><button class="btn s" data-act="load-procs">↻ Làm mới</button><label class="sm"><input type="checkbox" id="pauto" checked> tự làm mới</label></div>
+  <div class="card"><div class="row"><h3 style="margin:0">Tiến trình</h3><input id="pf" type="text" aria-label="Lọc tiến trình theo tên, user hoặc PID" placeholder="lọc..."><button class="btn s" data-act="load-procs">↻ Làm mới</button><label class="sm"><input type="checkbox" id="pauto" checked> tự làm mới</label></div>
   <div style="max-height:72vh;overflow:auto"><table><thead><tr><th>PID</th><th>User</th><th>CPU%</th><th>RAM%</th><th>RSS</th><th>Thời gian</th><th>Lệnh</th><th></th></tr></thead><tbody id="procs"></tbody></table></div></div>
 </section>
 
@@ -252,7 +253,7 @@ canvas{width:100%;height:60px}
     <div class="row"><div class="crumbs" id="crumbs"></div><span class="sp" style="flex:1"></span>
       <button class="btn s" data-fs-new="newfile">+ File</button><button class="btn s" data-fs-new="mkdir">+ Thư mục</button>
       <label class="btn s">⬆ Tải lên<input id="fsUpInput" type="file" multiple class="hide"></label>
-      <input id="fsPath" type="text" style="flex:1 1 200px;min-width:0;max-width:100%" placeholder="/đường/dẫn"></div>
+      <input id="fsPath" type="text" aria-label="Đường dẫn thư mục" style="flex:1 1 200px;min-width:0;max-width:100%" placeholder="/đường/dẫn"></div>
     <div class="table-wrap"><table><thead><tr><th>Tên</th><th>Kích thước</th><th>Quyền</th><th>Sửa đổi</th><th></th></tr></thead><tbody id="files"></tbody></table></div>
   </div>
 </section>
@@ -261,23 +262,23 @@ canvas{width:100%;height:60px}
 <section id="t-pg" class="hide">
   <div class="grid pg-grid">
     <div class="card"><h3>Cơ sở dữ liệu</h3><div class="mut sm" id="pgVer"></div>
-      <div class="row" style="margin-top:10px"><input id="dbName" type="text" placeholder="tên database"><select id="dbOwner"></select><button class="btn p s" data-pg="createdb">+ Tạo DB</button></div>
+      <div class="row" style="margin-top:10px"><input id="dbName" type="text" aria-label="Tên database mới" placeholder="tên database"><select id="dbOwner" aria-label="Chủ sở hữu database"></select><button class="btn p s" data-pg="createdb">+ Tạo DB</button></div>
       <div class="table-wrap"><table><thead><tr><th>Database</th><th>Chủ sở hữu</th><th>Dung lượng</th><th></th></tr></thead><tbody id="dbs"></tbody></table></div></div>
     <div class="card"><h3>Người dùng (roles)</h3>
-      <div class="row"><input id="roleName" type="text" placeholder="tên user" style="width:130px"><input id="rolePw" type="password" placeholder="mật khẩu" style="width:130px">
+      <div class="row"><input id="roleName" type="text" aria-label="Tên role PostgreSQL" placeholder="tên user" style="width:130px"><input id="rolePw" type="password" aria-label="Mật khẩu role PostgreSQL" placeholder="mật khẩu" style="width:130px">
       <label class="sm"><input type="checkbox" id="roleCdb"> createdb</label><label class="sm"><input type="checkbox" id="roleSu"> superuser</label><button class="btn p s" data-pg="createrole">+ Tạo</button></div>
       <div class="table-wrap"><table><thead><tr><th>User</th><th>Quyền</th><th></th></tr></thead><tbody id="roles"></tbody></table></div></div>
   </div>
   <div class="card" style="margin-top:14px"><h3>SQL Console</h3>
-    <div class="row"><select id="sqlDb"></select><button class="btn p" data-act="run-sql">▶ Chạy (Ctrl+Enter)</button><span class="mut sm" id="tbls"></span></div>
-    <textarea id="sql" rows="7" spellcheck="false" placeholder="SELECT now();"></textarea>
+    <div class="row"><select id="sqlDb" aria-label="Chọn database để chạy SQL"></select><button class="btn p" data-act="run-sql">▶ Chạy (Ctrl+Enter)</button><span class="mut sm" id="tbls"></span></div>
+    <textarea id="sql" rows="7" spellcheck="false" aria-label="Câu lệnh SQL" placeholder="SELECT now();"></textarea>
     <pre class="out" id="sqlOut" style="margin-top:10px">Kết quả hiển thị ở đây</pre></div>
 </section>
 
 <!-- LOGS -->
 <section id="t-logs" class="hide">
-  <div class="card"><div class="row"><select id="logSrc"></select><select id="logN"><option>200</option><option selected>500</option><option>2000</option></select>
-  <button class="btn s" data-act="load-log">↻</button><label class="sm"><input type="checkbox" id="lauto"> tự làm mới</label></div>
+  <div class="card"><div class="row"><select id="logSrc" aria-label="Nguồn nhật ký"></select><select id="logN" aria-label="Số dòng nhật ký hiển thị"><option>200</option><option selected>500</option><option>2000</option></select>
+  <button class="btn s" data-act="load-log" aria-label="Làm mới nhật ký">↻</button><label class="sm"><input type="checkbox" id="lauto"> tự làm mới</label></div>
   <pre class="out" id="logOut"></pre></div>
 </section>
 
@@ -605,7 +606,7 @@ async function loadSvc() {
   $('#svc').innerHTML = l.map((s) => {
     const btns = s.oneShot
       ? `<button class="btn s" data-svc-name="${esc(s.name)}" data-svc-act="start" title="Chạy lại tác vụ boot">▶ Chạy lại</button>`
-      : `<button class="btn s" data-svc-name="${esc(s.name)}" data-svc-act="start">▶</button> <button class="btn s" data-svc-name="${esc(s.name)}" data-svc-act="restart">⟳</button> <button class="btn s d" data-svc-name="${esc(s.name)}" data-svc-act="stop">■</button>`;
+      : `<button class="btn s" data-svc-name="${esc(s.name)}" data-svc-act="start" aria-label="Khởi động ${esc(s.name)}">▶</button> <button class="btn s" data-svc-name="${esc(s.name)}" data-svc-act="restart" aria-label="Khởi động lại ${esc(s.name)}">⟳</button> <button class="btn s d" data-svc-name="${esc(s.name)}" data-svc-act="stop" aria-label="Dừng ${esc(s.name)}">■</button>`;
     return `<tr><td><b>${esc(s.name)}</b><div class="mut sm">${esc(s.desc)}</div></td><td><span class="dot ${s.running ? 'on' : ''}"></span>${esc(s.state)}</td><td>${s.pid || ''}</td>
   <td><label><input type="checkbox" ${s.autostart ? 'checked' : ''} data-svc-auto="${esc(s.name)}"> khi khởi động</label></td>
   <td>${btns}</td></tr>`;
@@ -702,13 +703,13 @@ async function fsGo(p) {
   $('#files').innerHTML = up + r.items.map((f) => {
     const ep = esc(f.path);
     return `<tr><td class="fi" ${f.dir ? `data-fs-go="${ep}"` : `data-fs-open="${ep}"`}>${f.dir ? '📁' : '📄'} ${esc(f.name)}${f.link ? ' <span class="tag">link</span>' : ''}</td><td>${f.dir ? '' : fmtB(f.size)}</td><td class="mut">${esc(f.mode || '')}</td>
-    <td class="mut sm">${f.mtime ? new Date(f.mtime).toLocaleString('vi-VN') : ''}</td><td>${f.dir ? '' : `<a class="btn s" href="/api/fs/download?path=${encodeURIComponent(f.path)}">⬇</a>`}
+    <td class="mut sm">${f.mtime ? new Date(f.mtime).toLocaleString('vi-VN') : ''}</td><td>${f.dir ? '' : `<a class="btn s" href="/api/fs/download?path=${encodeURIComponent(f.path)}" aria-label="Tải xuống ${esc(f.name)}">⬇</a>`}
     <button class="btn s" data-fs-ren="${ep}">Đổi tên</button> <button class="btn s" data-fs-chmod="${ep}" data-fs-mode="${esc(f.mode || '')}">chmod</button> <button class="btn s d" data-fs-del="${ep}">Xoá</button></td></tr>`;
   }).join('');
 }
 async function fsOpen(p) {
   let r; try { r = await api('/api/fs/read?path=' + encodeURIComponent(p)); } catch (e) { return toast(e.message, true); }
-  openDlg(p, `<textarea id="edit" rows="26" spellcheck="false"></textarea>`, `<button class="btn p s" id="dlgSaveBtn">💾 Lưu (Ctrl+S)</button>`);
+  openDlg(p, `<textarea id="edit" rows="26" spellcheck="false" aria-label="Nội dung tệp ${esc(p)}"></textarea>`, `<button class="btn p s" id="dlgSaveBtn">💾 Lưu (Ctrl+S)</button>`);
   $('#dlgSaveBtn').addEventListener('click', () => fsSave(p));
   const t = $('#edit'); t.value = r.content;
   t.onkeydown = (e) => { if (e.ctrlKey && e.key === 's') { e.preventDefault(); fsSave(p); } if (e.key === 'Tab') { e.preventDefault(); t.setRangeText('  ', t.selectionStart, t.selectionEnd, 'end'); } };
@@ -778,7 +779,7 @@ async function loadSys() {
   }
 }
 function promptPasswordDlg({ title, desc, placeholder = 'Nhập mật khẩu', autocomplete = 'current-password', okText = 'Tiếp tục' }, onSubmit) {
-  openDlg(title, `<form id="dlgPwForm"><div class="sm mut" style="margin-bottom:10px">${esc(desc)}</div><input id="dlgPwIn" type="password" required placeholder="${esc(placeholder)}" autocomplete="${esc(autocomplete)}" style="width:100%;margin-bottom:12px"><div class="row" style="margin-bottom:0;justify-content:flex-end"><button type="button" class="btn" id="dlgPwCancel">Hủy</button><button type="submit" class="btn p">${esc(okText)}</button></div></form>`);
+  openDlg(title, `<form id="dlgPwForm"><div class="sm mut" style="margin-bottom:10px">${esc(desc)}</div><input id="dlgPwIn" type="password" required aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" autocomplete="${esc(autocomplete)}" style="width:100%;margin-bottom:12px"><div class="row" style="margin-bottom:0;justify-content:flex-end"><button type="button" class="btn" id="dlgPwCancel">Hủy</button><button type="submit" class="btn p">${esc(okText)}</button></div></form>`);
   $('#dlgPwIn').focus();
   $('#dlgPwCancel').addEventListener('click', () => dlg.close());
   $('#dlgPwForm').addEventListener('submit', async (ev) => {
@@ -807,7 +808,7 @@ async function rekey2fa() {
     try {
       const r = await api('/api/2fa/reset', { password });
       const codesText = (r.backupCodes || []).join('\n');
-      openDlg('Quét khóa 2FA mới (LAN)', `<form id="dlgRekeyForm"><div class="sm">Quét QR hoặc nhập khóa Base32 vào Authenticator mới:</div>${r.qrDataUrl ? `<img src="${esc(r.qrDataUrl)}" class="totp-qr" alt="QR">` : ''}<div class="sm mut">Khóa: <code style="color:var(--txt);user-select:all">${esc(r.secret)}</code></div><div class="sm" style="margin-top:8px;color:var(--warn)">8 mã dự phòng mới:</div><pre class="bcode">${esc(codesText)}</pre><button type="button" class="btn s" id="dlgRekeyCopy" style="margin-bottom:8px">📋 Copy 8 mã</button><input id="dlgRekeyCode" type="text" placeholder="Nhập 6 số từ app mới để hoàn tất" autocomplete="one-time-code" style="width:100%;margin-bottom:10px"><div class="row" style="margin-bottom:0;justify-content:flex-end"><button type="button" class="btn" id="dlgRekeyCancel">Hủy</button><button type="submit" class="btn g">Xác nhận đổi khóa 2FA</button></div></form>`);
+      openDlg('Quét khóa 2FA mới (LAN)', `<form id="dlgRekeyForm"><div class="sm">Quét QR hoặc nhập khóa Base32 vào Authenticator mới:</div>${r.qrDataUrl ? `<img src="${esc(r.qrDataUrl)}" class="totp-qr" alt="QR">` : ''}<div class="sm mut">Khóa: <code style="color:var(--txt);user-select:all">${esc(r.secret)}</code></div><div class="sm" style="margin-top:8px;color:var(--warn)">8 mã dự phòng mới:</div><pre class="bcode">${esc(codesText)}</pre><button type="button" class="btn s" id="dlgRekeyCopy" style="margin-bottom:8px">📋 Copy 8 mã</button><input id="dlgRekeyCode" type="text" aria-label="Mã 6 số xác nhận đổi khóa 2FA" placeholder="Nhập 6 số từ app mới để hoàn tất" autocomplete="one-time-code" style="width:100%;margin-bottom:10px"><div class="row" style="margin-bottom:0;justify-content:flex-end"><button type="button" class="btn" id="dlgRekeyCancel">Hủy</button><button type="submit" class="btn g">Xác nhận đổi khóa 2FA</button></div></form>`);
       $('#dlgRekeyCopy').addEventListener('click', () => copyText(codesText, '8 mã dự phòng mới'));
       $('#dlgRekeyCancel').addEventListener('click', () => dlg.close());
       $('#dlgRekeyCode').focus();
@@ -990,8 +991,8 @@ document.addEventListener('click', (e) => {
       dlg.innerHTML =
         '<form id="im-smtp-form">' +
         '<div style="font-weight:700;margin-bottom:10px">Cập nhật SMTP iCloud+ (smtp.mail.me.com:587)</div>' +
-        '<div style="margin-bottom:8px"><label class="sm mut">Apple ID gửi mail</label><input id="im-user" type="text" value="business@gaeru.com" required style="width:100%;margin-top:4px"></div>' +
-        '<div style="margin-bottom:10px"><label class="sm mut">App-Specific Password (account.apple.com)</label><input id="im-pass" type="password" autocomplete="new-password" required placeholder="xxxx-xxxx-xxxx-xxxx" style="width:100%;margin-top:4px"></div>' +
+        '<div style="margin-bottom:8px"><label for="im-user" class="sm mut">Apple ID gửi mail</label><input id="im-user" type="text" value="business@gaeru.com" required style="width:100%;margin-top:4px"></div>' +
+        '<div style="margin-bottom:10px"><label for="im-pass" class="sm mut">App-Specific Password (account.apple.com)</label><input id="im-pass" type="password" autocomplete="new-password" required placeholder="xxxx-xxxx-xxxx-xxxx" style="width:100%;margin-top:4px"></div>' +
         '<div id="im-err" class="sm" style="color:var(--bad);margin-bottom:8px;min-height:1em"></div>' +
         '<div class="row" style="margin:0;justify-content:flex-end"><button type="button" class="btn s" id="im-cancel">Hủy</button><button type="submit" class="btn s p">Lưu cấu hình</button></div>' +
         '</form>';

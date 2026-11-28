@@ -696,7 +696,9 @@
     }
 
     if (remove) {
-      section.querySelector('[data-w-delete-confirm="' + remove.dataset.wDelete + '"]').innerHTML = '<p>Yêu cầu chưa kích hoạt sẽ được xóa khỏi danh sách. Bạn có thể tạo đăng ký mới.</p><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="care-plain" type="button" data-w-delete-yes="' + escape(remove.dataset.wDelete) + '">Xác nhận xóa yêu cầu</button><button class="care-plain" type="button" data-w-delete-cancel>Hủy</button></div>';
+      const safeKey = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(remove.dataset.wDelete || '') : String(remove.dataset.wDelete || '').replace(/["\\]/g, '\\$&');
+      const targetEl = section.querySelector('[data-w-delete-confirm="' + safeKey + '"]');
+      if (targetEl) targetEl.innerHTML = '<p>Yêu cầu chưa kích hoạt sẽ được xóa khỏi danh sách. Bạn có thể tạo đăng ký mới.</p><div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="care-plain" type="button" data-w-delete-yes="' + escape(remove.dataset.wDelete) + '">Xác nhận xóa yêu cầu</button><button class="care-plain" type="button" data-w-delete-cancel>Hủy</button></div>';
       return;
     }
 

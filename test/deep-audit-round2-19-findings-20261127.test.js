@@ -784,31 +784,32 @@ test('Deep Audit Round 2 (19 findings #01-#19) — full PGlite & script verifica
           async json() { return { response: { order_list: [{ order_sn: 'SP-OK-1' }, { order_sn: 'SP-BAD-2' }] } }; }
         };
       }
-      const isBad = u.includes('SP-BAD-2');
+      const reqUrl = new URL(u);
+      const sns = String(reqUrl.searchParams.get('order_sn_list') || '').split(',').filter(Boolean);
+      const rows = [];
+      for (const sn of sns) {
+        if (sn === 'SP-BAD-2') {
+          rows.push({
+            order_sn: 'SP-BAD-2',
+            order_status: 'PROCESSED',
+            total_amount: 500000,
+            create_time: Math.floor(Date.now() / 1000),
+            item_list: [] // triggers mid-batch 502!
+          });
+        } else {
+          rows.push({
+            order_sn: sn,
+            order_status: 'PROCESSED',
+            total_amount: 500000,
+            create_time: Math.floor(Date.now() / 1000),
+            item_list: [{ model_sku: pLive.sku, item_name: 'Live MP SKU', model_quantity_purchased: 1, model_discounted_price: 500000 }]
+          });
+        }
+      }
       return {
         ok: true, status: 200,
         async json() {
-          return {
-            response: {
-              order_list: [
-                isBad
-                  ? {
-                      order_sn: 'SP-BAD-2',
-                      order_status: 'PROCESSED',
-                      total_amount: 500000,
-                      create_time: Math.floor(Date.now() / 1000),
-                      item_list: [] // triggers mid-batch 502!
-                    }
-                  : {
-                      order_sn: 'SP-OK-1',
-                      order_status: 'PROCESSED',
-                      total_amount: 500000,
-                      create_time: Math.floor(Date.now() / 1000),
-                      item_list: [{ model_sku: pLive.sku, item_name: 'Live MP SKU', model_quantity_purchased: 1, model_discounted_price: 500000 }]
-                    }
-              ]
-            }
-          };
+          return { response: { order_list: rows } };
         }
       };
     };

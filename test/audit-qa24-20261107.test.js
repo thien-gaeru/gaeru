@@ -341,7 +341,7 @@ test('QA09 & QA10 (P1-03): Viettel 505/502/504 return status separation blocks p
   app.use(express.json());
   app.use((req, _res, next) => {
     req.session = { csrfToken: 'csrf-qa10' };
-    req.admin = { username: 'wh_staff', role: 'warehouse', source: 'staff', permissions: ['orders.read', 'inventory.write'] };
+    req.admin = { username: 'wh_staff', role: 'warehouse', source: 'staff', permissions: ['orders.read', 'orders.write', 'inventory.write'] };
     next();
   });
   app.use('/api', createCodReturnIntake(pool));

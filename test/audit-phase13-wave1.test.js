@@ -52,6 +52,8 @@ test('Phase 13 Wave 1 [P03-003/P03-005/P03-014..016/P03-058/P01-002]: Mi 6 Admin
   assert.match(adminSrc, /'--ignore-scripts'/);
   assert.match(adminSrc, /hmac\.compare_digest/);
   assert.match(adminSrc, /scryptSync/);
+  assert.match(adminSrc, /\^\[0-9a-f\]\{32,\}:\[0-9a-f\]\{64,\}\$/);
+  assert.match(adminSrc, /O_EXCL/);
   assert.match(adminSrc, /server\.requestTimeout = 600000/);
   assert.match(adminSrc, /run\('initctl', args/);
   assert.doesNotMatch(adminSrc, /sh\(`initctl status/);

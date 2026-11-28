@@ -77,21 +77,46 @@ gaeru_gpg_encrypt_and_wipe() {
 }
 
 # Stream stdin directly through OpenPGP AES-256 encryption without writing plaintext to flash (GAERU-FIND-P03-018)
+# When GAERU_GPG_STAGE_ONLY=1 is set, writes only to "${dst_gpg}.tmp.$$" so callers can verify upstream
+# PIPESTATUS before atomically committing via gaeru_gpg_commit_staged "$dst_gpg".
 gaeru_gpg_encrypt_stream() {
   local dst_gpg="$1"
   local tmp_gpg="${dst_gpg}.tmp.$$"
-  local dst_dir dst_base
+  local bytes_file="${dst_gpg}.tmp.$$.bytes"
+  local plain_bytes=0
 
   [ -n "${GAERU_GPG_FPR:-}" ] || gaeru_load_gpg_recipient
 
   umask 077
-  rm -f -- "$tmp_gpg"
-  "$GAERU_GPG_BIN" --batch --yes --no-tty --trust-model always \
-    --cipher-algo AES256 --compress-algo 0 \
-    --encrypt --recipient "$GAERU_GPG_FPR" \
-    --output "$tmp_gpg"
+  rm -f -- "$tmp_gpg" "$bytes_file"
+  tee >(wc -c > "$bytes_file") | \
+    "$GAERU_GPG_BIN" --batch --yes --no-tty --trust-model always \
+      --cipher-algo AES256 --compress-algo 0 \
+      --encrypt --recipient "$GAERU_GPG_FPR" \
+      --output "$tmp_gpg"
+  wait || true
+
+  plain_bytes=$(tr -d '[:space:]' < "$bytes_file" 2>/dev/null || echo 0)
+  rm -f -- "$bytes_file"
+  if ! [[ "$plain_bytes" =~ ^[0-9]+$ ]] || [ "$plain_bytes" -le 0 ]; then
+    rm -f -- "$tmp_gpg"
+    gaeru_die "Refusing empty plaintext backup stream for: $dst_gpg"
+  fi
 
   [ -s "$tmp_gpg" ] || { rm -f -- "$tmp_gpg"; gaeru_die "GPG stream encryption produced empty file: $dst_gpg"; }
+  chmod 600 "$tmp_gpg"
+  if [ "${GAERU_GPG_STAGE_ONLY:-0}" = "1" ]; then
+    return 0
+  fi
+  gaeru_gpg_commit_staged "$dst_gpg"
+}
+
+gaeru_gpg_commit_staged() {
+  local dst_gpg="$1"
+  local tmp_gpg="${dst_gpg}.tmp.$$"
+  local dst_dir dst_base
+
+  [ -s "$tmp_gpg" ] || gaeru_die "Staged GPG archive missing or empty: $tmp_gpg"
   chmod 600 "$tmp_gpg"
   mv -f "$tmp_gpg" "$dst_gpg"
 

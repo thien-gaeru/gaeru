@@ -76,12 +76,26 @@ function applyFileOpts(filePath, opts = {}) {
 }
 function writeFileAtomic(filePath, content, opts = {}) {
   const dir = path.dirname(filePath);
-  const tmp = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${Date.now()}`);
+  const rand = crypto.randomBytes(8).toString('hex');
+  const tmp = path.join(dir, `.${path.basename(filePath)}.tmp.${process.pid}.${rand}`);
+  let fd = null;
   try {
-    fs.writeFileSync(tmp, content, opts.mode ? { mode: opts.mode } : undefined);
-    applyFileOpts(tmp, opts);
+    const mode = opts.mode !== undefined ? opts.mode : 0o600;
+    fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, mode);
+    fs.writeFileSync(fd, content);
+    if (opts.mode !== undefined) {
+      try { fs.fchmodSync(fd, opts.mode); } catch {}
+    }
+    if (opts.uid !== undefined && opts.gid !== undefined) {
+      try { fs.fchownSync(fd, opts.uid, opts.gid); } catch {}
+    }
+    fs.closeSync(fd);
+    fd = null;
     fs.renameSync(tmp, filePath);
   } catch (err) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
     try { fs.unlinkSync(tmp); } catch {}
     throw err;
   }
@@ -472,10 +486,14 @@ async function verifyRootPassword(pw) {
   activeAuthChecks++;
   try {
     const scryptHash = String(process.env.MI6_ADMIN_PASSWORD_SCRYPT || '').trim();
-    if (scryptHash && scryptHash.includes(':')) {
+    if (scryptHash) {
+      if (!/^[0-9a-f]{32,}:[0-9a-f]{64,}$/i.test(scryptHash)) return false;
       const [saltHex, keyHex] = scryptHash.split(':');
+      if (saltHex.length % 2 !== 0 || keyHex.length % 2 !== 0) return false;
+      const salt = Buffer.from(saltHex, 'hex');
       const expected = Buffer.from(keyHex, 'hex');
-      const derived = crypto.scryptSync(pw, Buffer.from(saltHex, 'hex'), expected.length);
+      if (salt.length < 16 || expected.length < 32) return false;
+      const derived = crypto.scryptSync(pw, salt, expected.length);
       return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
     }
     const py = 'import crypt,hmac,spwd,sys\nh=spwd.getspnam("root").sp_pwd\npw=sys.stdin.read()\nc=crypt.crypt(pw,h) if h else ""\nprint("OK" if h and c and hmac.compare_digest(c,h) else "NO")';

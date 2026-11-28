@@ -123,7 +123,7 @@
 .marketing-email-stats-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;margin:20px 0 24px}
 .marketing-email-stats-grid .metric-card{background:#ffffff;border:1px solid #e5e5ea;border-radius:18px;padding:20px 14px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,0.02);display:flex;flex-direction:column;justify-content:center;transition:transform .15s ease,box-shadow .15s ease,border-color .15s ease}
 .marketing-email-stats-grid .metric-card:hover{transform:translateY(-1px);box-shadow:0 4px 16px rgba(0,0,0,0.05);border-color:#d2d2d7}
-.marketing-email-stats-grid .metric-card span{font-size:11px;font-weight:600;color:#86868b;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px;line-height:1.4}
+.marketing-email-stats-grid .metric-card span{font-size:11px;font-weight:600;color:#52525b;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px;line-height:1.4}
 .marketing-email-stats-grid .metric-card strong{font-size:26px;font-weight:700;line-height:1.15}
 .marketing-email-stats-grid .stat-blue{color:#0071e3}
 .marketing-email-stats-grid .stat-orange{color:#e65100}
@@ -143,7 +143,7 @@
 .marketing-email-metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:18px 0;background:#fbfbfd;padding:12px 14px;border-radius:14px;border:1px solid #f0f0f2}
 .marketing-email-metrics .metric-item{display:flex;flex-direction:column;align-items:center;text-align:center;padding:4px}
 .marketing-email-metrics .metric-item strong{display:block;font-size:20px;font-weight:700;color:#1d1d1f;line-height:1.2;margin-bottom:3px}
-.marketing-email-metrics .metric-item span{font-size:11px;color:#86868b;font-weight:500;text-transform:uppercase;letter-spacing:0.02em}
+.marketing-email-metrics .metric-item span{font-size:11px;color:#52525b;font-weight:500;text-transform:uppercase;letter-spacing:0.02em}
 .marketing-email-actions,.marketing-email-sources{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
 .marketing-email-sources label,.marketing-email-confirm label{display:flex;align-items:center;gap:8px}
 .marketing-email-sources input,.marketing-email-confirm input{width:auto;min-height:0}
@@ -155,17 +155,17 @@
 .marketing-template-bar .template-chip:hover{background:#f0f0f5;border-color:#b0b0b8;transform:translateY(-1px)}
 .marketing-email-preview-box{background:#ffffff;border:1px solid #d2d2d7;border-radius:16px;padding:24px 28px;margin-top:16px;box-shadow:0 4px 20px rgba(0,0,0,0.03)}
 .marketing-email-preview-header{border-bottom:1px solid #f0f0f2;padding-bottom:14px;margin-bottom:16px}
-.marketing-email-preview-badge{display:inline-block;font-size:10px;font-weight:700;color:#86868b;text-transform:uppercase;letter-spacing:0.06em;background:#f5f5f7;padding:3px 8px;border-radius:6px;margin-bottom:8px}
-.marketing-email-preview-meta{font-size:12px;color:#86868b;margin:0 0 4px;line-height:1.5}
+.marketing-email-preview-badge{display:inline-block;font-size:10px;font-weight:700;color:#52525b;text-transform:uppercase;letter-spacing:0.06em;background:#f5f5f7;padding:3px 8px;border-radius:6px;margin-bottom:8px}
+.marketing-email-preview-meta{font-size:12px;color:#52525b;margin:0 0 4px;line-height:1.5}
 .marketing-email-preview-meta strong{color:#1d1d1f;font-weight:600}
 .marketing-email-preview-subject{font-size:18px;font-weight:600;color:#1d1d1f;margin:8px 0 0;letter-spacing:-0.01em}
 .marketing-email-preview-body{white-space:pre-wrap;font-size:14px;line-height:1.7;color:#333;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
-.marketing-email-preview-footer{border-top:1px solid #f0f0f2;margin-top:20px;padding-top:14px;font-size:12px;color:#86868b;line-height:1.5}
-.marketing-email-preview-footer a{color:#0071e3;text-decoration:none}
+.marketing-email-preview-footer{border-top:1px solid #f0f0f2;margin-top:20px;padding-top:14px;font-size:12px;color:#52525b;line-height:1.5}
+.marketing-email-preview-footer a{color:#005bb5;text-decoration:none}
 .marketing-email-preview-footer a:hover{text-decoration:underline}
 .marketing-test-send-box{margin-top:20px;padding:18px 22px;background:#fbfbfd;border:1px solid #e5e5ea;border-radius:16px}
 .marketing-test-send-header h4{margin:0 0 4px;font-size:14px;font-weight:600;color:#1d1d1f}
-.marketing-test-send-header p{margin:0;font-size:12px;color:#86868b;line-height:1.4}
+.marketing-test-send-header p{margin:0;font-size:12px;color:#52525b;line-height:1.4}
 .marketing-test-send-controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
 .marketing-test-send-controls input{flex:1;min-width:240px;padding:10px 16px;border:1px solid #d2d2d7;border-radius:980px;font-size:13px;outline:none;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}
 .marketing-test-send-controls input:focus{border-color:#0071e3;box-shadow:0 0 0 3px rgba(0,113,227,0.12)}
@@ -289,7 +289,7 @@
 .payment-badge.badge-disabled{background:#f1f5f9;color:#64748b;border:1px solid #e2e8f0}
 .payment-badge.badge-verified{background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd}
 .payment-badge.badge-pending{background:#fef3c7;color:#b45309;border:1px solid #fde68a}
-.payment-badge.badge-unconfigured{background:#f8fafc;color:#94a3b8;border:1px solid #e2e8f0}
+.payment-badge.badge-unconfigured{background:#f8fafc;color:#475569;border:1px solid #e2e8f0}
 .payment-badge.badge-prod{background:#f3e8ff;color:#6b21a8;border:1px solid #e9d5ff}
 .payment-badge.badge-sandbox{background:#ffedd5;color:#c2410c;border:1px solid #fed7aa}
 
@@ -485,7 +485,7 @@
   border: 1px solid #cbd5e1;
   border-radius: 6px;
   background: #ffffff;
-  color: #0284c7;
+  color: #035e8c;
   cursor: pointer;
   flex-shrink: 0;
   transition: all 0.15s;
@@ -497,7 +497,7 @@
 .config-copy-btn.copied {
   background: #ecfdf5;
   border-color: #6ee7b7;
-  color: #059669;
+  color: #046c4e;
 }
 @media (max-width: 600px) {
   .config-url-label {

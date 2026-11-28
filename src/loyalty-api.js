@@ -280,6 +280,14 @@ async function earnPoints(client, { customerId, orderId, orderTotalVnd, pointsRa
   if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1 || !Number.isSafeInteger(Number(orderTotalVnd)) || Number(orderTotalVnd) < 0) throw fail('Dữ liệu tích Xu không hợp lệ.');
   let effectiveEarnBaseVnd = Number(orderTotalVnd);
   if (orderId && effectiveEarnBaseVnd > 0) {
+    const ordGuard = await client.query(
+      `SELECT status, return_completed_at FROM orders WHERE id = $1`,
+      [orderId]
+    );
+    const ordRow = ordGuard?.rows?.[0];
+    if (ordRow && (ordRow.return_completed_at || ordRow.status === 'cancelled')) {
+      return { success: true, earnedPoints: 0, skippedReason: 'order_returned_or_cancelled' };
+    }
     const refundRes = await client.query(
       `SELECT COALESCE(SUM(amount_vnd + COALESCE(loyalty_clawback_vnd, 0)), 0)::bigint AS refunded_vnd
        FROM momo_refunds

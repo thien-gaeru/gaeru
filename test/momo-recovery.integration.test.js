@@ -58,9 +58,16 @@ test('MoMo recovery with PostgreSQL, signed HTTP IPN and real accounting', { tim
       (SELECT count(*)::int FROM sales_receipts WHERE order_id=o.id) AS receipts
       FROM orders o JOIN payment_attempts p ON p.order_id=o.id WHERE o.id=$1`, [order.id])).rows[0];
   }
+  const orderTransIds = new Map();
+  let transIdCounter = 4088878650;
+  function transIdFor(orderKey) {
+    const key = String(orderKey || '');
+    if (!orderTransIds.has(key)) orderTransIds.set(key, ++transIdCounter);
+    return orderTransIds.get(key);
+  }
   function payload(order, changes = {}) {
     const p = { partnerCode: settings.partnerCode, orderId: order.order_number, requestId: order.order_number, amount: 150000,
-      resultCode: 0, transId: 4088878653, responseTime: Date.now(), orderInfo: 'Fixture order', orderType: 'momo_wallet', payType: 'qr', extraData: '', message: 'Fixture', ...changes };
+      resultCode: 0, transId: transIdFor(order.order_number), responseTime: Date.now(), orderInfo: 'Fixture order', orderType: 'momo_wallet', payType: 'qr', extraData: '', message: 'Fixture', ...changes };
     const fields = ['amount','extraData','message','orderId','orderInfo','orderType','partnerCode','payType','requestId','responseTime','resultCode','transId'];
     const raw = `accessKey=${settings.accessKey}&` + fields.map(key => `${key}=${p[key]}`).join('&');
     return { ...p, signature: createHmac('sha256', settings.secretKey).update(raw).digest('hex') };
@@ -74,7 +81,7 @@ test('MoMo recovery with PostgreSQL, signed HTTP IPN and real accounting', { tim
       assert.equal(body.signature, createHmac('sha256', settings.secretKey).update(`accessKey=${settings.accessKey}&orderId=${body.orderId}&partnerCode=${body.partnerCode}&requestId=${body.requestId}`).digest('hex'));
       await beforeResponse?.();
       return new Response(JSON.stringify({ partnerCode: settings.partnerCode, orderId: body.orderId, requestId: body.requestId,
-        amount: 150000, resultCode: 0, transId: 4088878653, refundTrans: [], ...changes }));
+        amount: 150000, resultCode: 0, transId: transIdFor(body.orderId), refundTrans: [], ...changes }));
     };
   }
 

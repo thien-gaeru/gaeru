@@ -6,6 +6,22 @@ let globalDbProbe = null;
 let globalDbProbeCacheMs = 2000;
 let globalDbProbeTimeoutMs = 2500;
 let globalDbCache = null;
+let globalDbInflight = null;
+
+function isDirectLoopback(req) {
+  const remoteAddr = String(req?.socket?.remoteAddress || '');
+  const loopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+  if (!loopback) return false;
+  const h = req?.headers || {};
+  return !(
+    h['cf-connecting-ip'] ||
+    h['cf-ray'] ||
+    h['x-forwarded-for'] ||
+    h['x-real-ip'] ||
+    h['forwarded'] ||
+    h['x-gaeru-origin-auth']
+  );
+}
 
 function setReady(ready = true) {
   isReady = Boolean(ready);
@@ -38,6 +54,7 @@ function resetReadinessForTesting() {
   globalDbProbeCacheMs = 2000;
   globalDbProbeTimeoutMs = 2500;
   globalDbCache = null;
+  globalDbInflight = null;
 }
 
 function isAssetPath(pathname) {
@@ -82,6 +99,7 @@ function createReadinessMiddleware(options = {}) {
   const cacheMs = Number.isFinite(options.dbProbeCacheMs) ? Math.max(0, options.dbProbeCacheMs) : 2000;
   const timeoutMs = Number.isFinite(options.dbProbeTimeoutMs) ? Math.max(200, options.dbProbeTimeoutMs) : 2500;
   let localCache = null;
+  let localInflight = null;
 
   return function readinessMiddlewareHandler(req, res, next) {
     // Liveness probes allowed at all times (returns 200 whether ready or initializing)
@@ -105,7 +123,8 @@ function createReadinessMiddleware(options = {}) {
       }
       const effectiveCacheMs = instanceProbe ? cacheMs : globalDbProbeCacheMs;
       const effectiveTimeoutMs = instanceProbe ? timeoutMs : globalDbProbeTimeoutMs;
-      const forceFresh = req.query?.fresh === '1' || req.headers?.['x-gaeru-probe-fresh'] === '1';
+      const wantsFresh = req.query?.fresh === '1' || req.headers?.['x-gaeru-probe-fresh'] === '1';
+      const forceFresh = wantsFresh && isDirectLoopback(req);
       const now = Date.now();
       const cacheRef = instanceProbe ? localCache : globalDbCache;
       if (!forceFresh && effectiveCacheMs > 0 && cacheRef && (now - cacheRef.checkedAt) < (cacheRef.ok ? effectiveCacheMs : Math.min(250, effectiveCacheMs))) {
@@ -114,10 +133,24 @@ function createReadinessMiddleware(options = {}) {
         }
         return res.status(503).json({ status: 'degraded', error: 'DB_UNAVAILABLE', isReady: false });
       }
-      return runTimedProbe(activeProbe, effectiveTimeoutMs).then((ok) => {
-        const entry = { ok, checkedAt: Date.now() };
-        if (instanceProbe) localCache = entry;
-        else globalDbCache = entry;
+      let inflightRef = instanceProbe ? localInflight : globalDbInflight;
+      if (!inflightRef) {
+        inflightRef = runTimedProbe(activeProbe, effectiveTimeoutMs).then((ok) => {
+          const entry = { ok, checkedAt: Date.now() };
+          if (instanceProbe) localCache = entry;
+          else globalDbCache = entry;
+          return ok;
+        }).finally(() => {
+          if (instanceProbe) {
+            if (localInflight === inflightRef) localInflight = null;
+          } else if (globalDbInflight === inflightRef) {
+            globalDbInflight = null;
+          }
+        });
+        if (instanceProbe) localInflight = inflightRef;
+        else globalDbInflight = inflightRef;
+      }
+      return inflightRef.then((ok) => {
         if (ok) {
           return res.status(200).json({ status: 'ready', isReady: true, db: 'ok' });
         }

@@ -1850,15 +1850,15 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             }
 
             const inserted = await client.query(
-              `INSERT INTO orders (order_number, customer_id, customer_name, email, phone, address, city, note,
-                payment_method, subtotal_vnd, shipping_fee_vnd, total_vnd)
+              `INSERT INTO orders (order_number, customer_name, email, phone, address, city, note,
+                payment_method, subtotal_vnd, shipping_fee_vnd, total_vnd, customer_id)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                RETURNING id, order_number AS "orderNumber", subtotal_vnd AS "subtotalVnd",
                  shipping_fee_vnd AS "shippingFeeVnd", total_vnd AS "totalVnd",
                  status, payment_method AS "paymentMethod", created_at AS "createdAt"`,
-              [phase1.orderNumber, phase1.activeCustomerId || null, parsed.data.customer.name, parsed.data.customer.email, parsed.data.customer.phone,
+              [phase1.orderNumber, parsed.data.customer.name, parsed.data.customer.email, parsed.data.customer.phone,
                 parsed.data.customer.address, parsed.data.customer.city, parsed.data.customer.note,
-                parsed.data.paymentMethod, phase1.subtotal, phase1.shippingFee, phase1.finalTotal]
+                parsed.data.paymentMethod, phase1.subtotal, phase1.shippingFee, phase1.finalTotal, phase1.activeCustomerId || null]
             );
             const createdOrder = inserted.rows[0];
 
@@ -2004,15 +2004,15 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
 
           const orderNumber = `GR-${vietnamYyyyMmDd()}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
           const inserted = await client.query(
-            `INSERT INTO orders (order_number, customer_id, customer_name, email, phone, address, city, note,
-              payment_method, subtotal_vnd, shipping_fee_vnd, total_vnd)
+            `INSERT INTO orders (order_number, customer_name, email, phone, address, city, note,
+              payment_method, subtotal_vnd, shipping_fee_vnd, total_vnd, customer_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
              RETURNING id, order_number AS "orderNumber", subtotal_vnd AS "subtotalVnd",
                shipping_fee_vnd AS "shippingFeeVnd", total_vnd AS "totalVnd",
                status, payment_method AS "paymentMethod", created_at AS "createdAt"`,
-            [orderNumber, calc.activeCustomerId || null, parsed.data.customer.name, parsed.data.customer.email, parsed.data.customer.phone,
+            [orderNumber, parsed.data.customer.name, parsed.data.customer.email, parsed.data.customer.phone,
               parsed.data.customer.address, parsed.data.customer.city, parsed.data.customer.note,
-              parsed.data.paymentMethod, calc.subtotal, calc.shippingFee, calc.finalTotal]
+              parsed.data.paymentMethod, calc.subtotal, calc.shippingFee, calc.finalTotal, calc.activeCustomerId || null]
           );
           const createdOrder = inserted.rows[0];
 

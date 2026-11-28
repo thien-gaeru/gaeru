@@ -382,7 +382,9 @@ test('#04 & #05: MoMo loyalty clawback caps future refunds (including pre-migrat
     assert.equal(Number(backfilledRow.loyalty_clawback_vnd), 10000);
 
     // === #05: Multi-installment full MoMo refund vs single 100% refund on order with BOTH redeemed Xu AND earned Xu ===
+    let refundScenarioSeq = 10;
     async function runFullRefundScenario(installments) {
+      refundScenarioSeq++;
       const cust = await seedCustomer(pool, { email: `multi-${installments.join('-')}-${randomUUID().slice(0, 6)}@example.com` });
       // Seed starting balance = 10,000 Xu
       await earnPoints(pool, { customerId: cust.id, orderId: null, orderTotalVnd: 1000000, pointsRatio: 0.01 });
@@ -390,7 +392,7 @@ test('#04 & #05: MoMo loyalty clawback caps future refunds (including pre-migrat
       await pool.query(
         `INSERT INTO payment_attempts (order_id, provider, transaction_ref, amount_vnd, status, provider_transaction_id, expires_at)
          VALUES ($1, 'momo', $2, 990000, 'paid', $3, now() + interval '1 day')`,
-        [ord.id, ord.orderNumber, `33445566${installments.length}${Math.floor(Math.random() * 90 + 10)}`]
+        [ord.id, ord.orderNumber, `33445566${installments.length}${refundScenarioSeq}`]
       );
       await redeemPoints(pool, { customerId: cust.id, orderId: ord.id, pointsToRedeem: 10000, orderTotalVnd: 1000000 }); // balance -> 0
       await earnPoints(pool, { customerId: cust.id, orderId: ord.id, orderTotalVnd: 500000, pointsRatio: 0.01 }); // +5,000 -> balance = 5,000

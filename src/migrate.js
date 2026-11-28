@@ -94,6 +94,8 @@ async function migrateDatabase(pool, options = {}) {
       await client.query("SELECT pg_advisory_lock(hashtext('gaeru:database-migrations'))");
       sessionLockHeld = true;
       for (const item of nonTransactionalQueue) {
+        const already = await client.query("SELECT checksum_sha256 FROM schema_migrations WHERE name = $1", [item.file]);
+        if (already?.rows?.length) continue;
         currentFile = item.file;
         const t0 = Date.now();
         await client.query(item.schema);

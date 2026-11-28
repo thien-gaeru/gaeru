@@ -391,7 +391,8 @@
   bottom: 18px;
   bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   right: 20px;
-  background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%);
+  background-color: #035e8c;
+  background-image: linear-gradient(135deg, #035e8c 0%, #0369a1 100%);
   color: #ffffff;
   border: none;
   border-radius: 999px;

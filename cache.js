@@ -68,31 +68,73 @@ const ramCache = new LRUCache({
   }
 });
 
-const ALLOWED_HTML_QUERY_PARAMS = new Set(['id', 'slug', 'category', 'q', 'page']);
+const ALLOWED_CATALOG_CATEGORIES = new Set(['audio', 'video', 'accessory']);
+const SLUG_PARAM_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+const MAX_QUERY_HTML_CACHE_ENTRIES = 100;
 
 function canonicalizeHtmlCacheUrl(originalUrl) {
-  const [pathPart, queryPart] = String(originalUrl || '').split('?');
+  const [rawPath, queryPart] = String(originalUrl || '').split('?');
+  const pathPart = rawPath || '/';
   if (!queryPart) return pathPart;
+  const normPath = pathPart.toLowerCase();
   const params = new URLSearchParams(queryPart);
   const kept = new URLSearchParams();
-  let count = 0;
-  for (const key of [...new Set(params.keys())].sort()) {
-    if (!ALLOWED_HTML_QUERY_PARAMS.has(key)) continue;
-    const rawVal = params.get(key);
-    if (rawVal == null) continue;
-    let cleanVal = String(rawVal).trim().slice(0, 64);
-    if (key === 'page') {
-      const p = Number.parseInt(cleanVal, 10);
-      if (!Number.isSafeInteger(p) || p < 1 || p > 1000) continue;
-      cleanVal = String(p);
+  if (normPath === '/cua-hang' || normPath === '/shop.html') {
+    const cat = String(params.get('category') || '').trim().toLowerCase();
+    if (ALLOWED_CATALOG_CATEGORIES.has(cat)) kept.set('category', cat);
+    const rawPage = String(params.get('page') || '').trim();
+    if (rawPage) {
+      const p = Number.parseInt(rawPage, 10);
+      if (Number.isSafeInteger(p) && p >= 1 && p <= 1000) kept.set('page', String(p));
     }
-    if (cleanVal !== '') {
-      kept.set(key, cleanVal);
-      if (++count >= 5) break;
+  } else if (normPath === '/tin-tuc' || normPath === '/news.html') {
+    const rawPage = String(params.get('page') || '').trim();
+    if (rawPage) {
+      const p = Number.parseInt(rawPage, 10);
+      if (Number.isSafeInteger(p) && p >= 1 && p <= 1000) kept.set('page', String(p));
     }
+  } else if (normPath === '/san-pham' || normPath === '/product.html') {
+    const id = String(params.get('id') || '').trim();
+    if (SLUG_PARAM_RE.test(id)) kept.set('id', id);
+  } else if (normPath === '/news-article.html') {
+    const slug = String(params.get('slug') || '').trim();
+    if (SLUG_PARAM_RE.test(slug)) kept.set('slug', slug);
   }
   const remaining = kept.toString();
   return remaining ? `${pathPart}?${remaining}` : pathPart;
+}
+
+// Track structural HTML-affecting hashes so stock count changes (e.g. 500->499) do NOT wipe warm SSR HTML
+// while availability transitions (in-stock <-> sold-out) or price/title/promo changes DO invalidate HTML.
+const lastHtmlHashes = new Map();
+
+function normalizeForHtmlHash(key, data) {
+  const k = String(key || '').toLowerCase();
+  if ((k === 'data:catalog' || k.startsWith('data:products')) && Array.isArray(data)) {
+    return data.map((p) => {
+      if (!p || typeof p !== 'object') return p;
+      const copy = { ...p };
+      if (Array.isArray(p.variants)) {
+        copy.variants = p.variants.map((v) => {
+          if (!v || typeof v !== 'object') return v;
+          const { stockQuantity, stock_quantity, stock, ...rest } = v;
+          const qty = Number(stockQuantity ?? stock_quantity ?? stock ?? 0);
+          return { ...rest, _inStock: qty > 0 };
+        });
+      }
+      if ('stockQuantity' in copy) {
+        copy._inStock = Number(copy.stockQuantity || 0) > 0;
+        delete copy.stockQuantity;
+      }
+      return copy;
+    });
+  }
+  return data;
+}
+
+function computeHtmlAffectingHash(key, data) {
+  const normalized = normalizeForHtmlHash(key, data);
+  return crypto.createHash('md5').update(JSON.stringify(normalized)).digest('hex');
 }
 
 // Singleflight Map: Gộp các request đồng thời thành 1 truy vấn duy nhất
@@ -115,7 +157,7 @@ function inferDataTags(key, explicitTags) {
   if (Array.isArray(explicitTags) && explicitTags.length > 0) return explicitTags;
   if (typeof explicitTags === 'string' && explicitTags.trim()) return [explicitTags.trim()];
   const k = String(key || '').toLowerCase();
-  if (k.includes('product') || k.includes('catalog') || k.includes('promo') || k.includes('bundle')) return ['products', 'catalog'];
+  if (k.includes('product') || k.includes('catalog') || k.includes('search-index') || k.includes('promo') || k.includes('bundle')) return ['products', 'catalog', 'stock'];
   if (k.includes('setting') || k.includes('config') || k.includes('shipping') || k.includes('payment')) return ['settings', 'store-config'];
   if (k.includes('news') || k.includes('post') || k.includes('page')) return ['catalog', 'news'];
   return ['data'];
@@ -278,6 +320,7 @@ function flushAllCache() {
   inflight.clear();
   stockMap.clear();
   tagIndex.clear();
+  lastHtmlHashes.clear();
   nextPromotionBoundaryMs = null;
   if (edgePurgeService && typeof edgePurgeService.purgeTags !== 'function' && typeof edgePurgeService.purgeCatalog === 'function') {
     edgePurgeService.purgeCatalog().catch(() => {});
@@ -390,13 +433,18 @@ async function getFreshData(key, dbFetchFn, swrMs = 3000, tags = null) {
             }
             const freshJson = JSON.stringify(fresh);
             const newHash = crypto.createHash('md5').update(freshJson).digest('hex');
+            const newHtmlHash = computeHtmlAffectingHash(key, fresh);
+            const prevHtmlHash = entry.htmlHash ?? lastHtmlHashes.get(key);
             const freshTtl = Math.max(swrMs * 20, 300000);
             if (newHash !== entry.hash) {
-              ramCache.set(key, { data: fresh, time: Date.now(), hash: newHash, tags: resolvedTags, _sizeBytes: Buffer.byteLength(freshJson, 'utf8') }, { ttl: freshTtl });
+              ramCache.set(key, { data: fresh, time: Date.now(), hash: newHash, htmlHash: newHtmlHash, tags: resolvedTags, _sizeBytes: Buffer.byteLength(freshJson, 'utf8') }, { ttl: freshTtl });
               registerKeyTags(key, resolvedTags);
-              clearHtmlCacheOnly(); // DB có thay đổi -> Xóa ngay HTML cũ
-              if (edgePurgeService && typeof edgePurgeService.purgeCatalog === 'function') {
-                edgePurgeService.purgeCatalog().catch(() => {});
+              lastHtmlHashes.set(key, newHtmlHash);
+              if (prevHtmlHash && newHtmlHash !== prevHtmlHash) {
+                clearHtmlCacheOnly(); // Thay đổi ảnh hưởng nội dung/trạng thái bán HTML -> Xóa ngay HTML cũ
+                if (edgePurgeService && typeof edgePurgeService.purgeCatalog === 'function') {
+                  edgePurgeService.purgeCatalog().catch(() => {});
+                }
               }
             } else {
               entry.time = Date.now();
@@ -431,7 +479,13 @@ async function getFreshData(key, dbFetchFn, swrMs = 3000, tags = null) {
       if (data !== undefined && data !== null && cacheGeneration === startGen) {
         const dataJson = JSON.stringify(data);
         const hash = crypto.createHash('md5').update(dataJson).digest('hex');
-        ramCache.set(key, { data, time: Date.now(), hash, tags: resolvedTags, _sizeBytes: Buffer.byteLength(dataJson, 'utf8') }, { ttl: Math.max(swrMs * 20, 300000) });
+        const htmlHash = computeHtmlAffectingHash(key, data);
+        const prevHtmlHash = lastHtmlHashes.get(key);
+        lastHtmlHashes.set(key, htmlHash);
+        if (prevHtmlHash && prevHtmlHash !== htmlHash) {
+          clearHtmlCacheOnly();
+        }
+        ramCache.set(key, { data, time: Date.now(), hash, htmlHash, tags: resolvedTags, _sizeBytes: Buffer.byteLength(dataJson, 'utf8') }, { ttl: Math.max(swrMs * 20, 300000) });
         registerKeyTags(key, resolvedTags);
       }
       return data;
@@ -539,7 +593,16 @@ function smartPageCache(swrMs = (process.env.NODE_ENV === 'production' ? 300000 
       return next();
     }
 
-    const key = `html:${canonicalizeHtmlCacheUrl(req.originalUrl)}`;
+    const canonicalUrl = canonicalizeHtmlCacheUrl(req.originalUrl);
+    const key = `html:${canonicalUrl}`;
+    if (canonicalUrl.includes('?') && !ramCache.has(key)) {
+      let queryHtmlKeys = 0;
+      for (const k of ramCache.keys()) {
+        if (typeof k === 'string' && k.startsWith('html:') && k.includes('?')) {
+          if (++queryHtmlKeys >= MAX_QUERY_HTML_CACHE_ENTRIES) return next();
+        }
+      }
+    }
 
     let hit = ramCache.get(key);
     let servingStale = false;

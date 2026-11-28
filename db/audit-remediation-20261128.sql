@@ -5,10 +5,11 @@
 --         REM-060 (chat bytea cap, sync_website_warranty anonymized_at guard, atomic first-message trigger),
 --         REM-076 & REM-077 (functional & composite indexes for PG 19.0 hot queries)
 
--- 1. REM-044: payment_attempts partial unique constraints
-CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_attempts_provider_tx_uniq
+-- 1. REM-044: payment_attempts partial unique constraints (exclude MoMo failed/cancelled sentinel transId '0')
+DROP INDEX IF EXISTS idx_payment_attempts_provider_tx_uniq;
+CREATE UNIQUE INDEX idx_payment_attempts_provider_tx_uniq
   ON payment_attempts (provider, provider_transaction_id)
-  WHERE provider_transaction_id IS NOT NULL AND btrim(provider_transaction_id) <> '';
+  WHERE provider_transaction_id IS NOT NULL AND btrim(provider_transaction_id) NOT IN ('', '0');
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_attempts_single_paid_order
   ON payment_attempts (order_id)
@@ -39,6 +40,21 @@ CREATE OR REPLACE FUNCTION protect_customer_loyalty_ledger() RETURNS trigger LAN
 BEGIN
   IF TG_OP = 'DELETE' AND current_setting('gaeru.allow_retention_purge', true) = 'on' THEN
     RETURN OLD;
+  END IF;
+  -- Allow FK ON DELETE SET NULL on order_id when a referenced order is permanently deleted
+  IF TG_OP = 'UPDATE'
+     AND OLD.order_id IS NOT NULL
+     AND NEW.order_id IS NULL
+     AND NEW.id IS NOT DISTINCT FROM OLD.id
+     AND NEW.customer_id IS NOT DISTINCT FROM OLD.customer_id
+     AND NEW.type IS NOT DISTINCT FROM OLD.type
+     AND NEW.points IS NOT DISTINCT FROM OLD.points
+     AND NEW.balance_after IS NOT DISTINCT FROM OLD.balance_after
+     AND NEW.reason IS NOT DISTINCT FROM OLD.reason
+     AND NEW.event_key IS NOT DISTINCT FROM OLD.event_key
+     AND NEW.created_at IS NOT DISTINCT FROM OLD.created_at
+     AND NOT EXISTS (SELECT 1 FROM orders WHERE id = OLD.order_id) THEN
+    RETURN NEW;
   END IF;
   RAISE EXCEPTION 'Customer loyalty ledger is append-only';
 END $$;
@@ -141,7 +157,7 @@ BEGIN
   ) THEN
     ALTER TABLE order_items
       ADD CONSTRAINT order_items_line_total_consistent
-      CHECK (line_total_vnd = unit_price_vnd * quantity);
+      CHECK (line_total_vnd = unit_price_vnd * quantity) NOT VALID;
   END IF;
 END $$;
 
@@ -158,7 +174,7 @@ BEGIN
     ALTER TABLE shopping_chat_files DROP CONSTRAINT IF EXISTS shopping_chat_files_bytea_cap;
     ALTER TABLE shopping_chat_files
       ADD CONSTRAINT shopping_chat_files_bytea_cap
-      CHECK (octet_length(content) <= 26214400);
+      CHECK (octet_length(content) <= 26214400) NOT VALID;
   END IF;
 END $$;
 

@@ -13,6 +13,8 @@
   function unlockAudioFromGesture(){
     audioUnlocked=true;
     try{
+      const AudioCtor=window.AudioContext||window.webkitAudioContext;
+      if(audio==null&&AudioCtor)audio=new AudioCtor();
       if(audio&&audio.state==='suspended'&&typeof audio.resume==='function'){
         void Promise.resolve(audio.resume()).catch(()=>{});
       }
@@ -316,7 +318,7 @@
     const openBtn=e.target.closest('[data-mail-open],[data-mail-manage]');
     if(!openBtn)return;
     const url=openBtn.dataset.mailManage||openBtn.dataset.mailOpen||'https://www.icloud.com/mail';
-    window.open(url,'_blank','noopener');
+    window.open(url,'_blank','noopener,noreferrer');
   });
 
   root.addEventListener('click',async e=>{
@@ -397,7 +399,7 @@
       await admin.request('/api/gaeru_ceo/notifications/read',{method:'POST',body:JSON.stringify(all?{all:true}:{key:n.key,version:n.version})});
       await load(page,true);
       if(open&&n){
-        if(n.target==='webmail')window.open('https://www.icloud.com/mail','_blank','noopener');
+        if(n.target==='webmail')window.open('https://www.icloud.com/mail','_blank','noopener,noreferrer');
         else await admin.activateView(n.target);
       }
     }catch(error){

@@ -1058,6 +1058,7 @@ static void CL_CALLBACK prog_notify_cb(cl_program raw_p, void *ud) {
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clBuildProgram(cl_program program, cl_uint num_devices, const cl_device_id *device_list, const char *options, void (CL_CALLBACK *pfn_notify)(cl_program, void *), void *user_data) {
     ensure_init();
+    REQUIRE_REAL_INT(clBuildProgram, CL_INVALID_OPERATION);
     void *sdevs[16], **hdevs = NULL;
     const cl_device_id *rdevs = (const cl_device_id *)unwrap_list_16(num_devices, (const void *const *)device_list, sdevs, &hdevs);
     prog_cb_tramp_t *t = NULL;
@@ -1358,6 +1359,7 @@ static void CL_CALLBACK ev_notify_cb(cl_event raw_e, cl_int st, void *ud) {
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clSetEventCallback(cl_event event, cl_int type, void (CL_CALLBACK *pfn_notify)(cl_event, cl_int, void *), void *user_data) {
     ensure_init();
+    REQUIRE_REAL_INT(clSetEventCallback, CL_INVALID_OPERATION);
     if (!pfn_notify) return CL_INVALID_VALUE;
     ev_cb_tramp_t *t = (ev_cb_tramp_t *)malloc(sizeof(ev_cb_tramp_t));
     if (!t) return CL_OUT_OF_HOST_MEMORY;
@@ -1405,112 +1407,126 @@ CL_API_ENTRY cl_int CL_API_CALL hy_clFinish(cl_command_queue cq) {
     if (event) *event = ((r) == CL_SUCCESS && real_ev) ? (cl_event)hy_wrap(HY_OBJ_EVENT, real_ev, 1) : NULL;
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueReadBuffer(cl_command_queue cq, cl_mem buffer, cl_bool blocking, size_t offset, size_t size, void *ptr, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueReadBuffer, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueReadBuffer((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(buffer), blocking, offset, size, ptr, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueReadBufferRect(cl_command_queue cq, cl_mem buffer, cl_bool blocking, const size_t *bo, const size_t *ho, const size_t *reg, size_t brp, size_t bsp, size_t hrp, size_t hsp, void *ptr, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueReadBufferRect, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueReadBufferRect((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(buffer), blocking, bo, ho, reg, brp, bsp, hrp, hsp, ptr, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueWriteBuffer(cl_command_queue cq, cl_mem buffer, cl_bool blocking, size_t offset, size_t size, const void *ptr, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueWriteBuffer, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueWriteBuffer((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(buffer), blocking, offset, size, ptr, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueWriteBufferRect(cl_command_queue cq, cl_mem buffer, cl_bool blocking, const size_t *bo, const size_t *ho, const size_t *reg, size_t brp, size_t bsp, size_t hrp, size_t hsp, const void *ptr, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueWriteBufferRect, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueWriteBufferRect((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(buffer), blocking, bo, ho, reg, brp, bsp, hrp, hsp, ptr, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueFillBuffer(cl_command_queue cq, cl_mem buffer, const void *pattern, size_t pattern_size, size_t offset, size_t size, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueFillBuffer, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueFillBuffer((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(buffer), pattern, pattern_size, offset, size, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueCopyBuffer(cl_command_queue cq, cl_mem src, cl_mem dst, size_t src_off, size_t dst_off, size_t size, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueCopyBuffer, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueCopyBuffer((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(src), (cl_mem)hy_unwrap(dst), src_off, dst_off, size, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueCopyBufferRect(cl_command_queue cq, cl_mem src, cl_mem dst, const size_t *so, const size_t *doff, const size_t *reg, size_t srp, size_t ssp, size_t drp, size_t dsp, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueCopyBufferRect, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueCopyBufferRect((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(src), (cl_mem)hy_unwrap(dst), so, doff, reg, srp, ssp, drp, dsp, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueReadImage(cl_command_queue cq, cl_mem img, cl_bool blk, const size_t *origin, const size_t *region, size_t rp, size_t sp, void *ptr, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueReadImage, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueReadImage((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(img), blk, origin, region, rp, sp, ptr, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueWriteImage(cl_command_queue cq, cl_mem img, cl_bool blk, const size_t *origin, const size_t *region, size_t rp, size_t sp, const void *ptr, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueWriteImage, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueWriteImage((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(img), blk, origin, region, rp, sp, ptr, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueFillImage(cl_command_queue cq, cl_mem img, const void *fill_color, const size_t *origin, const size_t *region, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueFillImage, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueFillImage((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(img), fill_color, origin, region, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueCopyImage(cl_command_queue cq, cl_mem src, cl_mem dst, const size_t *so, const size_t *doff, const size_t *reg, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueCopyImage, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueCopyImage((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(src), (cl_mem)hy_unwrap(dst), so, doff, reg, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueCopyImageToBuffer(cl_command_queue cq, cl_mem src, cl_mem dst, const size_t *so, const size_t *reg, size_t doff, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueCopyImageToBuffer, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueCopyImageToBuffer((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(src), (cl_mem)hy_unwrap(dst), so, reg, doff, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueCopyBufferToImage(cl_command_queue cq, cl_mem src, cl_mem dst, size_t soff, const size_t *doff, const size_t *reg, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueCopyBufferToImage, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueCopyBufferToImage((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(src), (cl_mem)hy_unwrap(dst), soff, doff, reg, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY void * CL_API_CALL hy_clEnqueueMapBuffer(cl_command_queue cq, cl_mem buffer, cl_bool blocking, cl_map_flags flags, size_t offset, size_t size, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event, cl_int *errcode_ret) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_PTR(clEnqueueMapBuffer, errcode_ret);
+    ENQ_BEGIN();
     cl_int le = CL_SUCCESS;
     void *ptr = g_real.clEnqueueMapBuffer((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(buffer), blocking, flags, offset, size, num_events_in_wait_list, revs, pev, &le);
     if (errcode_ret) *errcode_ret = le;
@@ -1519,8 +1535,9 @@ CL_API_ENTRY void * CL_API_CALL hy_clEnqueueMapBuffer(cl_command_queue cq, cl_me
 }
 
 CL_API_ENTRY void * CL_API_CALL hy_clEnqueueMapImage(cl_command_queue cq, cl_mem img, cl_bool blocking, cl_map_flags flags, const size_t *origin, const size_t *region, size_t *row_pitch, size_t *slice_pitch, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event, cl_int *errcode_ret) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_PTR(clEnqueueMapImage, errcode_ret);
+    ENQ_BEGIN();
     cl_int le = CL_SUCCESS;
     void *ptr = g_real.clEnqueueMapImage((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(img), blocking, flags, origin, region, row_pitch, slice_pitch, num_events_in_wait_list, revs, pev, &le);
     if (errcode_ret) *errcode_ret = le;
@@ -1529,16 +1546,18 @@ CL_API_ENTRY void * CL_API_CALL hy_clEnqueueMapImage(cl_command_queue cq, cl_mem
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueUnmapMemObject(cl_command_queue cq, cl_mem memobj, void *mapped_ptr, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueUnmapMemObject, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueUnmapMemObject((cl_command_queue)hy_unwrap(cq), (cl_mem)hy_unwrap(memobj), mapped_ptr, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueMigrateMemObjects(cl_command_queue cq, cl_uint num_mem_objects, const cl_mem *mem_objects, cl_mem_migration_flags flags, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueMigrateMemObjects, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     void *smems[16], **hmems = NULL;
     const cl_mem *rmems = (const cl_mem *)unwrap_list_16(num_mem_objects, (const void *const *)mem_objects, smems, &hmems);
     cl_int r = g_real.clEnqueueMigrateMemObjects((cl_command_queue)hy_unwrap(cq), num_mem_objects, rmems, flags, num_events_in_wait_list, revs, pev);
@@ -1548,26 +1567,30 @@ CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueMigrateMemObjects(cl_command_queue c
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueNDRangeKernel(cl_command_queue cq, cl_kernel kernel, cl_uint work_dim, const size_t *gwo, const size_t *gws, const size_t *lws, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueNDRangeKernel, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueNDRangeKernel((cl_command_queue)hy_unwrap(cq), (cl_kernel)hy_unwrap(kernel), work_dim, gwo, gws, lws, num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueTask(cl_command_queue cq, cl_kernel kernel, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueTask, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueTask((cl_command_queue)hy_unwrap(cq), (cl_kernel)hy_unwrap(kernel), num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueNativeKernel(cl_command_queue cq, void (CL_CALLBACK *user_func)(void *), void *args, size_t cb_args, cl_uint num_mem_objects, const cl_mem *mem_list, const void **args_mem_loc, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
+    ensure_init();
+    REQUIRE_REAL_INT(clEnqueueNativeKernel, CL_INVALID_OPERATION);
     ENQ_BEGIN();
     void *smems[16], **hmems = NULL;
     const cl_mem *rmems = (const cl_mem *)unwrap_list_16(num_mem_objects, (const void *const *)mem_list, smems, &hmems);
-    cl_int r = g_real.clEnqueueNativeKernel ? g_real.clEnqueueNativeKernel((cl_command_queue)hy_unwrap(cq), user_func, args, cb_args, num_mem_objects, rmems, args_mem_loc, num_events_in_wait_list, revs, pev) : CL_INVALID_OPERATION;
+    cl_int r = g_real.clEnqueueNativeKernel((cl_command_queue)hy_unwrap(cq), user_func, args, cb_args, num_mem_objects, rmems, args_mem_loc, num_events_in_wait_list, revs, pev);
     free(hmems);
     ENQ_END(r);
     return r;
@@ -1583,8 +1606,9 @@ CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueMarker(cl_command_queue cq, cl_event
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueMarkerWithWaitList(cl_command_queue cq, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueMarkerWithWaitList, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueMarkerWithWaitList((cl_command_queue)hy_unwrap(cq), num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;
@@ -1607,8 +1631,9 @@ CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueBarrier(cl_command_queue cq) {
 }
 
 CL_API_ENTRY cl_int CL_API_CALL hy_clEnqueueBarrierWithWaitList(cl_command_queue cq, cl_uint num_events_in_wait_list, const cl_event *event_wait_list, cl_event *event) {
-    ENQ_BEGIN();
+    ensure_init();
     REQUIRE_REAL_INT(clEnqueueBarrierWithWaitList, CL_INVALID_OPERATION);
+    ENQ_BEGIN();
     cl_int r = g_real.clEnqueueBarrierWithWaitList((cl_command_queue)hy_unwrap(cq), num_events_in_wait_list, revs, pev);
     ENQ_END(r);
     return r;

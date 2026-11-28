@@ -252,7 +252,7 @@ function createFinanceApi(pool) {
             );
           }
         }
-        if (updatedOrd?.status === "completed" && order.customer_id && Number(order.total_vnd) > 0) {
+        if (updatedOrd?.status === "completed" && !order.return_completed_at && order.customer_id && Number(order.total_vnd) > 0) {
           const { earnPoints } = require("./loyalty-api");
           await earnPoints(client, { customerId: order.customer_id, orderId: order.id, orderTotalVnd: Number(order.total_vnd), actor: req.admin });
         }

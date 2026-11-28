@@ -174,7 +174,7 @@ test('Backend P1: order-workflow enforces order_reviews after targetStatus resol
   const updated = await wf.applyOrderUpdate(
     ownerCodClient,
     '22222222-2222-4222-8222-222222222222',
-    { paymentStatus: 'paid' },
+    { paymentStatus: 'paid', confirmDelivered: true },
     { role: 'owner', source: 'bootstrap', username: 'ceo', permissions: ['*'] }
   );
   assert.equal(updated.status, 'completed');

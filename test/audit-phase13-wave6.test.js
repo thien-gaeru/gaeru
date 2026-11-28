@@ -50,12 +50,13 @@ test('Phase 13 Wave 6: Cold-miss singleflight coalesces 25 concurrent misses int
 test('Phase 13 Wave 6: Query-param poisoning guard, getFreshData tag purge & stock-only order write preserves SSR HTML (REM-074, REM-075)', async () => {
   flushAllCache();
 
-  // 1. canonicalizeHtmlCacheUrl caps cardinality & lengths
+  // 1. canonicalizeHtmlCacheUrl enforces per-route allowlists & blocks arbitrary param poisoning
   assert.equal(
     canonicalizeHtmlCacheUrl('/cua-hang?utm_source=x&category=audio&category=dup&page=2&extra=ignore'),
     '/cua-hang?category=audio&page=2'
   );
-  assert.equal(canonicalizeHtmlCacheUrl('/cua-hang?page=999999'), '/cua-hang');
+  assert.equal(canonicalizeHtmlCacheUrl('/cua-hang?category=poison-xss&page=999999'), '/cua-hang');
+  assert.equal(canonicalizeHtmlCacheUrl('/?id=poison-1&slug=poison-2&page=3'), '/');
 
   // 2. ?q= flood does not evict hot catalog HTML from ramCache
   const app = express();
@@ -79,19 +80,29 @@ test('Phase 13 Wave 6: Query-param poisoning guard, getFreshData tag purge & sto
   }
 
   // 3. getFreshData attaches tags so invalidateTags removes it immediately
-  await getFreshData('data:products:wave6', async () => ({ items: [1, 2] }), 60000, ['products']);
-  assert.ok(ramCache.has('data:products:wave6'));
+  await getFreshData('data:catalog', async () => [{ slug: 'k9', variants: [{ sku: 'K9', stockQuantity: 10 }] }], 60000);
+  await getFreshData('data:search-index', async () => [{ slug: 'k9', inStock: true }], 60000);
+  assert.ok(ramCache.has('data:catalog'));
+  assert.ok(ramCache.has('data:search-index'));
   invalidateTags(['products'], { immediate: true });
-  assert.equal(ramCache.has('data:products:wave6'), false);
+  assert.equal(ramCache.has('data:catalog'), false);
 
-  // 4. Stock-only product_variants update preserves warm HTML cache while clearing data:products
+  // 4. Stock-only product_variants update preserves warm HTML cache while clearing real data:catalog & data:search-index
+  await getFreshData('data:catalog', async () => [{ slug: 'k9', variants: [{ sku: 'K9', stockQuantity: 10 }] }], 60000);
+  await getFreshData('data:search-index', async () => [{ slug: 'k9', inStock: true }], 60000);
   ramCache.set('html:/', { raw: '<html>home</html>', etag: 'e1', time: Date.now() });
-  ramCache.set('data:products:list', { data: [], time: Date.now() });
   const mockPool = { query: async () => ({ rows: [] }) };
   attachTransactionalCacheInvalidation(mockPool);
   await mockPool.query('UPDATE product_variants SET stock_quantity = stock_quantity - $1, updated_at = now() WHERE id = $2', [1, 'id-1']);
   assert.equal(ramCache.has('html:/'), true, 'Order stock decrement must NOT wipe warm SSR HTML cache');
-  assert.equal(ramCache.has('data:products:list'), false, 'Order stock decrement must refresh API product data');
+  assert.equal(ramCache.has('data:catalog'), false, 'Order stock decrement must refresh data:catalog');
+  assert.equal(ramCache.has('data:search-index'), false, 'Order stock decrement must refresh data:search-index');
+  // Reloading catalog with stock 10->9 keeps HTML warm; 9->0 (sell-out availability flip) invalidates HTML!
+  await getFreshData('data:catalog', async () => [{ slug: 'k9', variants: [{ sku: 'K9', stockQuantity: 9 }] }], 60000);
+  assert.equal(ramCache.has('html:/'), true, 'Stock 10->9 reload must preserve warm SSR HTML');
+  ramCache.delete('data:catalog');
+  await getFreshData('data:catalog', async () => [{ slug: 'k9', variants: [{ sku: 'K9', stockQuantity: 0 }] }], 60000);
+  assert.equal(ramCache.has('html:/'), false, 'Stock 9->0 sell-out transition must invalidate stale SSR HTML');
 });
 
 test('Phase 13 Wave 6: Priority pool strictly respects poolMax & PgRateLimitStore executes 0 hot-path DELETEs (REM-078)', async () => {

@@ -15,6 +15,8 @@
     const unlock = () => {
       barcodeAudioUnlocked = true;
       try {
+        const AudioCtor = window.AudioContext || window.webkitAudioContext;
+        if (!audioCtx && AudioCtor) audioCtx = new AudioCtor();
         if (audioCtx && audioCtx.state === "suspended" && typeof audioCtx.resume === "function") {
           void Promise.resolve(audioCtx.resume()).catch(() => {});
         }

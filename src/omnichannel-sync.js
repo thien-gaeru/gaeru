@@ -452,10 +452,11 @@ async function withChannelSyncLock(_pool, lockKey, fn) {
 async function syncMarketplaceOrders(pool, config, channel, { fetcher = fetch, actor, autoDeductStock=false, days=3 } = {}) {
   return withChannelSyncLock(pool, `gaeru:mp-sync-orders:${channel}`, async () => {
     const record=await readRecord(pool,config,channel),creds=account.credentials(channel,record.data);
-    const start=Math.floor(Date.now()/1000)-days*86400;const orders=await getConnector(channel).fetchOrders({...account.transportCredentials(channel,creds),timeFrom:start,createTimeFrom:start,createdAfter:new Date(start*1000).toISOString()},{fetcher});
+    const start=Math.floor(Date.now()/1000)-days*86400;
     let syncedCount=0;
     let anyStockChanged=false;
     try{
+      const orders=await getConnector(channel).fetchOrders({...account.transportCredentials(channel,creds),timeFrom:start,createTimeFrom:start,createdAfter:new Date(start*1000).toISOString()},{fetcher});
       for(const order of orders){
         if(!order.externalOrderId||!Array.isArray(order.items)||!order.items.length)throw fail('Sàn chưa trả đầy đủ chi tiết sản phẩm của đơn. Không ghi đơn thiếu dữ liệu.',502);
         const ingested=await withTransaction(pool,client=>ingestMarketplaceOrder(client,{channel,shopId:creds.shopId,order,autoDeductStock,actor}));

@@ -23,12 +23,12 @@
 ## 3. Atomic Release Rollback (Bad Deploy)
 If a new release degrades `/readyz`, `/api/health`, or checkout:
 ```powershell
-pwsh -File scripts/rollback-mi6.ps1 -TargetHost <mi6-host>
+pwsh -File scripts/rollback-mi6.ps1 -Mi6Host <user@mi6-host> -TargetSha <40-hex-commit-sha>
 ```
 This atomically flips `/storage/apps/gaeru/current` back to the prior verified release directory under `/storage/releases/<sha>`, reloads `node-app APP=gaeru`, and verifies `/readyz == 200`.
 
 ## 4. Credential / Secret Compromise Response
 1. Immediately rotate the exposed credential at the provider / PostgreSQL (`ALTER ROLE gaeru_store WITH PASSWORD ...`).
-2. Update `/etc/gaeru/app.env` (root:www-data `0640`, never symlinked) and trigger cluster reload.
+2. Update `/etc/gaeru/gaeru.env` (and `/storage/apps/gaeru/.env` if still mounted, root:www-data `0640`, never symlinked) and trigger cluster reload.
 3. Revoke active staff sessions via `POST /api/gaeru_ceo/owner/revoke-staff-sessions` (requires Owner step-up password + MFA).
 4. Audit `audit_events` for unauthorized mutations during the exposure window.

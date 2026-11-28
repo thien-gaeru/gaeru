@@ -519,8 +519,23 @@ function createOrderWorkflow({
             );
           }
         }
-        await audit(client, { actor: safeActor, action: "order.update", entityType: "order", entityId: current.id, before: { status: current.status, paymentStatus: current.payment_status, shippingFeeVnd: current.shipping_fee_vnd }, after: updated.rows[0] });
-        if ((targetStatus === 'completed' || updated.rows[0].status === 'completed') && (targetPaymentStatus === 'paid' || updated.rows[0].paymentStatus === 'paid')) {
+        await audit(client, {
+          actor: safeActor,
+          action: "order.update",
+          entityType: "order",
+          entityId: current.id,
+          before: { status: current.status, paymentStatus: current.payment_status, shippingFeeVnd: current.shipping_fee_vnd },
+          after: updated.rows[0],
+          metadata: hasValidManualPrepaidRefund ? {
+            manualRefund: {
+              reference: update.manualRefund.reference.trim(),
+              method: String(update.manualRefund.method || 'bank_transfer').trim().slice(0, 64),
+              amountVnd: Number(update.manualRefund.amountVnd),
+              note: String(update.manualRefund.note || '').trim().slice(0, 300)
+            }
+          } : undefined
+        });
+        if (!current.return_completed_at && (targetStatus === 'completed' || updated.rows[0].status === 'completed') && (targetPaymentStatus === 'paid' || updated.rows[0].paymentStatus === 'paid')) {
           if (current.customer_id && updated.rows[0].totalVnd > 0) {
             const { earnPoints } = require('./loyalty-api');
             await earnPoints(client, {

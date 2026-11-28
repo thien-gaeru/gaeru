@@ -12,7 +12,7 @@ test('Google callback exceptions return a fixed public message without reflectin
  const base='http://127.0.0.1:'+server.address().port,options={method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Cookie:'g_csrf_token=fixture'},body:new URLSearchParams({credential:'isolated-token',g_csrf_token:'fixture'}),redirect:'manual'};
  const publicMessage='Không thể xác thực Google. Vui lòng quay lại trang tài khoản và thử lại.';
  const plain=await fetch(base+'/auth/google',options);assert.equal(plain.status,401);assert.match(plain.headers.get('content-type'),/^text\/plain\b/);const body=await plain.text();assert.equal(body,publicMessage);assert.doesNotMatch(body,/<svg|onload|__oauthInjected/);
- const redirect=await fetch(base+'/account.html',options);assert.equal(redirect.status,302);const location=redirect.headers.get('location');assert.equal(new URL(location,base).searchParams.get('oauthError'),publicMessage);assert.doesNotMatch(decodeURIComponent(location),/<svg|onload|__oauthInjected/);assert.equal(location.includes('<'),false);
+ const redirect=await fetch(base+'/account.html',options);assert.equal(redirect.status,302);const location=redirect.headers.get('location');assert.equal(new URL(location,base).searchParams.get('oauthError'),'google_auth_failed');assert.doesNotMatch(decodeURIComponent(location),/<svg|onload|__oauthInjected/);assert.equal(location.includes('<'),false);
 });
 
 test('GIS CSRF comparison rejects malformed types and unequal byte lengths without reflecting an exception',()=>{

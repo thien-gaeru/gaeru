@@ -83,11 +83,12 @@ function attachTransactionalCacheInvalidation(pool) {
       clearLocalDerivedCatalogCaches();
       tags.push('products', 'catalog', 'promotions');
     } else if (stockOnly) {
-      // Only invalidate stock & API data entries; preserve warm SSR HTML pages (REM-075)
+      // Only invalidate stock & API catalog/search data entries; preserve warm SSR HTML pages (REM-075)
       tags.push('stock');
       for (const key of cacheMod.ramCache.keys()) {
-        if (typeof key === 'string' && key.startsWith('data:products')) {
+        if (typeof key === 'string' && (key === 'data:catalog' || key === 'data:search-index' || key.startsWith('data:products'))) {
           cacheMod.ramCache.delete(key);
+          cacheMod.inflight?.delete(key);
         }
       }
     }
@@ -223,6 +224,7 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   require('./cache').clearHtmlCacheOnly();
   attachTransactionalCacheInvalidation(pool);
   const app = express();
+  app.disable("x-powered-by");
   const logger = require('./lib/logger');
   const httpMetrics = { requestsTotal: 0, errors5xxTotal: 0, startedAt: Date.now() };
   app.use(logger.requestCorrelationMiddleware);
@@ -236,7 +238,15 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   app.get('/metrics', (req, res) => {
     const remoteAddr = String(req.socket?.remoteAddress || '');
     const isLoopback = remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
-    if (!isLoopback) {
+    const hasProxyHeaders = Boolean(
+      req.headers['cf-connecting-ip'] ||
+      req.headers['cf-ray'] ||
+      req.headers['x-forwarded-for'] ||
+      req.headers['x-real-ip'] ||
+      req.headers['forwarded'] ||
+      req.headers['x-gaeru-origin-auth']
+    );
+    if (!isLoopback || hasProxyHeaders) {
       return res.status(403).set('Cache-Control', 'no-store').type('text/plain').send('Forbidden\n');
     }
     const mem = process.memoryUsage();

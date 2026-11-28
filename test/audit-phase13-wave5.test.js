@@ -157,9 +157,19 @@ test('Phase 13 Wave 5: X-Request-Id/traceparent, loopback /metrics, sanitized 50
 
   const metricsRes = await fetch(`${base}/metrics`);
   assert.equal(metricsRes.status, 200);
+  assert.equal(metricsRes.headers.get('x-powered-by'), null, '/metrics must not expose X-Powered-By');
   const metricsText = await metricsRes.text();
   assert.match(metricsText, /gaeru_http_requests_total \d+/);
   assert.match(metricsText, /gaeru_process_rss_bytes \d+/);
+
+  // Proxied requests via Cloudflare Tunnel (127.0.0.1 + CF-Connecting-IP / X-Forwarded-For) MUST be rejected on /metrics
+  const proxiedMetrics = await fetch(`${base}/metrics`, {
+    headers: { 'CF-Connecting-IP': '198.51.100.20', 'CF-Ray': '0123456789abcdef-SIN' }
+  });
+  assert.equal(proxiedMetrics.status, 403, 'Cloudflare-proxied requests must never access /metrics');
+  const readyzRes = await fetch(`${base}/readyz`);
+  assert.equal(readyzRes.status, 200);
+  assert.equal(readyzRes.headers.get('x-powered-by'), null, '/readyz must not expose X-Powered-By');
 
   const boomRes = await fetch(`${base}/__wave5-boom`);
   assert.equal(boomRes.status, 500);
