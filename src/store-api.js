@@ -1849,6 +1849,9 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               promotion = { ...verifiedPromo, discountVnd: cappedVoucher };
             }
 
+            const preEnrolledPhase3 = checkoutAccounts
+              ? await require("./checkout-account").prepareCustomer(client, parsed.data.customer, phase1.activeCustomerId)
+              : null;
             const inserted = await client.query(
               `INSERT INTO orders (order_number, customer_name, email, phone, address, city, note,
                 payment_method, subtotal_vnd, shipping_fee_vnd, total_vnd, customer_id)
@@ -1858,7 +1861,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
                  status, payment_method AS "paymentMethod", created_at AS "createdAt"`,
               [phase1.orderNumber, parsed.data.customer.name, parsed.data.customer.email, parsed.data.customer.phone,
                 parsed.data.customer.address, parsed.data.customer.city, parsed.data.customer.note,
-                parsed.data.paymentMethod, phase1.subtotal, phase1.shippingFee, phase1.finalTotal, phase1.activeCustomerId || null]
+                parsed.data.paymentMethod, phase1.subtotal, phase1.shippingFee, phase1.finalTotal,
+                preEnrolledPhase3?.customerId || phase1.activeCustomerId || null]
             );
             const createdOrder = inserted.rows[0];
 
@@ -1905,7 +1909,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               customerId: phase1.activeCustomerId
             });
             if (checkoutAccounts) {
-              await require("./checkout-account").enroll(client, createdOrder, parsed.data.customer, phase1.activeCustomerId);
+              await require("./checkout-account").enroll(client, createdOrder, parsed.data.customer, phase1.activeCustomerId, preEnrolledPhase3);
             }
 
             for (const item of phase1.prepared) {
@@ -2003,6 +2007,9 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           });
 
           const orderNumber = `GR-${vietnamYyyyMmDd()}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
+          const preEnrolledLocal = checkoutAccounts
+            ? await require("./checkout-account").prepareCustomer(client, parsed.data.customer, calc.activeCustomerId)
+            : null;
           const inserted = await client.query(
             `INSERT INTO orders (order_number, customer_name, email, phone, address, city, note,
               payment_method, subtotal_vnd, shipping_fee_vnd, total_vnd, customer_id)
@@ -2012,7 +2019,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
                status, payment_method AS "paymentMethod", created_at AS "createdAt"`,
             [orderNumber, parsed.data.customer.name, parsed.data.customer.email, parsed.data.customer.phone,
               parsed.data.customer.address, parsed.data.customer.city, parsed.data.customer.note,
-              parsed.data.paymentMethod, calc.subtotal, calc.shippingFee, calc.finalTotal, calc.activeCustomerId || null]
+              parsed.data.paymentMethod, calc.subtotal, calc.shippingFee, calc.finalTotal,
+              preEnrolledLocal?.customerId || calc.activeCustomerId || null]
           );
           const createdOrder = inserted.rows[0];
 
@@ -2057,7 +2065,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             }
           }
           if (checkoutAccounts) {
-            await require("./checkout-account").enroll(client, createdOrder, parsed.data.customer, calc.activeCustomerId);
+            await require("./checkout-account").enroll(client, createdOrder, parsed.data.customer, calc.activeCustomerId, preEnrolledLocal);
           }
 
           for (const item of calc.prepared) {
