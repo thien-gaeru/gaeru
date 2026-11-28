@@ -1,10 +1,15 @@
 'use strict';
 
 const fs = require('node:fs');
+const fsp = fs.promises;
 const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
+const { promisify } = require('node:util');
 const { LRUCache } = require('lru-cache');
+const gzipAsync = promisify(zlib.gzip);
+const brotliCompressAsync = promisify(zlib.brotliCompress);
+const inflightAsyncBuilds = new Map();
 let esbuild = null;
 try { esbuild = require('esbuild'); } catch {}
 
@@ -72,6 +77,89 @@ function buildEntry(fullPath, ext, stat) {
     mtimeMs: stat.mtimeMs,
     size: stat.size
   };
+}
+
+async function maybeMinifyAssetAsync(rawBuf, fullPath, ext) {
+  const enabled = process.env.GAERU_ENABLE_MINIFY === '1' || (process.env.NODE_ENV === 'production' && process.env.GAERU_DISABLE_MINIFY !== '1');
+  if (!esbuild || !enabled) return rawBuf;
+  const lower = fullPath.toLowerCase();
+  if (lower.endsWith('.min.js') || lower.endsWith('.min.css')) return rawBuf;
+  try {
+    const out = await esbuild.transform(rawBuf.toString('utf8'), {
+      loader: ext === '.css' ? 'css' : 'js',
+      minifyWhitespace: true,
+      minifySyntax: true,
+      legalComments: 'none',
+      charset: 'utf8'
+    });
+    const minBuf = Buffer.from(out.code, 'utf8');
+    return minBuf.length > 0 && minBuf.length < rawBuf.length ? minBuf : rawBuf;
+  } catch {
+    return rawBuf;
+  }
+}
+
+async function buildEntryAsync(fullPath, ext, stat) {
+  const sourceRaw = await fsp.readFile(fullPath);
+  const hash12 = crypto.createHash('sha256').update(sourceRaw).digest('hex').slice(0, 12);
+  const raw = await maybeMinifyAssetAsync(sourceRaw, fullPath, ext);
+  const canCompress = raw.length >= COMPRESS_THRESHOLD;
+  const [gzip, br] = canCompress
+    ? await Promise.all([
+        gzipAsync(raw, { level: 6 }).catch(() => null),
+        brotliCompressAsync(raw, {
+          params: {
+            [zlib.constants.BROTLI_PARAM_QUALITY]: 6,
+            [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.length
+          }
+        }).catch(() => null)
+      ])
+    : [null, null];
+  return {
+    raw,
+    gzip: gzip && gzip.length < raw.length ? gzip : null,
+    br: br && br.length < raw.length ? br : null,
+    hash12,
+    contentType: TEXT_ASSET_MIME[ext],
+    lastModified: stat.mtime.toUTCString(),
+    mtimeMs: stat.mtimeMs,
+    size: stat.size
+  };
+}
+
+async function getEntryAsync(projectRoot, filename, ext) {
+  const key = `${projectRoot}\0${filename}`;
+  const isProd = process.env.NODE_ENV === 'production';
+  const cached = assetCache.get(key);
+  if (cached && isProd) return cached;
+
+  const fullPath = path.join(projectRoot, filename);
+  const resolvedRoot = path.resolve(projectRoot);
+  const resolvedFile = path.resolve(fullPath);
+  if (!resolvedFile.startsWith(resolvedRoot + path.sep)) return null;
+
+  let stat;
+  try {
+    stat = await fsp.stat(resolvedFile);
+  } catch {
+    assetCache.delete(key);
+    return null;
+  }
+  if (!stat.isFile()) return null;
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached;
+  }
+  if (inflightAsyncBuilds.has(key)) return inflightAsyncBuilds.get(key);
+  const buildPromise = buildEntryAsync(resolvedFile, ext, stat)
+    .then((entry) => {
+      assetCache.set(key, entry);
+      return entry;
+    })
+    .finally(() => {
+      if (inflightAsyncBuilds.get(key) === buildPromise) inflightAsyncBuilds.delete(key);
+    });
+  inflightAsyncBuilds.set(key, buildPromise);
+  return buildPromise;
 }
 
 function getEntry(projectRoot, filename, ext) {
@@ -170,9 +258,20 @@ function createStaticAssetMiddleware(projectRoot, publicFiles) {
     if (!publicFiles?.has(filename) || !isCacheableTextAsset(filename)) return next();
 
     const ext = path.extname(filename).toLowerCase();
-    const entry = getEntry(resolvedRoot, filename, ext);
-    if (!entry) return next();
+    const cachedFast = assetCache.get(`${resolvedRoot}\0${filename}`);
+    if (cachedFast && process.env.NODE_ENV === 'production') {
+      return sendAssetEntry(req, res, filename, cachedFast);
+    }
+    getEntryAsync(resolvedRoot, filename, ext)
+      .then((entry) => {
+        if (!entry) return next();
+        return sendAssetEntry(req, res, filename, entry);
+      })
+      .catch(next);
+  };
+}
 
+function sendAssetEntry(req, res, filename, entry) {
     const encoding = negotiateEncoding(req.headers['accept-encoding'], entry);
     const body = encoding === 'br' ? entry.br : (encoding === 'gzip' ? entry.gzip : entry.raw);
     // Weak ETag preserves RFC 9110 conditional 304 matching while allowing Cloudflare Edge
@@ -204,7 +303,6 @@ function createStaticAssetMiddleware(projectRoot, publicFiles) {
       return res.status(200).end();
     }
     return res.status(200).end(body);
-  };
 }
 
 /**

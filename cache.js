@@ -75,12 +75,20 @@ function canonicalizeHtmlCacheUrl(originalUrl) {
   if (!queryPart) return pathPart;
   const params = new URLSearchParams(queryPart);
   const kept = new URLSearchParams();
-  for (const key of [...params.keys()].sort()) {
-    if (ALLOWED_HTML_QUERY_PARAMS.has(key)) {
-      for (const val of params.getAll(key)) {
-        const cleanVal = key === 'q' ? String(val).trim().slice(0, 80) : val;
-        if (cleanVal !== '' || key !== 'q') kept.append(key, cleanVal);
-      }
+  let count = 0;
+  for (const key of [...new Set(params.keys())].sort()) {
+    if (!ALLOWED_HTML_QUERY_PARAMS.has(key)) continue;
+    const rawVal = params.get(key);
+    if (rawVal == null) continue;
+    let cleanVal = String(rawVal).trim().slice(0, 64);
+    if (key === 'page') {
+      const p = Number.parseInt(cleanVal, 10);
+      if (!Number.isSafeInteger(p) || p < 1 || p > 1000) continue;
+      cleanVal = String(p);
+    }
+    if (cleanVal !== '') {
+      kept.set(key, cleanVal);
+      if (++count >= 5) break;
     }
   }
   const remaining = kept.toString();
@@ -89,7 +97,36 @@ function canonicalizeHtmlCacheUrl(originalUrl) {
 
 // Singleflight Map: Gộp các request đồng thời thành 1 truy vấn duy nhất
 const inflight = new Map();
+// Cold-miss HTML singleflight map: coalesces concurrent cold SSR misses into 1 rebuild (REM-075)
+const htmlColdInflight = new Map();
 let cacheGeneration = 0;
+
+function registerKeyTags(key, tags) {
+  const tagList = Array.isArray(tags) ? tags : (tags ? [tags] : []);
+  for (const rawTag of tagList) {
+    const normTag = String(rawTag || '').trim();
+    if (!normTag) continue;
+    if (!tagIndex.has(normTag)) tagIndex.set(normTag, new Set());
+    tagIndex.get(normTag).add(key);
+  }
+}
+
+function inferDataTags(key, explicitTags) {
+  if (Array.isArray(explicitTags) && explicitTags.length > 0) return explicitTags;
+  if (typeof explicitTags === 'string' && explicitTags.trim()) return [explicitTags.trim()];
+  const k = String(key || '').toLowerCase();
+  if (k.includes('product') || k.includes('catalog') || k.includes('promo') || k.includes('bundle')) return ['products', 'catalog'];
+  if (k.includes('setting') || k.includes('config') || k.includes('shipping') || k.includes('payment')) return ['settings', 'store-config'];
+  if (k.includes('news') || k.includes('post') || k.includes('page')) return ['catalog', 'news'];
+  return ['data'];
+}
+
+function clearHtmlColdInflight() {
+  for (const [, waiter] of htmlColdInflight.entries()) {
+    try { waiter.settle(null); } catch (_) {}
+  }
+  htmlColdInflight.clear();
+}
 
 // GAERU P2-03: Mốc thời gian bắt đầu/kết thúc khuyến mại gần nhất để tự động hết hạn HTML/API cache đúng giây
 let nextPromotionBoundaryMs = null;
@@ -123,6 +160,7 @@ function generateETag(data) {
 
 function clearHtmlCacheOnly() {
   cacheGeneration++;
+  clearHtmlColdInflight();
   for (const key of ramCache.keys()) {
     if (typeof key === 'string' && key.startsWith('html:')) {
       ramCache.delete(key);
@@ -330,7 +368,8 @@ const logSwrError = (key, err) => {
 };
 
 // 1. Lấy dữ liệu DB: Phản hồi 0.01ms từ RAM, tự kiểm tra ngầm DB sau mỗi 3 giây (SWR)
-async function getFreshData(key, dbFetchFn, swrMs = 3000) {
+async function getFreshData(key, dbFetchFn, swrMs = 3000, tags = null) {
+  const resolvedTags = inferDataTags(key, tags);
   let entry = ramCache.get(key);
   const now = Date.now();
 
@@ -353,7 +392,8 @@ async function getFreshData(key, dbFetchFn, swrMs = 3000) {
             const newHash = crypto.createHash('md5').update(freshJson).digest('hex');
             const freshTtl = Math.max(swrMs * 20, 300000);
             if (newHash !== entry.hash) {
-              ramCache.set(key, { data: fresh, time: Date.now(), hash: newHash, _sizeBytes: Buffer.byteLength(freshJson, 'utf8') }, { ttl: freshTtl });
+              ramCache.set(key, { data: fresh, time: Date.now(), hash: newHash, tags: resolvedTags, _sizeBytes: Buffer.byteLength(freshJson, 'utf8') }, { ttl: freshTtl });
+              registerKeyTags(key, resolvedTags);
               clearHtmlCacheOnly(); // DB có thay đổi -> Xóa ngay HTML cũ
               if (edgePurgeService && typeof edgePurgeService.purgeCatalog === 'function') {
                 edgePurgeService.purgeCatalog().catch(() => {});
@@ -361,6 +401,7 @@ async function getFreshData(key, dbFetchFn, swrMs = 3000) {
             } else {
               entry.time = Date.now();
               ramCache.set(key, entry, { ttl: freshTtl });
+              registerKeyTags(key, resolvedTags);
             }
             return fresh;
           }
@@ -390,7 +431,8 @@ async function getFreshData(key, dbFetchFn, swrMs = 3000) {
       if (data !== undefined && data !== null && cacheGeneration === startGen) {
         const dataJson = JSON.stringify(data);
         const hash = crypto.createHash('md5').update(dataJson).digest('hex');
-        ramCache.set(key, { data, time: Date.now(), hash, _sizeBytes: Buffer.byteLength(dataJson, 'utf8') }, { ttl: Math.max(swrMs * 20, 300000) });
+        ramCache.set(key, { data, time: Date.now(), hash, tags: resolvedTags, _sizeBytes: Buffer.byteLength(dataJson, 'utf8') }, { ttl: Math.max(swrMs * 20, 300000) });
+        registerKeyTags(key, resolvedTags);
       }
       return data;
     } finally {
@@ -402,6 +444,75 @@ async function getFreshData(key, dbFetchFn, swrMs = 3000) {
 
   inflight.set(key, p);
   return p;
+}
+
+function sendCachedHtmlEntry(req, res, key, hit, swrMs, servingStale, xCacheLabel = null) {
+  const { isDcbEnabled, isDcbEligible, compressDcbAsync } = require('./src/lib/compression-dictionary');
+  res.setHeader('Cache-Control', hit.cacheControl || 'public, max-age=0, must-revalidate');
+  res.setHeader('CDN-Cache-Control', 'public, max-age=5, stale-while-revalidate=15');
+  res.setHeader('Cloudflare-CDN-Cache-Control', 'public, max-age=5, stale-while-revalidate=15');
+  res.vary('Accept-Encoding');
+  if (isDcbEnabled()) {
+    res.vary('Available-Dictionary');
+    res.vary('Sec-Purpose');
+  }
+  res.setHeader('X-Accel-Buffering', 'no');
+
+  if (isDcbEligible(req)) {
+    if (hit.dcb) {
+      res.setHeader('ETag', hit.dcbEtag);
+      if (etagMatches(req.headers['if-none-match'], hit.dcbEtag)) {
+        return res.status(304).end();
+      }
+      res.setHeader('Content-Encoding', 'dcb');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Length', hit.dcb.length);
+      res.setHeader('X-Cache', xCacheLabel || (servingStale ? 'HIT-STALE-REVALIDATING' : 'HIT-FRESH-RAM-DCB'));
+      return res.end(hit.dcb);
+    }
+    if (!hit.dcbPending) {
+      hit.dcbPending = compressDcbAsync(Buffer.from(hit.raw, 'utf-8'))
+        .then((dcbBuf) => {
+          if (ramCache.get(key) === hit) {
+            hit.dcb = dcbBuf;
+            hit.dcbEtag = hit.etag.replace(/"$/, '-dcb"');
+            const remTtl = Math.max(1000, (hit.cacheEndAt || hit.expiresAt || Date.now() + swrMs) - Date.now());
+            ramCache.set(key, hit, { ttl: remTtl });
+          }
+        })
+        .catch((err) => logSwrError(key, err))
+        .finally(() => { hit.dcbPending = null; });
+    }
+  }
+  res.setHeader('ETag', hit.etag);
+  if (etagMatches(req.headers['if-none-match'], hit.etag)) {
+    return res.status(304).end();
+  }
+
+  res.setHeader('X-Cache', xCacheLabel || (servingStale ? 'HIT-STALE-REVALIDATING' : 'HIT-FRESH-RAM'));
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+
+  const preferences = new Map(String(req.headers['accept-encoding'] || '').split(',').map(part => {
+    const [name, ...params] = part.trim().toLowerCase().split(';');
+    const value = params.find(p => /^\s*q\s*=/i.test(p));
+    const q = value === undefined ? 1 : Number(value.split('=')[1]);
+    return [name, Number.isFinite(q) && q >= 0 && q <= 1 ? q : 0];
+  }));
+  const quality = name => preferences.get(name) ?? preferences.get('*') ?? (name === 'identity' ? 1 : 0);
+  const encoding = [{ name: 'br', data: hit.br }, { name: 'gzip', data: hit.gz }, { name: 'identity', data: hit.raw }]
+    .filter(item => item.data && quality(item.name) > 0).sort((a, b) => quality(b.name) - quality(a.name))[0]?.name;
+  if (!encoding) return res.status(406).end();
+  if (encoding === 'br') {
+    res.setHeader('Content-Encoding', 'br');
+    res.setHeader('Content-Length', hit.br.length);
+    return res.end(hit.br);
+  }
+  if (encoding === 'gzip') {
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Content-Length', hit.gz.length);
+    return res.end(hit.gz);
+  }
+  return (res.locals.publicHtml?.send || res.send.bind(res))(hit.raw);
 }
 
 // 2. Middleware HTML Cache: Luôn đối chiếu ETag (Trả 304 nếu chưa đổi, trả bản mới ngay nếu đã đổi)
@@ -418,7 +529,13 @@ function smartPageCache(swrMs = (process.env.NODE_ENV === 'production' ? 300000 
     if (privatePath(req.path) || privatePath(String(req.originalUrl).split('?')[0])) {
       return next();
     }
-    if (/\.(?:js|css|webp|png|jpe?g|gif|svg|ico|avif|woff2?|ttf|mp4|webm|pdf|json|xml|txt|webmanifest|map)$/i.test(req.path)) {
+    if (/\.(?:js|css|webp|png|jpe?g|gif|svg|ico|avif|woff2?|ttf|mp4|webm|pdf|json|xml|txt|webmanifest|map|vtt)$/i.test(req.path)) {
+      return next();
+    }
+
+    // REM-074: Never cache arbitrary free-text ?q= search queries in L1 HTML RAM cache (prevents cache eviction poisoning)
+    const rawQueryStr = String(req.originalUrl || '').split('?')[1] || '';
+    if (rawQueryStr && new URLSearchParams(rawQueryStr).has('q')) {
       return next();
     }
 
@@ -457,72 +574,46 @@ function smartPageCache(swrMs = (process.env.NODE_ENV === 'production' ? 300000 
       }
     }
     if (hit) {
-      const { isDcbEnabled, isDcbEligible, compressDcbAsync } = require('./src/lib/compression-dictionary');
-      res.setHeader('Cache-Control', hit.cacheControl || 'public, max-age=0, must-revalidate');
-      res.setHeader('CDN-Cache-Control', 'public, max-age=5, stale-while-revalidate=15');
-      res.setHeader('Cloudflare-CDN-Cache-Control', 'public, max-age=5, stale-while-revalidate=15');
-      res.vary('Accept-Encoding');
-      if (isDcbEnabled()) {
-        res.vary('Available-Dictionary');
-        res.vary('Sec-Purpose');
-      }
-      res.setHeader('X-Accel-Buffering', 'no');
+      return sendCachedHtmlEntry(req, res, key, hit, swrMs, servingStale);
+    }
 
-      if (isDcbEligible(req)) {
-        if (hit.dcb) {
-          res.setHeader('ETag', hit.dcbEtag);
-          if (etagMatches(req.headers['if-none-match'], hit.dcbEtag)) {
-            return res.status(304).end();
-          }
-          res.setHeader('Content-Encoding', 'dcb');
-          res.setHeader('Content-Type', 'text/html; charset=utf-8');
-          res.setHeader('Content-Length', hit.dcb.length);
-          res.setHeader('X-Cache', servingStale ? 'HIT-STALE-REVALIDATING' : 'HIT-FRESH-RAM-DCB');
-          return res.end(hit.dcb);
+    // REM-075: Cold-miss singleflight lock — coalesce concurrent cold misses into 1 SSR rebuild
+    const pendingCold = htmlColdInflight.get(key);
+    if (pendingCold) {
+      Promise.race([
+        pendingCold.promise,
+        new Promise((resolve) => {
+          const t = setTimeout(() => resolve(null), 10000);
+          t.unref?.();
+        })
+      ]).then((builtEntry) => {
+        if (res.headersSent || res.writableEnded) return;
+        if (builtEntry) {
+          return sendCachedHtmlEntry(req, res, key, builtEntry, swrMs, false, 'HIT-COALESCED');
         }
-        if (!hit.dcbPending) {
-          hit.dcbPending = compressDcbAsync(Buffer.from(hit.raw, 'utf-8'))
-            .then((dcbBuf) => {
-              if (ramCache.get(key) === hit) {
-                hit.dcb = dcbBuf;
-                hit.dcbEtag = hit.etag.replace(/"$/, '-dcb"');
-                const remTtl = Math.max(1000, (hit.cacheEndAt || hit.expiresAt || Date.now() + swrMs) - Date.now());
-                ramCache.set(key, hit, { ttl: remTtl });
-              }
-            })
-            .catch((err) => logSwrError(key, err))
-            .finally(() => { hit.dcbPending = null; });
+        next();
+      }).catch(() => {
+        if (!res.headersSent && !res.writableEnded) next();
+      });
+      return;
+    }
+
+    let settleLeader;
+    let settled = false;
+    const leaderPromise = new Promise((resolve) => {
+      settleLeader = (entryVal) => {
+        if (settled) return;
+        settled = true;
+        if (htmlColdInflight.get(key)?.promise === leaderPromise) {
+          htmlColdInflight.delete(key);
         }
-      }
-      res.setHeader('ETag', hit.etag);
-      if (etagMatches(req.headers['if-none-match'], hit.etag)) {
-        return res.status(304).end();
-      }
-
-      res.setHeader('X-Cache', servingStale ? 'HIT-STALE-REVALIDATING' : 'HIT-FRESH-RAM');
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-
-      const preferences = new Map(String(req.headers['accept-encoding'] || '').split(',').map(part => {
-        const [name, ...params] = part.trim().toLowerCase().split(';');
-        const value = params.find(p => /^\s*q\s*=/i.test(p));
-        const q = value === undefined ? 1 : Number(value.split('=')[1]);
-        return [name, Number.isFinite(q) && q >= 0 && q <= 1 ? q : 0];
-      }));
-      const quality = name => preferences.get(name) ?? preferences.get('*') ?? (name === 'identity' ? 1 : 0);
-      const encoding = [{ name: 'br', data: hit.br }, { name: 'gzip', data: hit.gz }, { name: 'identity', data: hit.raw }]
-        .filter(item => item.data && quality(item.name) > 0).sort((a, b) => quality(b.name) - quality(a.name))[0]?.name;
-      if (!encoding) return res.status(406).end();
-      if (encoding === 'br') {
-        res.setHeader('Content-Encoding', 'br');
-        res.setHeader('Content-Length', hit.br.length);
-        return res.end(hit.br);
-      }
-      if (encoding === 'gzip') {
-        res.setHeader('Content-Encoding', 'gzip');
-        res.setHeader('Content-Length', hit.gz.length);
-        return res.end(hit.gz);
-      }
-      return (res.locals.publicHtml?.send || res.send.bind(res))(hit.raw);
+        resolve(entryVal || null);
+      };
+    });
+    htmlColdInflight.set(key, { promise: leaderPromise, settle: settleLeader });
+    if (typeof res.once === 'function') {
+      res.once('close', () => settleLeader(null));
+      res.once('finish', () => settleLeader(null));
     }
 
     const origSend = res.locals.publicHtml?.send || res.send.bind(res);
@@ -530,6 +621,7 @@ function smartPageCache(swrMs = (process.env.NODE_ENV === 'production' ? 300000 
     res.send = (body) => {
       if (res.locals.publicHtml) body = res.locals.publicHtml.prepare(body);
       const currentCacheControl = String(res.getHeader('Cache-Control') || '');
+      let builtEntry = null;
       if (res.statusCode === 200 && typeof body === 'string' && !/no-store|private/i.test(currentCacheControl)) {
         const etag = `W/"${BOOT_ID}-${crypto.createHash('md5').update(body).digest('hex')}"`;
         const cacheControl = currentCacheControl || 'public, max-age=0, must-revalidate';
@@ -562,6 +654,7 @@ function smartPageCache(swrMs = (process.env.NODE_ENV === 'production' ? 300000 
             : builtAt + swrMs + staleGraceMs;
           const entry = { raw: body, br: null, gz: null, etag, cacheControl, time: builtAt, expiresAt, promoDeadline, cacheEndAt, revalidating: false, revalidatingSince: 0 };
           ramCache.set(key, entry, { ttl: Math.max(1000, cacheEndAt - builtAt) });
+          builtEntry = entry;
 
           const rawBuffer = Buffer.from(body, 'utf-8');
           Promise.all([
@@ -585,6 +678,7 @@ function smartPageCache(swrMs = (process.env.NODE_ENV === 'production' ? 300000 
         res.setHeader('X-Cache', 'MISS-REBUILT');
       }
 
+      settleLeader(builtEntry);
       return origSend(body);
     };
 
@@ -675,6 +769,7 @@ module.exports = {
   purgeTagsLocal,
   invalidateTags,
   withCache,
+  canonicalizeHtmlCacheUrl,
   setNextPromotionBoundary,
   getNextPromotionBoundary
 };

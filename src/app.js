@@ -34,16 +34,21 @@ const PUBLIC_CACHEABLE_API_READ_RE = /^\/api\/(?:products(?:\/[^/]+(?:\/bundles)
 function attachTransactionalCacheInvalidation(pool) {
   if (!pool || typeof pool.query !== 'function' || pool.__gaeruCacheHooked) return pool;
   const CATALOG_TABLES_RE = /\b(?:products|product_variants|product_presentations|product_promotions|product_promotion_variants|product_bundles|product_bundle_items|catalog_images|news_posts|news_images|site_pages|store_settings|marketing_banner_images|site_asset_snapshots)\b/i;
+  const STOCK_ONLY_VARIANT_UPDATE_RE = /^\s*UPDATE\s+(?:public\.)?product_variants\s+(?:[a-z_][a-z0-9_]*\s+)?SET\s+(?:[a-z_]+\.)?stock_quantity\s*=[^;]*(?:,\s*updated_at\s*=\s*now\(\)\s*)?WHERE\b/i;
   const SETTINGS_TABLES_RE = /\b(?:store_settings|shipping_carrier_connections|payment_channel_connections)\b/i;
   const SECURITY_TABLES_RE = /\b(?:account_security|staff_accounts)\b/i;
   const classifyMutation = sql => {
-    if (typeof sql !== 'string') return { catalog: false, settings: false, security: false };
+    if (typeof sql !== 'string') return { catalog: false, stockOnly: false, settings: false, security: false };
     const trimmed = sql.trimStart();
     if (!/^(?:INSERT|UPDATE|DELETE)\b/i.test(trimmed) && !(/^WITH\b/i.test(trimmed) && /\b(?:INSERT|UPDATE|DELETE)\b/i.test(trimmed))) {
-      return { catalog: false, settings: false, security: false };
+      return { catalog: false, stockOnly: false, settings: false, security: false };
     }
+    // REM-075: Stock-only decrements/restores during order checkout must NOT wipe full SSR HTML cache on every order
+    const isStockOnlyVariantUpdate = STOCK_ONLY_VARIANT_UPDATE_RE.test(trimmed)
+      && !/\b(?:price_vnd|name|active|sku|options|image_url|barcode)\s*=/i.test(trimmed);
     return {
-      catalog: CATALOG_TABLES_RE.test(trimmed),
+      catalog: !isStockOnlyVariantUpdate && CATALOG_TABLES_RE.test(trimmed),
+      stockOnly: isStockOnlyVariantUpdate,
       settings: SETTINGS_TABLES_RE.test(trimmed),
       security: SECURITY_TABLES_RE.test(trimmed)
     };
@@ -70,13 +75,21 @@ function attachTransactionalCacheInvalidation(pool) {
       }
     });
   } catch (_) {}
-  const flushCaches = ({ catalog = false, settings = false, security = false } = {}) => {
+  const flushCaches = ({ catalog = false, stockOnly = false, settings = false, security = false } = {}) => {
     const cacheMod = require('./cache');
     const tags = [];
     if (catalog) {
       cacheMod.clearHtmlCacheOnly();
       clearLocalDerivedCatalogCaches();
       tags.push('products', 'catalog', 'promotions');
+    } else if (stockOnly) {
+      // Only invalidate stock & API data entries; preserve warm SSR HTML pages (REM-075)
+      tags.push('stock');
+      for (const key of cacheMod.ramCache.keys()) {
+        if (typeof key === 'string' && key.startsWith('data:products')) {
+          cacheMod.ramCache.delete(key);
+        }
+      }
     }
     if (settings) {
       tags.push('store-config', 'settings', 'payment-channels', 'shipping');
@@ -94,7 +107,7 @@ function attachTransactionalCacheInvalidation(pool) {
     const onDone = err => {
       if (err) return;
       const flags = classifyMutation(extractSqlText(sql));
-      if (flags.catalog || flags.settings || flags.security) flushCaches(flags);
+      if (flags.catalog || flags.stockOnly || flags.settings || flags.security) flushCaches(flags);
     };
     if (typeof values === 'function') {
       const origCb = values;
@@ -115,27 +128,34 @@ function attachTransactionalCacheInvalidation(pool) {
       if (isBeginSql(text)) {
         client.__gaeruInTx = true;
         client.__gaeruDirtyCatalog = false;
+        client.__gaeruDirtyStockOnly = false;
         client.__gaeruDirtySettings = false;
         client.__gaeruDirtySecurity = false;
       } else if (isRollbackSql(text)) {
         client.__gaeruInTx = false;
         client.__gaeruDirtyCatalog = false;
+        client.__gaeruDirtyStockOnly = false;
         client.__gaeruDirtySettings = false;
         client.__gaeruDirtySecurity = false;
       } else if (isCommitSql(text)) {
         const wasDirtyCatalog = Boolean(client.__gaeruDirtyCatalog);
+        const wasDirtyStockOnly = Boolean(client.__gaeruDirtyStockOnly);
         const wasDirtySettings = Boolean(client.__gaeruDirtySettings);
         const wasDirtySecurity = Boolean(client.__gaeruDirtySecurity);
         client.__gaeruInTx = false;
         client.__gaeruDirtyCatalog = false;
+        client.__gaeruDirtyStockOnly = false;
         client.__gaeruDirtySettings = false;
         client.__gaeruDirtySecurity = false;
-        if (wasDirtyCatalog || wasDirtySettings || wasDirtySecurity) flushCaches({ catalog: wasDirtyCatalog, settings: wasDirtySettings, security: wasDirtySecurity });
+        if (wasDirtyCatalog || wasDirtyStockOnly || wasDirtySettings || wasDirtySecurity) {
+          flushCaches({ catalog: wasDirtyCatalog, stockOnly: wasDirtyStockOnly, settings: wasDirtySettings, security: wasDirtySecurity });
+        }
       } else {
         const flags = classifyMutation(text);
-        if (flags.catalog || flags.settings || flags.security) {
+        if (flags.catalog || flags.stockOnly || flags.settings || flags.security) {
           if (client.__gaeruInTx) {
             if (flags.catalog) client.__gaeruDirtyCatalog = true;
+            if (flags.stockOnly) client.__gaeruDirtyStockOnly = true;
             if (flags.settings) client.__gaeruDirtySettings = true;
             if (flags.security) client.__gaeruDirtySecurity = true;
           } else {
@@ -166,6 +186,7 @@ function attachTransactionalCacheInvalidation(pool) {
           const baseClientQuery = client.query === pool.query ? rawPoolQuery : client.query.bind(client);
           client.__gaeruInTx = false;
           client.__gaeruDirtyCatalog = false;
+          client.__gaeruDirtyStockOnly = false;
           client.__gaeruDirtySettings = false;
           client.__gaeruDirtySecurity = false;
           client.query = wrapClientQuery(client, baseClientQuery);
@@ -174,6 +195,7 @@ function attachTransactionalCacheInvalidation(pool) {
             client.release = (...args) => {
               client.__gaeruInTx = false;
               client.__gaeruDirtyCatalog = false;
+              client.__gaeruDirtyStockOnly = false;
               client.__gaeruDirtySettings = false;
               client.__gaeruDirtySecurity = false;
               return origRelease(...args);

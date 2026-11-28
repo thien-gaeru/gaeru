@@ -244,8 +244,8 @@ function createPriorityPoolController(pool, {
       }
     }
 
-    // 2. High priority queue pumping
-    while (activeHighOps < capHigh && highWaitQueue.length > 0) {
+    // 2. High priority queue pumping (strictly respects poolMax total bound — REM-078)
+    while (activeHighOps < capHigh && (activeHighOps + activeLowOps) < poolMax && highWaitQueue.length > 0) {
       activeHighOps++;
       consecutiveHighOps++;
       if (activeHighOps > peakHighOps) peakHighOps = activeHighOps;
@@ -256,7 +256,7 @@ function createPriorityPoolController(pool, {
     // 3. Normal low priority queue pumping (when no high operations are active or queued)
     if (activeHighOps === 0 && highWaitQueue.length === 0) {
       consecutiveHighOps = 0;
-      while (activeLowOps < capLow && lowWaitQueue.length > 0) {
+      while (activeLowOps < capLow && (activeHighOps + activeLowOps) < poolMax && lowWaitQueue.length > 0) {
         activeLowOps++;
         if (activeLowOps > peakLowOps) peakLowOps = activeLowOps;
         const waiter = lowWaitQueue.shift();
@@ -283,16 +283,16 @@ function createPriorityPoolController(pool, {
     return new Promise((resolve, reject) => {
       const isHigh = priority === "high";
 
-      // Immediate acquisition without waiting
+      // Immediate acquisition without waiting (strictly bounded by poolMax)
       if (isHigh) {
-        if (activeHighOps < capHigh) {
+        if (activeHighOps < capHigh && (activeHighOps + activeLowOps) < poolMax) {
           activeHighOps++;
           consecutiveHighOps++;
           if (activeHighOps > peakHighOps) peakHighOps = activeHighOps;
           return resolve(makeRelease("high"));
         }
       } else {
-        if (activeHighOps === 0 && highWaitQueue.length === 0 && activeLowOps < capLow) {
+        if (activeHighOps === 0 && highWaitQueue.length === 0 && activeLowOps < capLow && (activeHighOps + activeLowOps) < poolMax) {
           activeLowOps++;
           if (activeLowOps > peakLowOps) peakLowOps = activeLowOps;
           return resolve(makeRelease("low"));

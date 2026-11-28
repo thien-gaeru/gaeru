@@ -6,7 +6,8 @@ const artwork=require('../product-art'),description=require('../product-descript
 const newsGuide=require('../news-guide');
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paragraph=value=>normalizeBrandText(String(value)).split(/(https:\/\/[^\s<>"']*[^\s<>"'.,;:!?)])/g).map((part,index)=>index%2?'<a href="'+escape(part)+'" target="_blank" rel="noopener noreferrer">'+escape(part)+'</a>':escape(part)).join('').replace(/\n/g,'<br>');
-const money=n=>new Intl.NumberFormat('vi-VN').format(n)+' ₫';
+const VND_NUMBER_FORMATTER = new Intl.NumberFormat('vi-VN');
+const money = n => VND_NUMBER_FORMATTER.format(n) + ' ₫';
 const productUrl=p=>'/san-pham/'+encodeURIComponent(p.slug),postUrl=p=>'/tin-tuc/'+encodeURIComponent(p.slug);
 const safeUrl=value=>{const v=typeof value==='string'&&value.startsWith('assets/')?'/'+value:value;return typeof v==='string'&&/^\/(?!\/)[a-zA-Z0-9/_?.=&%+-]+$/.test(v)?v:'/assets/brand/gaeru-logo.webp';};
 const plain=s=>normalizeBrandText(String(s||'')).replace(/\*\*/g,'').replace(/\s+/g,' ').trim();
