@@ -3,10 +3,12 @@
 # Author: Antigravity Assistant
 
 LOG_FILE="/var/log/network_watchdog.log"
-GATEWAY="192.168.31.1"
-DNS="1.1.1.1"
-SSID="Wifi_5G"
-WIFI_UUID="c2ab6752-b9ba-4ad4-9aaa-6561211f2a8c"
+# Load site-specific LAN/Wi-Fi settings from root-owned config outside Git (GAERU-FIND-P10-002)
+[ -r /etc/default/network-watchdog ] && . /etc/default/network-watchdog
+GATEWAY="${GATEWAY:-}"
+DNS="${DNS:-1.1.1.1}"
+SSID="${SSID:-}"
+WIFI_UUID="${WIFI_UUID:-}"
 FAIL_COUNT=0
 MAX_FAILS=3
 HTTP_FAIL_COUNT=0
@@ -39,8 +41,11 @@ rotate_log() {
 
 reconnect_wifi() {
   run_t 15 nmcli dev wifi rescan ifname wlan1 >/dev/null 2>&1 || true
-  run_t 20 nmcli connection up uuid "$WIFI_UUID" >> "$LOG_FILE" 2>&1 || \
+  if [ -n "$WIFI_UUID" ]; then
+    run_t 20 nmcli connection up uuid "$WIFI_UUID" >> "$LOG_FILE" 2>&1 || true
+  elif [ -n "$SSID" ]; then
     run_t 20 nmcli connection up id "$SSID" >> "$LOG_FILE" 2>&1 || true
+  fi
   [ "$(cat /sys/class/net/wlan1/operstate 2>/dev/null)" = "up" ] && iw dev wlan1 set power_save off 2>/dev/null || true
   [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = "up" ] && iw dev wlan0 set power_save off 2>/dev/null || true
 }
@@ -70,7 +75,7 @@ while true; do
   rotate_log
 
   # 1. Wi-Fi Connectivity Check
-  if ping -c 1 -W 2 "$GATEWAY" >/dev/null 2>&1 || ping -c 1 -W 2 "$DNS" >/dev/null 2>&1; then
+  if { [ -n "$GATEWAY" ] && ping -c 1 -W 2 "$GATEWAY" >/dev/null 2>&1; } || ping -c 1 -W 2 "$DNS" >/dev/null 2>&1; then
     if [ $FAIL_COUNT -gt 0 ]; then
       log "Network connectivity recovered! Fail count reset."
       FAIL_COUNT=0
@@ -84,7 +89,7 @@ while true; do
       reconnect_wifi
       sleep 5
 
-      if ping -c 1 -W 3 "$GATEWAY" >/dev/null 2>&1 || ping -c 1 -W 3 "$DNS" >/dev/null 2>&1; then
+      if { [ -n "$GATEWAY" ] && ping -c 1 -W 3 "$GATEWAY" >/dev/null 2>&1; } || ping -c 1 -W 3 "$DNS" >/dev/null 2>&1; then
         log "Reconnection to $SSID successful!"
         FAIL_COUNT=0
       else

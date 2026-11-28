@@ -16,10 +16,14 @@
     "db:seed": "node src/seed.js",
     "admin:hash-password": "node src/hash-password.js",
     "test": "node --test test/*.test.js test/*.test.cjs",
+    "lint": "node scripts/ci-static-check.js",
+    "typecheck": "node scripts/ci-static-check.js --typecheck",
+    "sbom": "node scripts/generate-sbom.js",
     "benchmark:cache": "node scripts/run-experiments.js",
     "build:images": "node scripts/build-responsive-images.js",
     "verify:assets": "node scripts/verify-assets.js",
-    "deploy:mi6": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync-to-mi6.ps1"
+    "deploy:mi6": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sync-to-mi6.ps1",
+    "rollback:mi6": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/rollback-mi6.ps1"
   },
   "dependencies": {
     "@zxing/browser": "^0.2.1",

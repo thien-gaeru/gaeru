@@ -7,6 +7,10 @@ const schema = z.object({
   SESSION_SECRET: z.string().min(32),
   AUTH_ENCRYPTION_KEY: z.string().min(32).optional(),
   ALLOW_LEGACY_SESSION_ENCRYPTION: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+  STRICT_PRODUCTION_CONFIG: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+  CLOUDFLARE_ORIGIN_AUTH_SECRET: z.string().trim().min(16).optional().or(z.literal('').transform(() => undefined)),
+  REQUIRE_CLOUDFLARE_ORIGIN_AUTH: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+  MEDIA_ROOT: z.string().trim().min(1).optional().or(z.literal('').transform(() => undefined)),
   ADMIN_USERNAME: z.string().min(3).max(100),
   ADMIN_PASSWORD_HASH: z.string().regex(/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/),
   PGSSL_CA: z.string().min(1).optional(),
@@ -80,6 +84,18 @@ const schema = z.object({
   if (values.NODE_ENV === "production") {
     if ((!values.AUTH_ENCRYPTION_KEY && !values.ALLOW_LEGACY_SESSION_ENCRYPTION) || values.AUTH_ENCRYPTION_KEY === values.SESSION_SECRET) {
       context.addIssue({ code: "custom", path: ["AUTH_ENCRYPTION_KEY"], message: "AUTH_ENCRYPTION_KEY (>= 32 chars) phải được cấu hình riêng trong production và khác SESSION_SECRET." });
+    }
+    if (values.STRICT_PRODUCTION_CONFIG && values.ALLOW_LEGACY_SESSION_ENCRYPTION) {
+      context.addIssue({ code: "custom", path: ["ALLOW_LEGACY_SESSION_ENCRYPTION"], message: "ALLOW_LEGACY_SESSION_ENCRYPTION không được bật khi STRICT_PRODUCTION_CONFIG=true." });
+    }
+    if ((values.STRICT_PRODUCTION_CONFIG || values.STORE_ORDERS_ENABLED) && !values.PUBLIC_BASE_URL) {
+      context.addIssue({ code: "custom", path: ["PUBLIC_BASE_URL"], message: "PUBLIC_BASE_URL (HTTPS origin) là bắt buộc trong production." });
+    }
+    if (values.STRICT_PRODUCTION_CONFIG && !values.MEDIA_ROOT) {
+      context.addIssue({ code: "custom", path: ["MEDIA_ROOT"], message: "MEDIA_ROOT (thư mục lưu trữ media bền vững) là bắt buộc khi STRICT_PRODUCTION_CONFIG=true." });
+    }
+    if (values.REQUIRE_CLOUDFLARE_ORIGIN_AUTH && !values.CLOUDFLARE_ORIGIN_AUTH_SECRET) {
+      context.addIssue({ code: "custom", path: ["CLOUDFLARE_ORIGIN_AUTH_SECRET"], message: "CLOUDFLARE_ORIGIN_AUTH_SECRET (>= 16 chars) là bắt buộc khi REQUIRE_CLOUDFLARE_ORIGIN_AUTH=true." });
     }
   }
 });

@@ -8,17 +8,63 @@ on:
 permissions:
   contents: read
 jobs:
+  static-and-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run verify:assets
+      - name: Secret scan (gitleaks)
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Dependency vulnerability scan (OSV-Scanner)
+        uses: google/osv-scanner-action/osv-scanner-action@159843b848636d735e8626265514e04258c96241 # v2.0.1
+        with:
+          scan-args: |-
+            --lockfile=package-lock.json
+            --lockfile=infra/mi6/admin/package-lock.json
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_USER: gaeru_ci
+          POSTGRES_PASSWORD: gaeru_ci_ephemeral_password
+          POSTGRES_DB: gaeru_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     strategy:
       matrix:
         node-version: ['26']
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm run verify:assets
       - run: npm test
+      - name: Verify migrations against live PostgreSQL 19
+        env:
+          DATABASE_URL: postgresql://gaeru_ci:gaeru_ci_ephemeral_password@127.0.0.1:5432/gaeru_ci
+          SESSION_SECRET: ci-ephemeral-session-secret-at-least-32-chars
+          ADMIN_USERNAME: ci_admin
+          ADMIN_PASSWORD_HASH: $2b$04$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234
+        run: npm run db:migrate

@@ -547,8 +547,8 @@ async function loadStats() {
   $('#batB').style.width = cap + '%';
   $('#batB').style.background = isCutoff ? 'var(--ok)' : (cap < 20 ? 'var(--bad)' : 'var(--acc)');
   $('#bat').innerHTML = `<span>Nguồn cấp</span><b style="color:${isBypass ? 'var(--ok)' : 'var(--txt)'}">${isBypass ? '🔌 Nguồn ngoài (Bypass 100%)' : '🔋 Pin nội bộ'}</b><span>Trạng thái sạc</span><b style="color:${isCutoff ? 'var(--ok)' : 'var(--acc)'}">${isCutoff ? '🛑 ĐÃ NGẮT SẠC (0 mA – Chống chai pin)' : (b.status === 'Charging' ? '⚡ Đang sạc lên ' + (lim.target_max || 80) + '%' : esc(b.status))}</b><span>Giới hạn tự ngắt</span><b style="color:var(--ok)">${lim.target_max || 80}% (Hồi sạc: ${lim.target_min || 75}%)</b><span>Dòng sạc pin</span><b>${lim.battery?.current_ma ?? b.current_ma} mA</b><span>Nguồn USB</span><b>${lim.usb ? lim.usb.voltage_v + 'V • ' + lim.usb.input_current_ma + ' mA' : '–'}</b><span>Điện áp pin</span><b>${b.voltage_v} V</b><span>Sức khoẻ & Chu kỳ</span><b>${esc(b.health)} (Chu kỳ: ${b.cycles ?? '–'})</b>`;
-  $('#net').innerHTML = `<span>Wi-Fi</span><b>${esc(s.ssid || '–')}</b>` + s.ifaces.map((i) => `<span>${i.name}</span><b>${i.ip}</b><span class="mut">↓↑ ${i.name}</span><b class="mut">${fmtB(i.rate.rx)}/s • ${fmtB(i.rate.tx)}/s</b>`).join('');
-  $('#sys').innerHTML = `<span>Hostname</span><b>${esc(s.hostname)}</b><span>Kernel</span><b>${esc(s.kernel)}</b><span>Uptime</span><b>${fmtUp(s.uptime)}</b><span>SSH</span><b>ssh root@${s.ifaces.find((i) => i.name.startsWith('wlan'))?.ip || s.ifaces[0]?.ip}</b>`;
+  $('#net').innerHTML = `<span>Wi-Fi</span><b>${esc(s.ssid || '–')}</b>` + s.ifaces.map((i) => `<span>${esc(i.name)}</span><b>${esc(i.ip)}</b><span class="mut">↓↑ ${esc(i.name)}</span><b class="mut">${fmtB(i.rate.rx)}/s • ${fmtB(i.rate.tx)}/s</b>`).join('');
+  $('#sys').innerHTML = `<span>Hostname</span><b>${esc(s.hostname)}</b><span>Kernel</span><b>${esc(s.kernel)}</b><span>Uptime</span><b>${fmtUp(s.uptime)}</b><span>SSH</span><b>ssh root@${esc(s.ifaces.find((i) => i.name.startsWith('wlan'))?.ip || s.ifaces[0]?.ip || '')}</b>`;
   if (s.brightness) renderBri(s.brightness.value, s.brightness.max || 4095);
 }
 let briMax = 4095;
@@ -648,8 +648,8 @@ let procs = [];
 async function loadProcs() { procs = await api('/api/processes'); renderProcs(); }
 function renderProcs() {
   const f = $('#pf').value.toLowerCase();
-  $('#procs').innerHTML = procs.filter((p) => !f || p.cmd.toLowerCase().includes(f) || p.user.includes(f) || String(p.pid) === f).map((p) => `<tr><td>${p.pid}</td><td>${esc(p.user)}</td><td>${p.cpu}</td><td>${p.mem}</td><td>${fmtB(p.rss)}</td><td>${p.etime}</td>
-  <td class="sm" style="max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.cmd)}">${esc(p.cmd)}</td><td><button class="btn s" data-kill-pid="${p.pid}" data-kill-sig="SIGTERM">Dừng</button> <button class="btn s d" data-kill-pid="${p.pid}" data-kill-sig="SIGKILL">Kill</button></td></tr>`).join('');
+  $('#procs').innerHTML = procs.filter((p) => !f || p.cmd.toLowerCase().includes(f) || p.user.includes(f) || String(p.pid) === f).map((p) => `<tr><td>${esc(p.pid)}</td><td>${esc(p.user)}</td><td>${esc(p.cpu)}</td><td>${esc(p.mem)}</td><td>${fmtB(p.rss)}</td><td>${esc(p.etime)}</td>
+  <td class="sm" style="max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.cmd)}">${esc(p.cmd)}</td><td><button class="btn s" data-kill-pid="${esc(p.pid)}" data-kill-sig="SIGTERM">Dừng</button> <button class="btn s d" data-kill-pid="${esc(p.pid)}" data-kill-sig="SIGKILL">Kill</button></td></tr>`).join('');
 }
 async function kill(pid, signal) { if (confirm(`Gửi ${signal} tới PID ${pid}?`)) { await act('/api/processes/kill', { pid, signal }, 'Đã gửi ' + signal); setTimeout(loadProcs, 500); } }
 

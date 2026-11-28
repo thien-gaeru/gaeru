@@ -17,9 +17,18 @@ jobs:
     name: Dispatch Event to gaeru-mobile
     runs-on: ubuntu-latest
     steps:
+      - name: Mint short-lived GitHub App token (preferred over static PAT)
+        id: app_token
+        if: ${{ vars.MOBILE_SYNC_APP_ID != '' }}
+        uses: actions/create-github-app-token@df432ceedc7162793a195dd1713ff69aefc7379e # v2.0.6
+        with:
+          app-id: ${{ vars.MOBILE_SYNC_APP_ID }}
+          private-key: ${{ secrets.MOBILE_SYNC_APP_PRIVATE_KEY }}
+          owner: thien-gaeru
+          repositories: gaeru-mobile
       - name: Trigger Mobile App Real-time Sync
         env:
-          DISPATCH_TOKEN: ${{ secrets.MOBILE_SYNC_PAT || secrets.GH_PAT || '' }}
+          DISPATCH_TOKEN: ${{ steps.app_token.outputs.token || secrets.MOBILE_SYNC_PAT || '' }}
           EVENT_SHA: ${{ github.sha }}
           EVENT_REF: ${{ github.ref }}
         run: |
@@ -27,14 +36,14 @@ jobs:
           if [ -n "$DISPATCH_TOKEN" ]; then
             echo "Đang phát tín hiệu repository_dispatch [gaeru_web_updated] sang gaeru-mobile..."
             payload=$(jq -n --arg commit "$EVENT_SHA" --arg ref "$EVENT_REF" '{"event_type":"gaeru_web_updated","client_payload":{"commit":$commit,"ref":$ref}}')
-            printf 'header = "Authorization: token %s"\n' "$DISPATCH_TOKEN" | curl --fail --silent --show-error --location --max-time 15 \
+            printf 'header = "Authorization: Bearer %s"\n' "$DISPATCH_TOKEN" | curl --fail --silent --show-error --proto '=https' --max-time 15 \
               -X POST \
               --config - \
-              -H "Accept: application/vnd.github.v3+json" \
+              -H "Accept: application/vnd.github+json" \
               -H "Content-Type: application/json" \
               https://api.github.com/repos/thien-gaeru/gaeru-mobile/dispatches \
               -d "$payload"
-            echo "✅ Đã phát tín hiệu thành công!"
+            echo "Đã phát tín hiệu thành công!"
           else
-            echo "ℹ️ MOBILE_SYNC_PAT chưa được cấu hình trong Secrets. Mobile app vẫn tự động đồng bộ theo chu kỳ 2 giờ và Realtime SSE / ETag."
+            echo "Chưa cấu hình MOBILE_SYNC_APP_ID/MOBILE_SYNC_PAT. Mobile app vẫn tự động đồng bộ qua ETag / SSE."
           fi

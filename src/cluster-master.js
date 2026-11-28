@@ -237,7 +237,13 @@ async function executeRollingReload() {
 
   try {
     try {
-      require('dotenv').config({ path: path.join(ROOT_DIR, '.env'), override: true });
+      const envPath = path.join(ROOT_DIR, '.env');
+      const st = typeof fs.lstatSync === 'function' ? fs.lstatSync(envPath) : null;
+      if (st && st.isFile() && !st.isSymbolicLink()) {
+        require('dotenv').config({ path: envPath, override: true });
+      } else if (st && st.isSymbolicLink()) {
+        log('Refusing to reload symlinked .env file during rolling reload.', 'ERROR');
+      }
     } catch (_) {}
 
     for (let i = 0; i < NUM_WORKERS; i++) {
@@ -470,7 +476,7 @@ async function gracefulShutdown() {
           } catch (_) {}
         }
         resolve();
-      }, 12000);
+      }, 20000);
       forceTimer.unref?.();
     })
   ]);

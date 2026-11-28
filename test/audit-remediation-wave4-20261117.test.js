@@ -63,11 +63,23 @@ async function createIsolatedPool(t) {
   return pool;
 }
 
+function listFilesCompat(gitArgs, fallbackFn) {
+  if (fs.existsSync(path.join(ROOT_DIR, '.git'))) {
+    try {
+      return execSync(`git ls-files ${gitArgs}`, { cwd: ROOT_DIR, encoding: 'utf8' })
+        .trim()
+        .split(/\r?\n/)
+        .filter(Boolean);
+    } catch (_) {}
+  }
+  return fallbackFn();
+}
+
 test('Wave 4.1: HTML cache-busting ?v= versions are consistent and CI/backup scripts use LF endings', () => {
-  const htmlFiles = execSync('git ls-files *.html admin/*.html', { cwd: ROOT_DIR, encoding: 'utf8' })
-    .trim()
-    .split(/\r?\n/)
-    .filter(Boolean);
+  const htmlFiles = listFilesCompat('*.html admin/*.html', () => [
+    ...fs.readdirSync(ROOT_DIR).filter((f) => f.endsWith('.html')),
+    ...(fs.existsSync(path.join(ROOT_DIR, 'admin')) ? fs.readdirSync(path.join(ROOT_DIR, 'admin')).filter((f) => f.endsWith('.html')).map((f) => `admin/${f}`) : [])
+  ]);
 
   const versionsByAsset = new Map();
   for (const rel of htmlFiles) {
@@ -102,8 +114,8 @@ test('Wave 4.1: HTML cache-busting ?v= versions are consistent and CI/backup scr
   }
 
   const lfFiles = [
-    ...execSync('git ls-files .github/workflows/*.yml', { cwd: ROOT_DIR, encoding: 'utf8' }).trim().split(/\r?\n/),
-    ...execSync('git ls-files scripts/mi6-backup/*.sh', { cwd: ROOT_DIR, encoding: 'utf8' }).trim().split(/\r?\n/)
+    ...listFilesCompat('.github/workflows/*.yml', () => fs.readdirSync(path.join(ROOT_DIR, '.github/workflows')).filter((f) => f.endsWith('.yml')).map((f) => `.github/workflows/${f}`)),
+    ...listFilesCompat('scripts/mi6-backup/*.sh', () => fs.readdirSync(path.join(ROOT_DIR, 'scripts/mi6-backup')).filter((f) => f.endsWith('.sh')).map((f) => `scripts/mi6-backup/${f}`))
   ].filter(Boolean);
 
   for (const rel of lfFiles) {

@@ -4,15 +4,17 @@ services:
     runtime: node
     plan: free
     region: singapore
-    buildCommand: npm ci --include=dev && npm test
-    startCommand: npm run db:migrate && npm run db:seed && npm start
+    buildCommand: npm ci --include=dev --ignore-scripts && npm run lint && npm test
+    startCommand: npm run db:migrate && npm start
     healthCheckPath: /api/health
     autoDeployTrigger: off
     envVars:
+      - key: PUBLIC_BASE_URL
+        sync: false
       - key: MEDIA_ROOT
         sync: false
       - key: NODE_VERSION
-        value: 26.13.0
+        value: 26.13.1
       - key: NODE_ENV
         value: production
       - key: PGSSL
@@ -36,4 +38,4 @@ databases:
     user: gaeru_store
     plan: free
     region: singapore
-    postgresMajorVersion: "16"
+    postgresMajorVersion: "19"

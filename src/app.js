@@ -199,7 +199,12 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   require('./cache').clearHtmlCacheOnly();
   attachTransactionalCacheInvalidation(pool);
   const app = express();
-  app.use(require('./lib/readiness-gate').readinessMiddleware);
+  app.use(require('./lib/readiness-gate').createReadinessMiddleware({
+    dbProbe: pool && typeof pool.query === 'function' ? () => pool.query('SELECT 1') : null,
+    dbProbeCacheMs: Number.isFinite(Number(config?.READINESS_DB_CACHE_MS))
+      ? Number(config.READINESS_DB_CACHE_MS)
+      : ((config?.NODE_ENV || process.env.NODE_ENV) === 'test' ? 0 : 2000)
+  }));
   app.use(require('./lib/public-compression').publicCompression());
   const normalizePublicBase=require('./primary-domain').normalizePublicBase;
   config={...config,PUBLIC_BASE_URL:normalizePublicBase(config.PUBLIC_BASE_URL),...(config.smtp?{smtp:{...config.smtp,publicBaseUrl:normalizePublicBase(config.smtp.publicBaseUrl||config.PUBLIC_BASE_URL)}}:{})};
@@ -209,7 +214,15 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   app.disable("x-powered-by");
   app.set('case sensitive routing', true);
   const net = require("node:net");
+  const crypto = require("node:crypto");
   const CF_RAY_RE = /^[0-9a-f]{16}-[A-Z0-9]{3,8}$/i;
+  function matchesOriginAuthSecret(provided, expected) {
+    if (!provided || !expected) return false;
+    const a = Buffer.from(String(provided), 'utf8');
+    const b = Buffer.from(String(expected), 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
   app.use((req, _res, next) => {
     const remoteAddr = String(req.socket?.remoteAddress || "");
     const isLoopback = remoteAddr === "127.0.0.1" || remoteAddr === "::1" || remoteAddr === "::ffff:127.0.0.1";
@@ -217,12 +230,17 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
     const cfRay = String(req.headers["cf-ray"] || "").trim();
     const rawTrustCf = config?.TRUST_CLOUDFLARE_LOOPBACK ?? process.env.TRUST_CLOUDFLARE_LOOPBACK;
     const trustLocalXff = String(config?.TRUST_LOCAL_X_FORWARDED_FOR ?? process.env.TRUST_LOCAL_X_FORWARDED_FOR ?? "false").trim().toLowerCase() === "true";
-    // SEC-07: When TRUST_LOCAL_X_FORWARDED_FOR=true (non-Cloudflare local proxy), do not trust spoofable CF headers unless explicitly enabled,
-    // and extract the rightmost proxy-appended IP hop instead of the client-spoofable leftmost hop.
+    const originAuthSecret = String(config?.CLOUDFLARE_ORIGIN_AUTH_SECRET ?? process.env.CLOUDFLARE_ORIGIN_AUTH_SECRET ?? "").trim();
+    const requireOriginAuth = Boolean(originAuthSecret)
+      || String(config?.REQUIRE_CLOUDFLARE_ORIGIN_AUTH ?? process.env.REQUIRE_CLOUDFLARE_ORIGIN_AUTH ?? "false").trim().toLowerCase() === "true";
+    const originAuthHeader = String(req.headers["x-gaeru-origin-auth"] || "").trim();
+    const originAuthVerified = !requireOriginAuth || matchesOriginAuthSecret(originAuthHeader, originAuthSecret);
+    // SEC-07 & GAERU-FIND-P10-002: When CLOUDFLARE_ORIGIN_AUTH_SECRET / REQUIRE_CLOUDFLARE_ORIGIN_AUTH is active,
+    // require constant-time verified X-GAERU-Origin-Auth before honoring loopback CF-Connecting-IP.
     const trustCfLoopback = rawTrustCf !== undefined
       ? String(rawTrustCf).trim().toLowerCase() !== "false"
       : !trustLocalXff;
-    if (isLoopback && trustCfLoopback && cfConnectingIp && CF_RAY_RE.test(cfRay) && net.isIP(cfConnectingIp)) {
+    if (isLoopback && trustCfLoopback && originAuthVerified && cfConnectingIp && CF_RAY_RE.test(cfRay) && net.isIP(cfConnectingIp)) {
       req.headers["x-forwarded-for"] = cfConnectingIp;
     } else if (isLoopback && trustLocalXff && req.headers["x-forwarded-for"]) {
       delete req.headers["cf-connecting-ip"];
@@ -230,10 +248,11 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
       const rightmostHop = hops.length ? hops[hops.length - 1] : "";
       if (net.isIP(rightmostHop)) req.headers["x-forwarded-for"] = rightmostHop;
       else delete req.headers["x-forwarded-for"];
-    } else if ((config?.NODE_ENV || process.env.NODE_ENV) === "production") {
+    } else if ((config?.NODE_ENV || process.env.NODE_ENV) === "production" || (requireOriginAuth && !originAuthVerified)) {
       delete req.headers["cf-connecting-ip"];
       delete req.headers["x-forwarded-for"];
     }
+    delete req.headers["x-gaeru-origin-auth"];
     next();
   });
   app.set("trust proxy", "loopback");
@@ -334,12 +353,16 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   app.use(config.accountSecurity.sessionGuard);
   app.use("/api/account-security",config.accountSecurity.router);
   app.use("/api/account-deletion",require("./account-retention").createDeletionConfirmation(pool,config));
-  app.get("/api/health", async (req, res, next) => {
+  app.get("/api/health", async (req, res) => {
     try {
       await pool.query("SELECT 1");
       res.set({'Cache-Control':'no-store','X-GAERU-Web-TLS':req.secure?'observed_https':'observed_http','X-GAERU-Media-Backend':require('./lib/filesystem-media').status().provider+'-'+(require('./lib/filesystem-media').status().verified?'ready':'unverified'),'X-GAERU-Media-Local-References':require('./media-storage-audit').auditStatus().state,'X-GAERU-Media-Volume':require('./lib/filesystem-media').status().volumeFingerprint||'unverified','X-GAERU-Media-Error':require('./lib/filesystem-media').status().errorCode||'none','X-GAERU-Media-Persistence':require('./lib/filesystem-media').status().verified?(require('./lib/filesystem-media').status().persistenceMarkerFound?'seen':'new'):'unverified'}).json({ status: "ok" });
-    } catch (error) {
-      next(error);
+    } catch (_error) {
+      res.set({ 'Cache-Control': 'no-store' }).status(503).json({
+        status: "error",
+        error: "DB_UNAVAILABLE",
+        message: "Cơ sở dữ liệu hiện không khả dụng."
+      });
     }
   });
 

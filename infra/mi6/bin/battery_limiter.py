@@ -48,7 +48,20 @@ DEFAULT_TARGET_MIN = 75
 FLOAT_VOLT_CLAMP   = 4080000  # 4.08V
 CHECK_INTERVAL     = 5        # seconds
 
+MAX_LOG_BYTES = 2 * 1024 * 1024
+
+def rotate_log():
+    try:
+        if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > MAX_LOG_BYTES:
+            bak = LOG_FILE + '.1'
+            if os.path.exists(bak):
+                os.remove(bak)
+            os.replace(LOG_FILE, bak)
+    except Exception:
+        pass
+
 def log(msg):
+    rotate_log()
     ts = time.strftime('%Y-%m-%d %H:%M:%S')
     line = "[{}] {}\n".format(ts, msg)
     try:
@@ -68,6 +81,15 @@ def rd(path, default=None):
         with open(path, 'r') as f:
             return f.read().strip()
     except Exception:
+        return default
+
+def rd_int(path, default=0):
+    raw = rd(path, None)
+    if raw is None or raw == '':
+        return default
+    try:
+        return int(raw)
+    except (ValueError, TypeError):
         return default
 
 def wr(path, val):
@@ -103,31 +125,30 @@ def load_config():
     return target_max, target_min
 
 def get_live_metrics():
-    # Use real BMS fuel gauge for capacity
-    cap_str = rd(NODE_BMS_CAP)
-    if not cap_str:
-        cap_str = rd('/sys/class/power_supply/battery/capacity', '0')
-    cap = int(cap_str or 0)
+    # Use real BMS fuel gauge for capacity with safe integer parsing (GAERU-FIND-P03-023)
+    cap = rd_int(NODE_BMS_CAP, -1)
+    if cap < 0:
+        cap = rd_int('/sys/class/power_supply/battery/capacity', 0)
 
     # Battery current in mA: negative = charging, positive = discharging
-    raw_b_curr = int(rd(NODE_BATT_CURR, '0') or 0)
+    raw_b_curr = rd_int(NODE_BATT_CURR, 0)
     batt_ma = -raw_b_curr // 1000
 
-    raw_b_volt = int(rd(NODE_BATT_VOLT, '0') or 0)
+    raw_b_volt = rd_int(NODE_BATT_VOLT, 0)
     batt_v = round(raw_b_volt / 1e6, 3)
 
-    raw_temp = int(rd(NODE_BATT_TEMP, '0') or 0)
+    raw_temp = rd_int(NODE_BATT_TEMP, 0)
     batt_temp = round(raw_temp / 10.0, 1)
 
     status = rd(NODE_BATT_STATUS, 'Unknown')
-    temp_lvl = int(rd(NODE_TEMP_LEVEL, '0') or 0)
+    temp_lvl = rd_int(NODE_TEMP_LEVEL, 0)
     input_suspended = rd(NODE_SUSPEND, '0') == '1'
 
     # USB metrics
-    raw_u_volt = int(rd(NODE_USB_VOLT, '0') or 0)
+    raw_u_volt = rd_int(NODE_USB_VOLT, 0)
     usb_v = round(raw_u_volt / 1e6, 2)
 
-    raw_u_curr = int(rd(NODE_USB_CURR, '0') or 0)
+    raw_u_curr = rd_int(NODE_USB_CURR, 0)
     usb_ma = raw_u_curr // 1000
 
     usb_online = rd(NODE_USB_ONLINE, '0') == '1'
@@ -177,8 +198,8 @@ def main():
             # SDP Anti-Suspend Watchdog: if plugged into a PC USB port (REAL_TYPE=USB, VBUS >= 4.4V)
             # and the PC host puts the USB bus into 2mA Suspend (sdp_current_max <= 2000, current_max == 0),
             # re-enumerate the ConfigFS USB gadget (with MSFT100 RNDIS descriptors) to wake the port back to 500mA.
-            sdp_max = int(rd('/sys/class/power_supply/usb/sdp_current_max', '-22') or -22)
-            cur_max = int(rd('/sys/class/power_supply/usb/current_max', '500000') or 0)
+            sdp_max = rd_int('/sys/class/power_supply/usb/sdp_current_max', -22)
+            cur_max = rd_int('/sys/class/power_supply/usb/current_max', 500000)
             real_type = rd('/sys/class/power_supply/usb/real_type', '')
             now_ts = time.time()
             if real_type == 'USB' and m['usb_v'] >= 4.4 and (0 <= sdp_max <= 2500 or cur_max == 0):
@@ -196,11 +217,11 @@ def main():
                     wr(NODE_SUSPEND, '0')
 
             # Maintain float voltage clamp
-            cur_float = int(rd(NODE_BMS_FLOAT_V, '0') or 0)
+            cur_float = rd_int(NODE_BMS_FLOAT_V, 0)
             if cur_float > FLOAT_VOLT_CLAMP:
                 wr(NODE_BMS_FLOAT_V, FLOAT_VOLT_CLAMP)
 
-            raw_ocv = int(rd('/sys/class/power_supply/bms/voltage_ocv', '3900000') or 3900000)
+            raw_ocv = rd_int('/sys/class/power_supply/bms/voltage_ocv', 3900000)
             ocv_v = round(raw_ocv / 1e6, 3)
 
             # Debounce transient CPU/GPU load voltage dips (< 3.68V) when resting OCV & capacity are healthy,

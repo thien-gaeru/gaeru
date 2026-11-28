@@ -412,6 +412,22 @@ async function shutdown() {
     await Promise.allSettled([startTask.catch(() => {}), mediaAuditTask, staticMediaSyncTask, momoReconciliationStopped]);
   }
   try {
+    const { flushPendingVisits } = require('./traffic-tracker');
+    if (typeof flushPendingVisits === 'function') {
+      let flushTimer;
+      const flushDeadline = typeof setTimeout === 'function'
+        ? new Promise(resolve => { flushTimer = setTimeout(resolve, 2000); flushTimer?.unref?.(); })
+        : Promise.resolve();
+      await Promise.race([
+        Promise.allSettled([flushPendingVisits(highPriorityPool), flushPendingVisits(pool)]),
+        flushDeadline
+      ]);
+      if (flushTimer && typeof clearTimeout === 'function') clearTimeout(flushTimer);
+    }
+  } catch (error) {
+    console.error("Traffic tracker flush failed during shutdown:", errorSummary(error));
+  }
+  try {
     await sessionStore.close();
   } catch (error) {
     console.error("Session store shutdown failed:", errorSummary(error));
@@ -434,8 +450,22 @@ process.on("disconnect", shutdown);
 process.on("message", (msg) => {
   if (msg && msg.type === "GRACEFUL_SHUTDOWN") void shutdown();
 });
+const unhandledRejectionTimestamps = [];
 process.on("unhandledRejection", (reason) => {
-  console.error("Unhandled promise rejection in server runtime:", errorSummary(reason));
+  const now = Date.now();
+  while (unhandledRejectionTimestamps.length && now - unhandledRejectionTimestamps[0] > 60000) {
+    unhandledRejectionTimestamps.shift();
+  }
+  unhandledRejectionTimestamps.push(now);
+  console.error("Unhandled promise rejection in server runtime:", JSON.stringify({
+    ...errorSummary(reason),
+    recentCount60s: unhandledRejectionTimestamps.length
+  }));
+  if (unhandledRejectionTimestamps.length >= 5 || process.env.GAERU_FAIL_FAST_ON_REJECTION === 'true') {
+    console.error("Excessive unhandled promise rejections detected; initiating graceful worker shutdown for supervisor recovery.");
+    process.exitCode = 1;
+    void shutdown();
+  }
 });
 process.on("uncaughtException", (error) => {
   console.error("Uncaught exception in server runtime:", errorSummary(error));
