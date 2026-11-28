@@ -165,19 +165,50 @@ class FailoverSyncManager {
       if (!this.pool) throw new Error('Chưa có cơ sở dữ liệu để đồng bộ.');
       // Read both snapshots before opening a transaction. No partial catalog or
       // stock update is committed if either request or any inventory check fails.
+      const MAX_SYNC_BYTES = 10 * 1024 * 1024;
+      const readBoundedJson = async (response, label) => {
+        const declaredLength = Number(response.headers?.get?.('content-length'));
+        if (Number.isFinite(declaredLength) && declaredLength > MAX_SYNC_BYTES) {
+          throw new Error(`Phản hồi ${label} từ máy chủ chính vượt giới hạn kích thước cho phép.`);
+        }
+        if (typeof response.text === 'function') {
+          const text = await response.text();
+          if (Buffer.byteLength(text, 'utf8') > MAX_SYNC_BYTES) {
+            throw new Error(`Phản hồi ${label} từ máy chủ chính vượt giới hạn kích thước cho phép.`);
+          }
+          return JSON.parse(text);
+        }
+        const parsed = await response.json();
+        if (Buffer.byteLength(JSON.stringify(parsed || {}), 'utf8') > MAX_SYNC_BYTES) {
+          throw new Error(`Phản hồi ${label} từ máy chủ chính vượt giới hạn kích thước cho phép.`);
+        }
+        return parsed;
+      };
       const [prodRes, setRes] = await Promise.all([
         fetcher(`${this.primaryApiBase}/api/products`, {
+          redirect: 'error',
           signal: AbortSignal.timeout(10000)
         }),
         fetcher(`${this.primaryApiBase}/api/settings/public`, {
+          redirect: 'error',
           signal: AbortSignal.timeout(8000)
         })
       ]);
       if (!prodRes.ok || !setRes.ok) throw new Error(`Đồng bộ thất bại: HTTP ${!prodRes.ok ? prodRes.status : setRes.status}`);
-      const [prodData, settings] = await Promise.all([prodRes.json(), setRes.json()]);
+      const [prodData, settings] = await Promise.all([
+        readBoundedJson(prodRes, 'products'),
+        readBoundedJson(setRes, 'settings')
+      ]);
       const products = Array.isArray(prodData) ? prodData : prodData?.products;
       if (!Array.isArray(products) || !settings || typeof settings !== 'object' || Array.isArray(settings)) {
         throw new Error('Dữ liệu đồng bộ từ máy chủ chính không hợp lệ.');
+      }
+      const protectEmptyCatalog = Boolean(
+        this.config.PROTECT_EMPTY_CATALOG_SYNC === true ||
+        (this.config.NODE_ENV === 'production' && this.config.ALLOW_EMPTY_CATALOG_SYNC !== true)
+      );
+      if (products.length === 0 && protectEmptyCatalog) {
+        throw new Error('Máy chủ chính trả về danh mục sản phẩm rỗng; hủy đồng bộ để bảo vệ toàn vẹn danh mục dự phòng.');
       }
       const actor = { username: 'failover-sync', source: 'system', fullName: 'Đồng bộ máy chủ dự phòng' };
       await withTransaction(this.pool, async client => {
@@ -335,7 +366,7 @@ class FailoverSyncManager {
     return {
       ok: true,
       role: 'primary',
-      message: 'Đã kích hoạt máy chủ LG G7 ThinQ trở thành Máy Chủ Chính (Active Primary).'
+      message: 'Đã kích hoạt máy chủ dự phòng GAERU trở thành Máy Chủ Chính (Active Primary).'
     };
   }
 
@@ -346,7 +377,7 @@ class FailoverSyncManager {
     return {
       ok: true,
       role: 'standby',
-      message: 'Đã chuyển máy chủ LG G7 ThinQ về chế độ Máy Chủ Dự Phòng Thường Trực (Hot Standby Failover).'
+      message: 'Đã chuyển máy chủ dự phòng GAERU về chế độ Máy Chủ Dự Phòng Thường Trực (Hot Standby Failover).'
     };
   }
 }

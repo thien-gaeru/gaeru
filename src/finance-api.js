@@ -114,7 +114,7 @@ function createFinanceApi(pool) {
     WHEN o.payment_status='paid' THEN GREATEST(0::bigint, COALESCE(o.total_vnd,0)::bigint - COALESCE(mr.refunded,0)::bigint)
     ELSE GREATEST(0::bigint, COALESCE(r.received,0)::bigint - COALESCE(mr.refunded,0)::bigint)
   END`;
-  const outstandingPredicateSql = `(o.payment_status<>'paid' OR (o.payment_method='cod' AND ${unsettledCarrierCodSql} AND COALESCE(r.received,0)<COALESCE(o.total_vnd,0))) AND o.status<>'cancelled' AND o.return_completed_at IS NULL`;
+  const outstandingPredicateSql = `((o.payment_status<>'paid' AND o.return_completed_at IS NULL) OR (o.payment_method='cod' AND ${unsettledCarrierCodSql} AND COALESCE(r.received,0)<COALESCE(o.total_vnd,0))) AND o.status<>'cancelled'`;
   const momoRefundJoinSql = `LEFT JOIN (SELECT order_id,SUM(amount_vnd) refunded,SUM(COALESCE(loyalty_clawback_vnd,0)) clawback FROM momo_refunds WHERE status='succeeded' GROUP BY order_id) mr ON mr.order_id=o.id`;
   router.get("/finance/summary", requirePermission("finance.read"), route(async (_req, res) => {
     const result = await pool.query(`SELECT
@@ -161,7 +161,6 @@ function createFinanceApi(pool) {
       const order = (await client.query("SELECT * FROM orders WHERE id=$1 FOR UPDATE", [data.orderId])).rows[0];
       if (!order) throw fail(404, "Không tìm thấy đơn hàng.");
       if (["vnpay", "momo", "zalopay"].includes(order.payment_method)) throw fail(409, "Thanh toán trực tuyến được đối soát qua cổng thanh toán.");
-      if (order.return_completed_at) throw fail(409, "Đơn hàng đã hoàn trả xong; không thể ghi nhận phiếu thu mới.");
       if (order.status === "cancelled" || order.total_vnd === null) throw fail(409, "Đơn đã kết thúc, đã thu đủ tiền hoặc chưa chốt tổng.");
       if (order.payment_method === "cod" && !["shipped", "completed"].includes(order.status)) throw fail(409, "Chỉ ghi nhận tiền COD sau khi giao hàng.");
       const carrierCodShip = order.payment_method === "cod"
@@ -169,6 +168,9 @@ function createFinanceApi(pool) {
         : null;
       const received = await receiptTotal(client, order.id);
       const isUnsettledCarrierCod = Boolean(carrierCodShip && carrierCodShip.cod_settlement_status !== "settled" && received < order.total_vnd);
+      if (order.return_completed_at && !isUnsettledCarrierCod) {
+        throw fail(409, "Đơn hàng đã hoàn trả xong; không thể ghi nhận phiếu thu mới.");
+      }
       if (order.payment_status === "paid" && !isUnsettledCarrierCod) {
         throw fail(409, "Đơn đã kết thúc, đã thu đủ tiền hoặc chưa chốt tổng.");
       }

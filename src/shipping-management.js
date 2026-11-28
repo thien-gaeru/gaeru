@@ -2,7 +2,7 @@ const { Router } = require('express');
 const { z } = require('zod');
 const { rateLimit } = require('express-rate-limit');
 const { LRUCache } = require('lru-cache');
-const { withTransaction } = require('./db');
+const { withTransaction, onTransactionCommit } = require('./db');
 const { requireCsrf } = require('./security');
 const { requirePermission } = require('./staff-access');
 const { readRecord } = require('./admin-configuration');
@@ -727,15 +727,17 @@ async function applyCarrierDeliveryTransition(client, shipment, newNormalizedSta
         }
       }
 
-      try {
-        const { publishAdminEvent } = require('./realtime-sse');
-        publishAdminEvent('order:update', {
-          orderId: shipment.order_id,
-          orderNumber: shipment.orderNumber,
-          status: 'completed',
-          paymentStatus: 'paid'
-        });
-      } catch (_) {}
+      onTransactionCommit(client, () => {
+        try {
+          const { publishAdminEvent } = require('./realtime-sse');
+          publishAdminEvent('order:update', {
+            orderId: shipment.order_id,
+            orderNumber: shipment.orderNumber,
+            status: 'completed',
+            paymentStatus: 'paid'
+          });
+        } catch (_) {}
+      });
     } else {
       await client.query(
         'UPDATE orders SET delivered_at = COALESCE(delivered_at, now()), updated_at = now() WHERE id = $1',
@@ -1513,7 +1515,11 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     }
 
     const sigHeader = String(headers['x-webhook-signature'] || headers['x-signature'] || '').trim();
-    const isHmacMode = carrierRecord?.data?.webhookAuthMode === 'hmac';
+    const isHmacMode = Boolean(
+      carrierRecord?.data?.webhookAuthMode === 'hmac' ||
+      config?.REQUIRE_WEBHOOK_HMAC === true ||
+      (config?.NODE_ENV === 'production' && carrierRecord?.data?.webhookAuthMode !== 'static_secret')
+    );
     if (sigHeader || isHmacMode) {
       if (!sigHeader) {
         throw fail('Thiếu chữ ký HMAC Webhook vận chuyển.', 401);

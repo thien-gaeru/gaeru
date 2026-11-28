@@ -43,7 +43,7 @@ async function purgeCareRequestsByEntity(client, filterColumn, entityId) {
  * @param {object} [options.inventory] - Inventory module reference
  * @returns {Promise<object|null>} The deleted order record if found, or null
  */
-async function deleteOrderPermanently(client, orderId, { actor = { username: 'system', source: 'order_deletion' }, inventory } = {}) {
+async function deleteOrderPermanently(client, orderId, { actor = { username: 'system', source: 'order_deletion' }, inventory, allowFiscalPurge = false, enforceFiscalImmutability = false } = {}) {
   if (!orderId) return null;
 
   // 1. Lock and fetch order
@@ -73,8 +73,39 @@ async function deleteOrderPermanently(client, orderId, { actor = { username: 'sy
     }
   }
 
+  const strictFiscalImmutability = Boolean(
+    enforceFiscalImmutability ||
+    process.env.GAERU_ENFORCE_FISCAL_IMMUTABILITY === 'true' ||
+    process.env.NODE_ENV === 'production'
+  );
   if (isOwner) {
-    // Quản trị tối cao có quyền xóa vĩnh viễn đơn hàng không bị các hạn chế về chứng từ, hóa đơn, phiếu thu & vận đơn
+    if (strictFiscalImmutability && allowFiscalPurge !== true) {
+      const issuedInv = await client.query(
+        "SELECT id, invoice_number, invoice_series FROM misa_einvoices WHERE order_id = $1 AND status = 'issued' LIMIT 1",
+        [order.id]
+      );
+      if (issuedInv.rows.length) {
+        throw Object.assign(
+          new Error(`Không thể xóa cứng đơn hàng đã xuất hóa đơn điện tử hợp lệ (${issuedInv.rows[0].invoice_series}-${issuedInv.rows[0].invoice_number}). Theo Nghị định 123/2020/NĐ-CP, cần hủy/điều chỉnh hóa đơn trên cơ quan thuế trước.`),
+          { status: 409 }
+        );
+      }
+      const existingFiscalReceipt = await client.query('SELECT id FROM sales_receipts WHERE order_id = $1 LIMIT 1', [order.id]);
+      if (existingFiscalReceipt.rows.length) {
+        throw Object.assign(
+          new Error('Không thể xóa cứng đơn hàng đã phát sinh phiếu thu kế toán bất biến (sales_receipts) trong chế độ bảo vệ sổ kế toán.'),
+          { status: 409 }
+        );
+      }
+      const existingCodAlloc = await client.query('SELECT id FROM cod_settlement_allocations WHERE order_id = $1 LIMIT 1', [order.id]);
+      if (existingCodAlloc.rows.length) {
+        throw Object.assign(
+          new Error('Không thể xóa cứng đơn hàng đã phát sinh phân bổ đối soát COD bất biến trong chế độ bảo vệ sổ kế toán.'),
+          { status: 409 }
+        );
+      }
+    }
+    // Quản trị tối cao có quyền xóa vĩnh viễn đơn hàng (chỉ bật trigger bypass khi vượt qua chốt bảo vệ sổ kế toán)
     await client.query("SET LOCAL gaeru.allow_owner_order_purge = 'on'");
   } else {
     // Nhân viên được phân quyền: Giữ nguyên 100% các điều kiện hạn chế và chốt chặn an toàn
@@ -207,11 +238,15 @@ async function deleteOrderPermanently(client, orderId, { actor = { username: 'sy
   // F. COD return intakes
   await client.query('DELETE FROM cod_return_intakes WHERE order_id = $1', [order.id]);
 
-  // G. COD settlement allocations (rebalance batch total if deleting)
+  // G. COD settlement allocations (lock batches in deterministic order before rebalancing totals — REM-047)
   const allocs = (await client.query(
-    'SELECT batch_id, allocated_amount_vnd FROM cod_settlement_allocations WHERE order_id = $1',
+    'SELECT batch_id, allocated_amount_vnd FROM cod_settlement_allocations WHERE order_id = $1 ORDER BY batch_id ASC',
     [order.id]
   )).rows;
+  const lockedBatchIds = [...new Set(allocs.map(al => al.batch_id).filter(Boolean))].sort();
+  for (const batchId of lockedBatchIds) {
+    await client.query('SELECT id FROM cod_settlement_batches WHERE id = $1 FOR UPDATE', [batchId]);
+  }
   for (const al of allocs) {
     if (al.batch_id) {
       await client.query(

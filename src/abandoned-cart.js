@@ -281,9 +281,19 @@ async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null
      FROM abandoned_carts`
   )).rows[0];
 
-  const total = Number(summary.total_count || 0);
+  const totalAll = Number(summary.total_count || 0);
   const recovered = Number(summary.recovered_count || 0);
-  const recoveryRate = total > 0 ? Math.round((recovered / total) * 100) : 0;
+  const recoveryRate = totalAll > 0 ? Math.round((recovered / totalAll) * 100) : 0;
+  const statusCountMap = {
+    abandoned: Number(summary.abandoned_count || 0),
+    recovering: Number(summary.recovering_count || 0),
+    recovered: Number(summary.recovered_count || 0),
+    expired: Number(summary.expired_count || 0),
+    opted_out: Number(summary.opted_out_count || 0)
+  };
+  const filteredTotal = status
+    ? (Object.prototype.hasOwnProperty.call(statusCountMap, status) ? statusCountMap[status] : rows.length)
+    : totalAll;
 
   return {
     carts: rows,
@@ -293,7 +303,7 @@ async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null
     },
     page: p,
     pageSize,
-    total
+    total: filteredTotal
   };
 }
 
@@ -603,6 +613,11 @@ function createAbandonedCartApi(pool, config, { mailer = null } = {}) {
       try {
         const mailTransport = mailer || makeMailer(config);
         const cart = await withTransaction(pool, async (client) => {
+          // REM-055: Cross-worker advisory lock + atomic cooldown window prevents duplicate concurrent manual reminds
+          const adv = (await client.query("SELECT pg_try_advisory_xact_lock(hashtext('abandoned-remind:' || $1)) AS acquired", [id])).rows[0];
+          if (!adv?.acquired) {
+            throw fail('Email nhắc giỏ hàng đang được gửi từ phiên khác. Vui lòng chờ hoàn tất.', 409);
+          }
           const existing = (await client.query(
             'SELECT * FROM abandoned_carts WHERE id = $1 FOR UPDATE',
             [id]
@@ -613,6 +628,11 @@ function createAbandonedCartApi(pool, config, { mailer = null } = {}) {
           }
           if (!existing.recovery_consent || !existing.consent_confirmed_at) {
             throw fail('Khách hàng chưa đồng ý nhận email nhắc giỏ hàng.', 409);
+          }
+          const nextMs = existing.next_reminder_at ? new Date(existing.next_reminder_at).getTime() : 0;
+          const updatedMs = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
+          if (nextMs > Date.now() + 13 * 60 * 1000 && nextMs <= Date.now() + 16 * 60 * 1000 && updatedMs > Date.now() - 2 * 60 * 1000) {
+            throw fail('Email nhắc giỏ hàng vừa được yêu cầu gửi. Vui lòng đợi 1 phút trước khi gửi lại.', 409);
           }
           const suppressed = (await client.query(
             'SELECT 1 FROM marketing_email_suppressions WHERE lower(trim(email)) = $1 LIMIT 1',

@@ -776,6 +776,9 @@ function createLoyaltyApi(pool) {
       };
       const policy = await readPolicy(pool);
       loyalty.tier = calculateTier(loyalty.lifetimeEarned, policy);
+      const lockedPoints = await getPendingRefundLockedEarnPoints(pool, customerId);
+      loyalty.lockedPoints = lockedPoints;
+      loyalty.availableBalance = Math.max(0, Number(loyalty.pointsBalance || 0) - lockedPoints);
 
       const ledgerRes = await pool.query(
         `SELECT id, order_id AS "orderId", type, points, balance_after AS "balanceAfter",
@@ -798,7 +801,7 @@ function createLoyaltyApi(pool) {
 
   customerRouter.post('/loyalty/quote',
     requireCsrf,
-    rateLimit({ windowMs: 60000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false }),
+    rateLimit({ ...require('./security-hardening').sharedStore(pool, {}, 'loyalty-quote'), windowMs: 60000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false }),
     async (req, res, next) => {
       try {
         const customerId = req.session?.customer?.id;
@@ -822,15 +825,19 @@ function createLoyaltyApi(pool) {
           const refreshed = await withTransaction(pool, client => getOrCreateLoyalty(client, customerId));
           currentBalance = refreshed.pointsBalance || 0;
         }
+        const lockedPoints = await getPendingRefundLockedEarnPoints(pool, customerId);
+        const availableBalance = Math.max(0, currentBalance - lockedPoints);
         const remainingProductVnd = payableBeforeLoyaltyVnd !== undefined
           ? Math.min(subtotalVnd, payableBeforeLoyaltyVnd)
           : Math.max(0, subtotalVnd - existingDiscountVnd);
         const maxRedeemAllowed = Math.min(Math.floor(subtotalVnd * 0.5), remainingProductVnd);
-        const maxApplicable = Math.min(currentBalance, maxRedeemAllowed);
+        const maxApplicable = Math.min(availableBalance, maxRedeemAllowed);
         const appliedPoints = pointsRequested !== undefined ? Math.min(pointsRequested, maxApplicable) : maxApplicable;
 
         res.json({
           currentBalance,
+          lockedPoints,
+          availableBalance,
           maxRedeemAllowed,
           appliedPoints,
           discountVnd: appliedPoints,

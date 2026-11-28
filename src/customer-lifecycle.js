@@ -538,6 +538,8 @@ async function permanentDeleteCustomer(pool, customerId, actor, reason = 'Quản
     await client.query('DELETE FROM account_security WHERE account_key = $1', ['customer:' + customerId]);
     const { anonymizeCustomerOrders } = require('./order-deletion');
     await anonymizeCustomerOrders(client, customerId, { actor });
+    await client.query("SET LOCAL gaeru.allow_retention_purge = 'on'");
+    await client.query('DELETE FROM customer_loyalty_ledger WHERE customer_id = $1', [customerId]);
     const deleteRes = await client.query('DELETE FROM customers WHERE id = $1 RETURNING id', [customerId]);
     if (!deleteRes.rowCount) return null;
 

@@ -160,20 +160,23 @@ function createCodReturnIntake(pool) {
     }
   });
 
-  // 3. POST /intake: Kiểm nhận kiện hàng hoàn COD tại kho vật lý
-  router.post('/cod-returns/intake', requirePermission('inventory.write'), requireCsrf, async (req, res, next) => {
+  // 3. POST /intake: Kiểm nhận kiện hàng hoàn COD tại kho vật lý (yêu cầu đồng thời inventory.write & orders.write — REM-058)
+  router.post('/cod-returns/intake', requirePermission('inventory.write'), requirePermission('orders.write'), requireCsrf, async (req, res, next) => {
     try {
       const data = intakeSchema.parse(req.body);
 
       const intakeResult = await withTransaction(pool, async client => {
         const orderPeek = await client.query(
-          'SELECT order_id FROM carrier_shipments WHERE upper(tracking_number) = upper($1) LIMIT 1',
+          `SELECT order_id FROM carrier_shipments
+           WHERE upper(tracking_number) = upper($1)
+           ORDER BY (status = 'returned') DESC, (status <> 'cancelled') DESC, created_at DESC, id DESC
+           LIMIT 1`,
           [data.trackingNumber]
         );
         if (orderPeek.rows[0]?.order_id) {
           await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [orderPeek.rows[0].order_id]);
         }
-        // Khóa carrier_shipments và orders FOR UPDATE
+        // Khóa carrier_shipments và orders FOR UPDATE theo thứ tự xác định
         const shipmentLookup = await client.query(
           `SELECT s.*, o.id AS "orderId", o.order_number AS "orderNumber",
                   o.customer_id AS "customerId", o.customer_name AS "customerName",
@@ -183,6 +186,8 @@ function createCodReturnIntake(pool) {
            FROM carrier_shipments s
            JOIN orders o ON o.id = s.order_id
            WHERE upper(s.tracking_number) = upper($1)
+           ORDER BY (s.status = 'returned') DESC, (s.status <> 'cancelled') DESC, s.created_at DESC, s.id DESC
+           LIMIT 1
            FOR UPDATE OF s, o`,
           [data.trackingNumber]
         );
@@ -299,7 +304,8 @@ function createCodReturnIntake(pool) {
           restocked = true;
           conditionDesc = 'Nguyên vẹn / Đủ điều kiện tái nhập kho';
         } else {
-          // Hàng bị hư hỏng hoặc mất cắp/tráo ruột -> Giải phóng giữ chỗ, KHÔNG cộng vào tồn khả dụng
+          // Hàng bị hư hỏng hoặc mất cắp/tráo ruột -> Giải phóng giữ chỗ, KHÔNG cộng vào tồn khả dụng,
+          // đồng thời ghi nhận dòng inventory_movements ('return_quarantine', delta=0) cho sổ kiểm toán kho (REM-059)
           await client.query(
             'UPDATE order_stock_allocations SET released_at = now() WHERE order_id = $1 AND released_at IS NULL',
             [shipment.orderId]
@@ -309,6 +315,41 @@ function createCodReturnIntake(pool) {
           conditionDesc = data.packageCondition === 'damaged'
             ? 'Hư hỏng bao bì/thiết bị do vận chuyển (Đã cách ly, không nhập bán)'
             : 'Mất hàng / Bị tráo ruột trong quá trình vận chuyển (Lập biên bản khiếu nại)';
+          if (targetWarehouseId && items.length > 0) {
+            const actorUuid = req.admin?.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(req.admin.id))
+              ? req.admin.id
+              : null;
+            for (const item of items) {
+              const curStockRow = item.variantId
+                ? (await client.query(
+                    'SELECT quantity FROM warehouse_stock WHERE warehouse_id = $1 AND variant_id = $2',
+                    [targetWarehouseId, item.variantId]
+                  )).rows[0]
+                : null;
+              const curQty = Math.max(0, Number(curStockRow?.quantity || 0));
+              await client.query(
+                `INSERT INTO inventory_movements (
+                   event_key, warehouse_id, variant_id, sku, product_name, variant_name,
+                   movement_type, delta, quantity_before, quantity_after,
+                   reference_type, reference_id, reason, actor_id, actor_username
+                 ) VALUES ($1, $2, $3, $4, $5, $6, 'return_quarantine', 0, $7, $7, 'cod_return_intake', $8, $9, $10, $11)
+                 ON CONFLICT (event_key) DO NOTHING`,
+                [
+                  `cod-quarantine:${shipment.id}:${item.id}`,
+                  targetWarehouseId,
+                  item.variantId || null,
+                  item.sku || 'UNKNOWN',
+                  item.productName || 'Sản phẩm',
+                  item.variantName || '',
+                  curQty,
+                  shipment.orderId,
+                  `Cách ly hàng hoàn COD (${data.packageCondition}, SL=${item.quantity}): ${conditionDesc}`,
+                  actorUuid,
+                  req.admin?.username || 'admin'
+                ]
+              );
+            }
+          }
         }
 
         // Cập nhật trạng thái đơn hàng sang cancelled với lý do minh bạch

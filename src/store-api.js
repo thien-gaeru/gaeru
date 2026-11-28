@@ -958,19 +958,28 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
                 [attempt.orderId]
               );
             } catch (_) {}
+            await client.query("SAVEPOINT sp_vnpay_ipn_email");
+            try {
+              await client.query(
+                "INSERT INTO order_email_outbox(order_id, kind) VALUES ($1, 'payment_confirmed') ON CONFLICT (order_id, kind) DO NOTHING",
+                [attempt.orderId]
+              );
+              await client.query("RELEASE SAVEPOINT sp_vnpay_ipn_email");
+            } catch (_) {
+              await client.query("ROLLBACK TO SAVEPOINT sp_vnpay_ipn_email").catch(() => {});
+            }
           }
         }
         await audit(client, { actor: { username: "vnpay", source: "payment_gateway" }, action: "payment.vnpay.callback", entityType: "order", entityId: attempt.orderId, metadata: { successful, amountVnd: attempt.amountVnd, responseCode: parameters.vnp_ResponseCode || null } });
         if(req.paymentChannels?.versions)await require('./payment-channels').recordGatewayEvidence(client,'vnpay',req.paymentChannels.versions.vnpay,{enabled:req.paymentChannels.methods.includes('vnpay')});
-        return { code: "00", message: "Confirm Success", orderId: attempt.orderId, orderNumber: parameters.vnp_TxnRef, successful };
+        return { code: "00", message: "Confirm Success", orderId: attempt.orderId, orderNumber: parameters.vnp_TxnRef, successful, orderStatus: attempt.orderStatus };
       });
       if (result.code === "00" && result.successful) {
         try { invalidateTags(['orders', ...(result.orderId ? [`order:${result.orderId}`] : [])]); } catch (_) {}
         try { require("./realtime-sse").publishAdminEvent("order:update", { orderId: result.orderId, orderNumber: result.orderNumber, paymentStatus: "paid", provider: "vnpay" }); } catch (_) {}
-        try {
-          await pool.query("INSERT INTO order_email_outbox(order_id, kind) VALUES ($1, 'payment_confirmed') ON CONFLICT (order_id, kind) DO NOTHING", [result.orderId]);
-          require("./order-email").nudgeOrderEmailWorker();
-        } catch (_) {}
+        if (result.orderStatus !== "cancelled") {
+          try { require("./order-email").nudgeOrderEmailWorker(); } catch (_) {}
+        }
         try {
           require("./admin-notifications").notifyAdminPushBackground(pool, config, {
             requiredPermissions: ["orders.read"],
@@ -1789,6 +1798,15 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               ...momoOrderExtras
             }
           );
+          // REM-054: Persist live gateway reference onto checkout_payment_intents BEFORE Phase 3A commit
+          if (gateway?.requestId || gateway?.providerTransactionId) {
+            await pool.query(
+              `UPDATE checkout_payment_intents
+               SET provider_request_id = COALESCE($2, provider_request_id), updated_at = now()
+               WHERE id = $1 AND status = 'pending_provider'`,
+              [phase1.intentId, gateway.requestId || gateway.providerTransactionId]
+            ).catch(() => {});
+          }
         } catch (gatewayErr) {
           const intentStatus = gatewayErr?.ambiguous ? "ambiguous" : "released";
           await releaseCheckoutIntent(
@@ -3075,9 +3093,16 @@ const orderUpdateSchema = z.object({
   shippingFeeVnd: z.number().int().min(0).max(1_000_000_000).optional(),
   warehouseId: z.string().uuid().optional(),
   confirmReceived: z.boolean().optional(),
+  confirmDelivered: z.boolean().optional(),
   cancelActiveWaybill: z.boolean().optional(),
   reconciliationRef: z.string().trim().max(100).optional(),
-  paymentNote: z.string().trim().max(255).optional()
+  paymentNote: z.string().trim().max(255).optional(),
+  manualRefund: z.object({
+    amountVnd: z.number().int().min(1).max(2_000_000_000),
+    method: z.enum(["cash", "bank_transfer"]),
+    reference: z.string().trim().min(4).max(160),
+    confirmedSent: z.literal(true)
+  }).strict().optional()
 }).refine((value) => Object.keys(value).length > 0);
 
 const settingsSchema = z.object({

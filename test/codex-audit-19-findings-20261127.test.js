@@ -389,8 +389,8 @@ test('#04 & #05: MoMo loyalty clawback caps future refunds (including pre-migrat
       const ord = await seedOrder(pool, { customerId: cust.id, paymentMethod: 'momo', paymentStatus: 'paid', status: 'processing', subtotalVnd: 1000000, discountVnd: 10000, totalVnd: 990000 });
       await pool.query(
         `INSERT INTO payment_attempts (order_id, provider, transaction_ref, amount_vnd, status, provider_transaction_id, expires_at)
-         VALUES ($1, 'momo', $2, 990000, 'paid', '3344556677', now() + interval '1 day')`,
-        [ord.id, ord.orderNumber]
+         VALUES ($1, 'momo', $2, 990000, 'paid', $3, now() + interval '1 day')`,
+        [ord.id, ord.orderNumber, `33445566${installments.length}${Math.floor(Math.random() * 90 + 10)}`]
       );
       await redeemPoints(pool, { customerId: cust.id, orderId: ord.id, pointsToRedeem: 10000, orderTotalVnd: 1000000 }); // balance -> 0
       await earnPoints(pool, { customerId: cust.id, orderId: ord.id, orderTotalVnd: 500000, pointsRatio: 0.01 }); // +5,000 -> balance = 5,000

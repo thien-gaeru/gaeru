@@ -129,7 +129,27 @@ function createOrderWorkflow({
         const fullyRefundedViaGateway = current.payment_method === "momo"
           && gatewayRefundedAmount > 0
           && gatewayRefundedAmount >= Math.max(receivedAmount, Number(current.total_vnd || 0));
-        if (receivedAmount > 0 && !fullyRefundedViaGateway && ((update.status === "cancelled" && current.status !== "cancelled") || (update.shippingFeeVnd !== undefined && update.shippingFeeVnd !== current.shipping_fee_vnd))) {
+        // REM-046: Allow valid pre-shipment cancellation of non-MoMo prepaid orders when manual refund proof is attested
+        const requiredRefundTotal = Math.max(receivedAmount, Number(current.total_vnd || 0));
+        const hasValidManualPrepaidRefund = Boolean(
+          update.status === "cancelled" &&
+          current.status !== "cancelled" &&
+          !["shipped", "completed"].includes(current.status) &&
+          current.payment_method !== "momo" &&
+          update.manualRefund &&
+          update.manualRefund.confirmedSent === true &&
+          typeof update.manualRefund.reference === "string" &&
+          update.manualRefund.reference.trim().length >= 4 &&
+          Number.isSafeInteger(Number(update.manualRefund.amountVnd)) &&
+          Number(update.manualRefund.amountVnd) >= requiredRefundTotal
+        );
+        if (hasValidManualPrepaidRefund && actor && actor.role !== "owner" && Array.isArray(actor.permissions) && !actor.permissions.includes("payments.write")) {
+          const error = new Error("Cần quyền quản lý thanh toán (payments.write) để xác nhận chứng từ hoàn tiền khi hủy đơn trả trước.");
+          error.status = 403;
+          throw error;
+        }
+        const refundedForCancellation = fullyRefundedViaGateway || hasValidManualPrepaidRefund;
+        if (receivedAmount > 0 && !refundedForCancellation && ((update.status === "cancelled" && current.status !== "cancelled") || (update.shippingFeeVnd !== undefined && update.shippingFeeVnd !== current.shipping_fee_vnd))) {
           const error = new Error("Đơn đã ghi nhận thu tiền; cần đối soát/hoàn tiền trước khi hủy hoặc đổi tổng tiền."); error.status = 409; throw error;
         }
         const prepaidAutoProcess = current.payment_method !== "cod" && (current.payment_status === "paid" || update.paymentStatus === "paid");
@@ -150,7 +170,7 @@ function createOrderWorkflow({
           error.status = 409;
           throw error;
         }
-        if (update.status === "cancelled" && current.status !== "cancelled" && current.payment_status === "paid" && !fullyRefundedViaGateway) {
+        if (update.status === "cancelled" && current.status !== "cancelled" && current.payment_status === "paid" && !refundedForCancellation) {
           const error = new Error("Đơn đã thanh toán cần được xử lý hoàn tiền trước khi hủy.");
           error.status = 409;
           throw error;
@@ -240,7 +260,12 @@ function createOrderWorkflow({
             targetStatus = "completed";
             update.status = "completed";
             update.confirmReceived = true;
-          } else if (isOwner) {
+          } else if (isOwner && (current.status === 'shipped' || update.confirmDelivered === true)) {
+            if (activeCarrierShipmentPeek && activeCarrierShipmentPeek.status !== 'delivered') {
+              const error = new Error(`Vận đơn hãng chưa xác nhận Đã giao hàng (hiện tại: ${activeCarrierShipmentPeek.status}). Không thể bỏ qua quy trình giao hàng COD.`);
+              error.status = 409;
+              throw error;
+            }
             targetStatus = "completed";
             update.status = "completed";
             update.confirmReceived = true;

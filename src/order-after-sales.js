@@ -40,7 +40,21 @@ const transitions = Object.freeze({
 });
 
 /**
+ * Determine whether an order has actually been delivered to the customer.
+ * In-transit ('shipped') orders without delivery confirmation are NOT eligible for post-delivery return RMA.
+ */
+function isOrderDelivered(order, shipment = null) {
+  if (!order) return false;
+  if (order.status === 'completed') return true;
+  if (order.status === 'shipped') {
+    return Boolean(order.delivered_at || shipment?.delivered_at || shipment?.status === 'delivered');
+  }
+  return false;
+}
+
+/**
  * Determine delivery/completion timestamp of an order.
+ * Anchored strictly to immutable delivered_at timestamps when present (never reset by mutable updated_at).
  */
 function getOrderDeliveredAt(order, shipment = null) {
   if (shipment?.delivered_at || order.delivered_at) {
@@ -72,10 +86,10 @@ function checkReturnEligibility(order, activeCase = null, completedCase = null, 
     };
   }
 
-  if (!['shipped', 'completed'].includes(order.status)) {
+  if (!isOrderDelivered(order, shipment)) {
     return {
       eligible: false,
-      reason: 'Chỉ có thể yêu cầu đổi/trả khi đơn hàng đang giao hoặc đã hoàn tất nhận hàng.',
+      reason: 'Chỉ có thể yêu cầu đổi/trả sau khi đơn hàng đã giao thành công (đã nhận hàng).',
       code: 'ORDER_NOT_DELIVERED'
     };
   }
@@ -223,8 +237,11 @@ async function createCustomerReturnRequest(client, {
     throw fail('Lý do đổi trả phải có độ dài từ 5 đến 2000 ký tự.', 400);
   }
 
-  const { generateRmaNumber, generateRmaToken } = require('./rma-tickets');
+  const { generateRmaNumber, generateRmaToken, hashRmaToken } = require('./rma-tickets');
   const rmaToken = generateRmaToken();
+  const rmaTokenHash = hashRmaToken(rmaToken);
+  const hashOnlyTokens = process.env.GAERU_HASH_ONLY_CAPABILITY_TOKENS === 'true';
+  const storedRmaToken = hashOnlyTokens ? `sha256:${rmaTokenHash}` : rmaToken;
   let row = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     const rmaNumber = generateRmaNumber();
@@ -232,8 +249,8 @@ async function createCustomerReturnRequest(client, {
     try {
       row = (await client.query(
         `INSERT INTO order_after_sales (
-          order_id, kind, status, reason, requested_by, return_type, reason_category, bank_info, evidence_urls, rma_number, rma_token
-        ) VALUES ($1, 'return', 'requested', $2, $3, $4, $5, $6, $7, $8, $9)
+          order_id, kind, status, reason, requested_by, return_type, reason_category, bank_info, evidence_urls, rma_number, rma_token, rma_token_hash
+        ) VALUES ($1, 'return', 'requested', $2, $3, $4, $5, $6, $7, $8, $9, $10)
         RETURNING *`,
         [
           orderId,
@@ -244,9 +261,11 @@ async function createCustomerReturnRequest(client, {
           JSON.stringify(bankInfo || {}),
           JSON.stringify(evidenceUrls || []),
           rmaNumber,
-          rmaToken
+          storedRmaToken,
+          rmaTokenHash
         ]
       )).rows[0];
+      if (row && hashOnlyTokens) row.rma_token = rmaToken;
       await client.query('RELEASE SAVEPOINT rma_insert');
       break;
     } catch (err) {
@@ -288,7 +307,7 @@ function afterSalesRouter(pool) {
   });
   router.use(
     ['/orders/after-sales', '/orders/:id/after-sales'],
-    rateLimit({ windowMs: 60000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false })
+    rateLimit({ ...require('./security-hardening').sharedStore(pool, {}, 'after-sales'), windowMs: 60000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false })
   );
 
   router.get('/orders/after-sales', requirePermission('orders.read'), async (req, res, next) => {
@@ -355,8 +374,14 @@ function afterSalesRouter(pool) {
         if (data.kind === 'cancellation' && ['shipped', 'completed', 'cancelled'].includes(order.status)) {
           throw fail('Đơn đã giao cho vận chuyển cần xử lý trả hàng; đơn đã hủy không tạo lại yêu cầu.');
         }
-        if (data.kind === 'return' && !['shipped', 'completed'].includes(order.status)) {
-          throw fail('Chỉ tạo trả hàng khi đơn đang giao hoặc đã hoàn tất.');
+        if (data.kind === 'return') {
+          const latestShipment = (await c.query(
+            "SELECT status, delivered_at FROM carrier_shipments WHERE order_id = $1 AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 1",
+            [id]
+          )).rows[0] || null;
+          if (!isOrderDelivered(order, latestShipment)) {
+            throw fail('Chỉ tạo trả hàng sau khi đơn đã giao thành công (đã nhận hàng).');
+          }
         }
         if (data.kind === 'return' && (order.return_completed_at || (await c.query("SELECT id FROM order_after_sales WHERE order_id = $1 AND kind = 'return' AND status = 'resolved' AND (return_type IS NULL OR return_type <> 'exchange')", [id])).rows.length)) {
           throw fail('Đơn đã hoàn trả xong; không tạo lại hồ sơ xử lý.');
@@ -365,17 +390,21 @@ function afterSalesRouter(pool) {
           throw fail('Đơn đang có yêu cầu xử lý.');
         }
 
-        const { generateRmaNumber, generateRmaToken } = require('./rma-tickets');
+        const { generateRmaNumber, generateRmaToken, hashRmaToken } = require('./rma-tickets');
         const rmaToken = data.kind === 'return' ? generateRmaToken() : null;
+        const rmaTokenHash = rmaToken ? hashRmaToken(rmaToken) : null;
+        const hashOnlyTokens = process.env.GAERU_HASH_ONLY_CAPABILITY_TOKENS === 'true';
+        const storedRmaToken = rmaToken ? (hashOnlyTokens ? `sha256:${rmaTokenHash}` : rmaToken) : null;
         let row = null;
         for (let attempt = 0; attempt < 3; attempt++) {
           const rmaNumber = data.kind === 'return' ? generateRmaNumber() : null;
           await c.query('SAVEPOINT sp_admin_rma_ins');
           try {
             row = (await c.query(
-              'INSERT INTO order_after_sales(order_id, kind, reason, rma_number, rma_token) VALUES($1, $2, $3, $4, $5) RETURNING *',
-              [id, data.kind, data.reason, rmaNumber, rmaToken]
+              'INSERT INTO order_after_sales(order_id, kind, reason, rma_number, rma_token, rma_token_hash) VALUES($1, $2, $3, $4, $5, $6) RETURNING *',
+              [id, data.kind, data.reason, rmaNumber, storedRmaToken, rmaTokenHash]
             )).rows[0];
+            if (row && rmaToken && hashOnlyTokens) row.rma_token = rmaToken;
             await c.query('RELEASE SAVEPOINT sp_admin_rma_ins');
             break;
           } catch (insErr) {
@@ -427,6 +456,15 @@ function afterSalesRouter(pool) {
         const order = (await c.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [row.order_id])).rows[0];
         if (data.status === 'resolved' && row.kind === 'return' && (order.status === 'cancelled' || order.return_completed_at)) {
           throw fail('Đơn hàng đã hủy hoặc đã hoàn trả trước đó; không thể đóng lại hồ sơ trả hàng.', 409);
+        }
+        if (data.status === 'resolved' && row.kind === 'return') {
+          const latestShipment = (await c.query(
+            "SELECT status, delivered_at FROM carrier_shipments WHERE order_id = $1 AND status <> 'cancelled' ORDER BY created_at DESC LIMIT 1",
+            [row.order_id]
+          )).rows[0] || null;
+          if (!isOrderDelivered(order, latestShipment)) {
+            throw fail('Đơn hàng vẫn đang giao hoặc chưa xác nhận đã giao; không thể hoàn tất hồ sơ trả hàng.', 409);
+          }
         }
         if (data.status === 'approved' && row.kind === 'return' && row.return_type === 'exchange') {
           const items = (await c.query('SELECT variant_id, quantity FROM order_items WHERE order_id = $1 AND variant_id IS NOT NULL', [row.order_id])).rows;
@@ -577,6 +615,7 @@ module.exports = {
   checkReturnEligibility,
   createCustomerReturnRequest,
   getOrderDeliveredAt,
+  isOrderDelivered,
   RETURN_POLICY_DAYS,
   AFTER_SALES_LABELS,
   REASON_CATEGORIES,

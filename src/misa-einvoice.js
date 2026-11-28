@@ -171,6 +171,8 @@ async function retryPendingInvoices(pool, config = {}, { fetcher, limit = 50 } =
          FROM misa_einvoice_retry_queue q
          JOIN orders o ON o.id = q.order_id
          WHERE q.status = 'pending' AND q.next_attempt_at <= now()
+           AND o.status <> 'cancelled'
+           AND o.return_completed_at IS NULL
          ORDER BY q.next_attempt_at ASC
          LIMIT $1`,
         [Math.max(1, Math.min(100, Number(limit) || 50))]
@@ -178,13 +180,14 @@ async function retryPendingInvoices(pool, config = {}, { fetcher, limit = 50 } =
       queuedRows = qRes.rows || [];
     } catch (_) {}
 
-    // 2. Quét các đơn completed + paid chưa có hóa đơn và chưa vào queue
+    // 2. Quét các đơn completed + paid chưa có hóa đơn và chưa vào queue (loại trừ đơn đã hoàn trả)
     let missingRows = [];
     try {
       const mRes = await pool.query(
         `SELECT o.id AS "orderId", 0 AS attempts, o.order_number AS "orderNumber"
          FROM orders o
          WHERE o.status = 'completed' AND o.payment_status = 'paid'
+           AND o.return_completed_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM misa_einvoices m WHERE m.order_id = o.id)
            AND NOT EXISTS (SELECT 1 FROM misa_einvoice_retry_queue q WHERE q.order_id = o.id)
          ORDER BY o.updated_at ASC
@@ -230,6 +233,14 @@ async function retryPendingInvoices(pool, config = {}, { fetcher, limit = 50 } =
 }
 
 function startMisaRetryScheduler(pool, config = {}, intervalMs = 30 * 60 * 1000) {
+  const enabled = config?.MISA_RETRY_ENABLED === true || process.env.MISA_RETRY_ENABLED === 'true';
+  if (!enabled) {
+    const noop = () => {};
+    noop.stop = noop;
+    noop.trigger = () => retryPendingInvoices(pool, config);
+    noop.active = false;
+    return noop;
+  }
   const timer = setInterval(() => {
     retryPendingInvoices(pool, config).catch((e) => {
       console.warn('[MISA Retry Scheduler] Background sweep failed:', e.message);
@@ -239,6 +250,7 @@ function startMisaRetryScheduler(pool, config = {}, intervalMs = 30 * 60 * 1000)
   const stopper = () => clearInterval(timer);
   stopper.stop = stopper;
   stopper.trigger = () => retryPendingInvoices(pool, config);
+  stopper.active = true;
   return stopper;
 }
 

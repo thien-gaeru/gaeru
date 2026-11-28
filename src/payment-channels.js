@@ -273,7 +273,12 @@ function verifyGatewayPayload(provider,payload,settings,options={}){
     ''
    ).trim();
    const incomingSignature=header('x-signature').trim();
-   if(settings?.webhookRequireHmac===true&&(!rawTimestamp||!incomingSignature)){
+   const requireStrictHmac=Boolean(
+    settings?.webhookRequireHmac===true||
+    options.requireHmac===true||
+    (process.env.NODE_ENV==='production'&&settings?.webhookRequireHmac!==false)
+   );
+   if(requireStrictHmac&&(!rawTimestamp||!incomingSignature)){
     return {valid:false,reason:'Strict HMAC webhook verification requires timestamp and x-signature headers'};
    }
    const hasRawBody=Buffer.isBuffer(options.rawBody)||(typeof options.rawBody==='string'&&options.rawBody.length>0);
@@ -284,11 +289,13 @@ function verifyGatewayPayload(provider,payload,settings,options={}){
     hmac.update(rawPayload,hasRawBody?undefined:'utf8');
     return hmac.digest('hex');
    };
-   const signatureMatches=()=>settings?.webhookRequireHmac===true
+   const signatureMatches=()=>requireStrictHmac
     ?safeHexEqual(incomingSignature,computeHmac(true))
     :(safeHexEqual(incomingSignature,computeHmac(false))||(rawTimestamp?safeHexEqual(incomingSignature,computeHmac(true)):false));
    let tokenValid=false;
-   if(incomingToken&&incomingSignature){
+   if(requireStrictHmac){
+    tokenValid=signatureMatches()&&(!incomingToken||safeTokenEqual(incomingToken,configuredSecret));
+   }else if(incomingToken&&incomingSignature){
     tokenValid=safeTokenEqual(incomingToken,configuredSecret)&&signatureMatches();
    }else if(incomingToken){
     tokenValid=safeTokenEqual(incomingToken,configuredSecret);
@@ -305,6 +312,9 @@ function verifyGatewayPayload(provider,payload,settings,options={}){
    else if(typeof payload==='object'&&payload!==null)transactions=[payload];
    if(!transactions.length){
     return {valid:false,reason:'No bank transaction found in webhook payload'};
+   }
+   if(transactions.length>50){
+    return {valid:false,reason:'Bank webhook batch size exceeds maximum allowed limit (50)'};
    }
    const matchedTransactions=[];
    for(const txn of transactions){
@@ -741,8 +751,22 @@ function createPaymentAdmin(pool,config,{fetcher,finance}={}){
      actor:req.admin
     });
     if(!outcome.matched)throw fail(outcome.code==='09'?outcome.message:outcome.code==='04'?'Số tiền giao dịch không khớp với tổng tiền đơn hàng.':'Không tìm thấy đơn hàng chờ thanh toán tương ứng.',409);
+    if(!outcome.alreadyConfirmed&&outcome.orderId&&outcome.orderStatus!=='cancelled'){
+     await client.query('SAVEPOINT sp_owner_reconcile_email');
+     try{
+      await client.query("INSERT INTO order_email_outbox(order_id, kind) VALUES($1, 'payment_confirmed') ON CONFLICT(order_id, kind) DO NOTHING",[outcome.orderId]);
+      await client.query('RELEASE SAVEPOINT sp_owner_reconcile_email');
+     }catch(_){
+      await client.query('ROLLBACK TO SAVEPOINT sp_owner_reconcile_email').catch(()=>{});
+     }
+    }
     return outcome;
    });
+   if(outcome&&!outcome.alreadyConfirmed){
+    try{require('./cache').invalidateTags(['orders',...(outcome.orderId?[`order:${outcome.orderId}`]:[]),'finance'],{immediate:true});}catch(_){}
+    try{require('./realtime-sse').publishAdminEvent('order:update',{orderId:outcome.orderId,orderNumber:outcome.orderNumber,status:outcome.orderStatus,paymentStatus:'paid',provider:parsed.provider});}catch(_){}
+    try{require('./order-email').nudgeOrderEmailWorker();}catch(_){}
+   }
    res.json({
     ...outcome,
     message:outcome.alreadyConfirmed
