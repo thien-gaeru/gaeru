@@ -120,6 +120,7 @@ rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR" && chown root:root "$STAGE_DIR" && chmod 0750 "$STAGE_DIR"
 
 # Verify both tar archives contain no symlinks, hardlinks, device nodes, absolute paths, or .. traversal before extraction
+export TAR_OPTIONS="--warning=no-unknown-keyword"
 if (set +o pipefail; tar -tvzf "$CODE_TAR" | grep -qE '^[lhbcps]') || (set +o pipefail; tar -tzf "$CODE_TAR" | grep -qE '(^|/)\.\.(/|$)|^/'); then
   echo "ERROR: Unsafe entry detected in $CODE_TAR" >&2
   exit 1
@@ -164,7 +165,23 @@ if [ -L "$APP_DIR" ]; then
 fi
 ln -sfn "$RELEASE_DIR" "$APP_DIR/current"
 rm -rf "$APP_DIR/.git"
-tar -C "$RELEASE_DIR" -cf - . | tar --no-same-owner --unlink-first -C "$APP_DIR" -xf -
+tar -C "$RELEASE_DIR" -cf - .git | tar --no-same-owner -C "$APP_DIR" -xf -
+git -C "$RELEASE_DIR" ls-files | sed -n 's|/[^/]*$||p' | sort -u | while IFS= read -r d; do
+  [ -n "$d" ] || continue
+  cur="$APP_DIR"
+  old_ifs="$IFS"
+  IFS="/"
+  for seg in $d; do
+    cur="$cur/$seg"
+    if [ -L "$cur" ]; then
+      echo "ERROR: Refusing symlink directory in $cur" >&2
+      exit 1
+    fi
+  done
+  IFS="$old_ifs"
+  mkdir -p "$APP_DIR/$d"
+done
+git -C "$RELEASE_DIR" ls-files -z | tar -C "$RELEASE_DIR" --null --no-recursion -T - -cf - | tar --no-same-owner --unlink-first -C "$APP_DIR" -xf -
 
 git -C "$RELEASE_DIR" ls-files | sort > "$NEW_LIST"
 comm -23 "$OLD_LIST" "$NEW_LIST" | while IFS= read -r obsolete; do
