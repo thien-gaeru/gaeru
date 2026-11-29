@@ -181,10 +181,10 @@ test('P1.3, P1.4 & P2.4: DB warranty excludes legacy pending accessories, admin 
   app.use('/api/gaeru_ceo', createWarrantyAdminApi(pool));
   const srv = app.listen(0, '127.0.0.1');
   await once(srv, 'listening');
-  t.after(() => new Promise(resolve => srv.close(resolve)));
+  t.after(() => new Promise(resolve => { srv.closeAllConnections?.(); srv.close(resolve); }));
   const res = await fetch(`http://127.0.0.1:${srv.address().port}/api/gaeru_ceo/warranties/${manualAccId}`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Connection: 'close' },
     body: JSON.stringify({ status: 'active', purchaseDate: '2026-11-20', reason: 'Kiểm tra duyệt phụ kiện', version: 1 })
   });
   assert.equal(res.status, 409);

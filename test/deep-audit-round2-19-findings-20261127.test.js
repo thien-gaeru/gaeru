@@ -931,8 +931,9 @@ test('Deep Audit Round 2 (19 findings #01-#19) — full PGlite & script verifica
       $media = Get-LatestCompleteMediaBackup -Dir '${mediaDir.replaceAll("'", "''")}'
       [pscustomobject]@{ stamp = $pgSet.Stamp; dump = (Split-Path -Leaf $pgSet.DumpFile); sql = (Split-Path -Leaf $pgSet.SqlFile); media = (Split-Path -Leaf $media) } | ConvertTo-Json -Compress
     `;
-    const run = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], { encoding: 'utf8' });
-    assert.equal(run.status, 0, run.stderr || run.stdout);
+    const psBin = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
+    const run = spawnSync(psBin, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr || run.stdout || String(run.error || 'PowerShell execution failed'));
     const out = JSON.parse(run.stdout.trim());
     assert.equal(out.stamp, '20261126-030000');
     assert.equal(out.dump, 'gaeru_store-20261126-030000.dump.gpg');
