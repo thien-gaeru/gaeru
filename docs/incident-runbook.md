@@ -20,12 +20,18 @@
    - `initctl status postgresql-chroot`, `initctl status node-app APP=gaeru`, `initctl status gaeru-gpu-ai`
    - `df -h /userdata /` and `free -m`
 
-## 3. Atomic Release Rollback (Bad Deploy)
+## 3. Verified Release Rollback (Bad Deploy)
 If a new release degrades `/readyz`, `/api/health`, or checkout:
 ```powershell
 pwsh -File scripts/rollback-mi6.ps1 -Mi6Host <user@mi6-host> -TargetSha <40-hex-commit-sha>
 ```
-This atomically flips `/storage/apps/gaeru/current` back to the prior verified release directory under `/storage/releases/<sha>`, reloads `node-app APP=gaeru`, and verifies `/readyz == 200`.
+The script embeds the current `scripts/mi6-release-lifecycle.sh` rather than loading recovery code from the older target release. It validates the target Git identity, stages matching dependencies before changing live files, keeps a source/configuration snapshot and the previous dependencies, and checks every worker's release SHA together with `/readyz` and `/api/health`. The service still runs from `/storage/apps/gaeru`; changing `current` alone is not an atomic runtime switch.
+
+Deployment and manual rollback use the same recovery lifecycle. A failure after live files change attempts to restore the previous source, dependencies and recorded host configuration, then restarts and verifies the previous release. `RECOVERY_VERIFIED=<sha>` means those checks passed; the original failed command still returns a nonzero exit status. `RECOVERY_FAILED` preserves the private recovery/staging directories printed in the error for operator recovery. Do not delete those directories or overwrite dependencies while investigating.
+
+Preflight requires Bash, Git, GNU-compatible archive/file utilities, `flock`, a clean tracked application tree, and dependencies with a matching `.gaeru-lock-sha256` stamp that load the required modules. A missing or unverifiable identity stops the operation before live changes; investigate the installed release instead of inventing a stamp. A shared deployment lock remains at the same inode and is released when the process exits.
+
+`sync-to-mi6.ps1 -SkipReload` only stages the verified release. It leaves the running application's files, dependencies and host configuration unchanged. Activate it later through a normal verified deployment or explicit rollback target. Recovery protects files and process identity, not database rollback; migrations must remain compatible with both releases.
 
 ## 4. Credential / Secret Compromise Response
 1. Immediately rotate the exposed credential at the provider / PostgreSQL (`ALTER ROLE gaeru_store WITH PASSWORD ...`).

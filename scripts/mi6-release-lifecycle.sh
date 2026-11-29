@@ -1,0 +1,305 @@
+#!/bin/bash
+# Embedded by the PowerShell entry points; do not load this from an older release.
+# Every recovery operation checks its own result: EXIT handlers disable implicit errexit.
+
+GAERU_MUTATED=0
+GAERU_COMMITTED=0
+GAERU_DEPS_MOVED=0
+GAERU_RECOVERY_DIR=""
+GAERU_STAGE=""
+GAERU_LOCKED=0
+NODE_CONF_PATH="/etc/init/node-app.conf"
+
+gaeru_child_path() {
+  local parent candidate
+  parent=$(realpath -m -- "$1") || return 1
+  candidate=$(realpath -m -- "$2") || return 1
+  case "$candidate" in "$parent"/*) [ "$candidate" != "$parent" ] ;; *) return 1 ;; esac
+}
+
+gaeru_remove_private_dir() {
+  [ -n "${1:-}" ] || return 0
+  gaeru_child_path "$RELEASES_ROOT" "$1" || return 1
+  [ ! -L "$1" ] || return 1
+  rm -rf -- "$1" || return 1
+}
+
+gaeru_lock() {
+  [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] || return 1
+  [ -d "$RELEASES_ROOT" ] && [ ! -L "$RELEASES_ROOT" ] || return 1
+  command -v flock >/dev/null 2>&1 || { echo 'ERROR: flock is required' >&2; return 1; }
+  exec 9>"$DEPLOY_LOCK" || return 1
+  flock -n 9 || { echo 'ERROR: Another release operation holds the deployment lock' >&2; return 1; }
+  GAERU_LOCKED=1
+  # Keep the inode: unlinking an advisory lock allows a second independent lock.
+  printf '%s\n' "$$" >&9 || return 1
+}
+
+gaeru_validate_file_list() {
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      ''|/*|..|../*|*/../*|*/..|.git|.git/*|node_modules|node_modules/*|media|media/*|logs|logs/*|backups|backups/*|current|current/*|.env|app.env|.local-data|.local-data/*)
+        echo "ERROR: Unsafe or runtime-owned release path: $name" >&2; return 1 ;;
+    esac
+  done < "$1"
+}
+
+gaeru_real_parents() {
+  local base="$1" name="$2" cur seg old_ifs
+  cur="$base"; old_ifs="$IFS"; IFS=/
+  for seg in ${name%/*}; do
+    [ "$name" != "${name%/*}" ] || break
+    cur="$cur/$seg"
+    [ ! -L "$cur" ] || { IFS="$old_ifs"; return 1; }
+  done
+  IFS="$old_ifs"
+  gaeru_child_path "$base" "$base/$name" || return 1
+}
+
+gaeru_copy_files() {
+  local from="$1" to="$2" list="$3" name
+  gaeru_validate_file_list "$list" || return 1
+  while IFS= read -r name; do
+    gaeru_real_parents "$from" "$name" && gaeru_real_parents "$to" "$name" || return 1
+    [ -f "$from/$name" ] && [ ! -L "$from/$name" ] || return 1
+    mkdir -p -- "$(dirname "$to/$name")" || return 1
+  done < "$list"
+  (set -o pipefail; tr '\n' '\0' < "$list" | tar -C "$from" --null --no-recursion -T - -cf - | tar --no-same-owner --unlink-first -C "$to" -xf -) || return 1
+}
+
+gaeru_delete_difference() {
+  local remove_list="$1" keep_list="$2" name
+  gaeru_validate_file_list "$remove_list" && gaeru_validate_file_list "$keep_list" || return 1
+  comm -23 "$remove_list" "$keep_list" > "$GAERU_RECOVERY_DIR/remove-list" || return 1
+  while IFS= read -r name; do
+    gaeru_real_parents "$APP_DIR" "$name" || return 1
+    [ ! -d "$APP_DIR/$name" ] || return 1
+    rm -f -- "$APP_DIR/$name" || return 1
+  done < "$GAERU_RECOVERY_DIR/remove-list"
+}
+
+gaeru_git_identity() {
+  local directory="$1" expected="$2" actual
+  [ -d "$directory/.git" ] && [ ! -L "$directory/.git" ] || return 1
+  actual=$(git -c core.fsmonitor=false -C "$directory" rev-parse HEAD) || return 1
+  [ "$actual" = "$expected" ] || return 1
+  git -c core.fsmonitor=false -C "$directory" diff --quiet HEAD -- || return 1
+}
+
+gaeru_run_node() {
+  if command -v node >/dev/null 2>&1; then node "$@"; else env -u LD_PRELOAD chroot /storage/ubuntu /usr/local/bin/node "$@"; fi
+}
+
+gaeru_validate_dependencies() {
+  local directory="$1" expected="$2" stamp
+  [ -d "$directory" ] && [ ! -L "$directory" ] || return 1
+  stamp=$(cat "$directory/.gaeru-lock-sha256") || return 1
+  [ "$stamp" = "$expected" ] || return 1
+  env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+    node -e 'const {createRequire}=require("module"); const r=createRequire(process.argv[1]+"/package.json"); r("./node_modules/express"); r("./node_modules/pg");' "$(dirname "$directory")" || return 1
+}
+
+gaeru_prepare_transaction() {
+  local target actual
+  target=$(realpath -m -- "$RELEASE_DIR") || return 1
+  gaeru_child_path "$RELEASES_ROOT" "$target" || return 1
+  [ -d "$target" ] && [ ! -L "$RELEASE_DIR" ] || return 1
+  gaeru_git_identity "$target" "$EXPECTED_SHA" || return 1
+  GAERU_PREVIOUS_SHA=$(git -c core.fsmonitor=false -C "$APP_DIR" rev-parse HEAD) || return 1
+  gaeru_git_identity "$APP_DIR" "$GAERU_PREVIOUS_SHA" || return 1
+  GAERU_OLD_LOCK_SHA=$(sha256sum "$APP_DIR/package-lock.json" | awk '{print $1}') || return 1
+  GAERU_NEW_LOCK_SHA=$(sha256sum "$target/package-lock.json" | awk '{print $1}') || return 1
+  gaeru_validate_dependencies "$APP_DIR/node_modules" "$GAERU_OLD_LOCK_SHA" || { echo 'ERROR: Existing dependencies do not have a verified lock identity; live files were not changed' >&2; return 1; }
+  GAERU_RECOVERY_DIR=$(mktemp -d "$RELEASES_ROOT/.gaeru-recovery.XXXXXX") || return 1
+  chmod 0700 "$GAERU_RECOVERY_DIR" || return 1
+  GAERU_OLD_LIST="$GAERU_RECOVERY_DIR/old-files"
+  GAERU_NEW_LIST="$GAERU_RECOVERY_DIR/new-files"
+  git -c core.fsmonitor=false -C "$APP_DIR" ls-files | LC_ALL=C sort > "$GAERU_OLD_LIST" || return 1
+  git -c core.fsmonitor=false -C "$target" ls-files | LC_ALL=C sort > "$GAERU_NEW_LIST" || return 1
+  gaeru_validate_file_list "$GAERU_OLD_LIST" && gaeru_validate_file_list "$GAERU_NEW_LIST" || return 1
+  mkdir -p "$GAERU_RECOVERY_DIR/source" || return 1
+  gaeru_copy_files "$APP_DIR" "$GAERU_RECOVERY_DIR/source" "$GAERU_OLD_LIST" || return 1
+  cp -a "$APP_DIR/.git" "$GAERU_RECOVERY_DIR/source/.git" || return 1
+  GAERU_PREVIOUS_LINK=$(readlink "$APP_DIR/current" 2>/dev/null || true)
+  : > "$GAERU_RECOVERY_DIR/host-files" || return 1
+  gaeru_track_host_file "$NODE_CONF_PATH" '' || return 1
+  trap gaeru_release_exit EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+gaeru_stage_dependencies() {
+  [ "$GAERU_OLD_LOCK_SHA" != "$GAERU_NEW_LOCK_SHA" ] || return 0
+  GAERU_STAGE=$(mktemp -d "$RELEASES_ROOT/.gaeru-deps-stage.XXXXXX") || return 1
+  cp -f "$RELEASE_DIR/package.json" "$RELEASE_DIR/package-lock.json" "$GAERU_STAGE/" || return 1
+  chmod 0750 "$GAERU_STAGE" || return 1
+  chown root:www-data "$GAERU_STAGE" || return 1
+  local cache="$RELEASES_ROOT/.node_modules_cache/$GAERU_NEW_LOCK_SHA"
+  if [ -d "$cache" ] && [ ! -L "$cache" ]; then
+    # Copy into staging, never into active node_modules or over its only backup.
+    cp -a "$cache" "$GAERU_STAGE/node_modules" || return 1
+  else
+    chmod 0750 "$GAERU_STAGE" || return 1
+    chown -R www-data:www-data "$GAERU_STAGE" || return 1
+    env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+      bash -euo pipefail -c 'cd "$1" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund' _ "$GAERU_STAGE" || return 1
+    printf '%s\n' "$GAERU_NEW_LOCK_SHA" > "$GAERU_STAGE/node_modules/.gaeru-lock-sha256" || return 1
+  fi
+  gaeru_validate_dependencies "$GAERU_STAGE/node_modules" "$GAERU_NEW_LOCK_SHA" || return 1
+  [ "$(stat -c %d "$APP_DIR")" = "$(stat -c %d "$GAERU_RECOVERY_DIR")" ] || return 1
+}
+
+gaeru_host_path_allowed() {
+  case "$1" in
+    /etc/init/node-app.conf|/usr/local/sbin/gaeru-*.sh|/usr/local/bin/network_watchdog.sh|/usr/local/sbin/gaeru-healthcheck.sh|/usr/local/sbin/gaeru-screen.py|/usr/local/bin/hw_tune.sh|/usr/local/bin/battery_limiter.py|/userdata/storage/admin/pty_helper.py|/userdata/storage/admin/server.js|/userdata/storage/admin/public/*|/storage/gpu-ai-build/*|/storage/ubuntu/usr/local/lib/libHybrisOpenCL.so|/storage/ubuntu/usr/local/bin/gaeru-gpu-ai) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+gaeru_track_host_file() {
+  local destination="$1" service="${2:-}" index backup present=0
+  gaeru_host_path_allowed "$destination" || return 1
+  [ ! -L "$destination" ] || return 1
+  # Fixed caller paths only; reject symlink parent directories as well.
+  [ "$(realpath -m -- "$destination")" = "$destination" ] || return 1
+  grep -Fq "|$destination|" "$GAERU_RECOVERY_DIR/host-files" && return 0
+  index=$(wc -l < "$GAERU_RECOVERY_DIR/host-files") || return 1
+  backup="$GAERU_RECOVERY_DIR/host-$index"
+  if [ -e "$destination" ]; then [ -f "$destination" ] || return 1; cp -a "$destination" "$backup" || return 1; present=1; fi
+  printf '%s|%s|%s|%s\n' "$present" "$destination" "$backup" "$service" >> "$GAERU_RECOVERY_DIR/host-files" || return 1
+}
+
+gaeru_apply_release() {
+  GAERU_MUTATED=1
+  gaeru_copy_files "$RELEASE_DIR" "$APP_DIR" "$GAERU_NEW_LIST" || return 1
+  gaeru_delete_difference "$GAERU_OLD_LIST" "$GAERU_NEW_LIST" || return 1
+  rm -rf -- "$APP_DIR/.git" || return 1
+  cp -a "$RELEASE_DIR/.git" "$APP_DIR/.git" || return 1
+  chown -R root:www-data "$APP_DIR/.git" || return 1
+  while IFS= read -r name; do chown -h root:www-data "$APP_DIR/$name" || return 1; done < "$GAERU_NEW_LIST"
+  if [ -n "$GAERU_STAGE" ]; then
+    [ ! -e "$GAERU_RECOVERY_DIR/node_modules" ] || return 1
+    mv "$APP_DIR/node_modules" "$GAERU_RECOVERY_DIR/node_modules" || return 1
+    GAERU_DEPS_MOVED=1
+    mv "$GAERU_STAGE/node_modules" "$APP_DIR/node_modules" || return 1
+  fi
+  if [ -f "$RELEASE_DIR/scripts/node-app.conf" ]; then
+    tr -d '\r' < "$RELEASE_DIR/scripts/node-app.conf" > "${NODE_CONF_PATH}.gaeru-new.$$" || return 1
+    chmod 0644 "${NODE_CONF_PATH}.gaeru-new.$$" || return 1
+    chown root:root "${NODE_CONF_PATH}.gaeru-new.$$" || return 1
+    mv -f "${NODE_CONF_PATH}.gaeru-new.$$" "$NODE_CONF_PATH" || return 1
+  fi
+  ln -sfn "$RELEASE_DIR" "$APP_DIR/current" || return 1
+  gaeru_git_identity "$APP_DIR" "$EXPECTED_SHA" || return 1
+  gaeru_validate_dependencies "$APP_DIR/node_modules" "$GAERU_NEW_LOCK_SHA" || return 1
+}
+
+gaeru_verify_workers() {
+  gaeru_run_node -e '
+    const fs=require("fs"),[file,expected,min,rolling]=process.argv.slice(1);
+    const d=JSON.parse(fs.readFileSync(file,"utf8")),w=d.workers||[];
+    if(rolling==="1"&&(!(d.reloadSeq>Number(min))||d.status!=="succeeded"))process.exit(1);
+    if(!d.numWorkers||w.length!==d.numWorkers||w.some(x=>!x.alive||!x.ready||x.releaseSha!==expected||!x.pid))process.exit(1);
+    for(const x of w)process.kill(x.pid,0);
+  ' "$APP_DIR/logs/cluster-reload-status.json" "$1" "${2:-0}" "${3:-0}" || return 1
+}
+
+gaeru_verify_ready() {
+  local body code attempt
+  for attempt in $(seq 1 30); do
+    body=$(curl -fsS --max-time 3 http://127.0.0.1:3000/api/health 2>/dev/null) || body=''
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3000/readyz 2>/dev/null) || code=000
+    if [ "$code" = 200 ] && gaeru_verify_workers "$1" "${2:-0}" "${3:-0}" && printf '%s' "$body" | gaeru_run_node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8"));process.exit(d.status==="ok"?0:1)'; then return 0; fi
+    sleep 2 || return 1
+  done
+  return 1
+}
+
+gaeru_restart_runtime() {
+  local state
+  if ! initctl stop node-app APP=gaeru; then
+    state=$(initctl status node-app APP=gaeru) || return 1
+    case "$state" in *stop/waiting*) ;; *) return 1 ;; esac
+  fi
+  rm -f -- "$APP_DIR/logs/cluster-reload-status.json" || return 1
+  initctl start node-app APP=gaeru || return 1
+}
+
+gaeru_activate_release() {
+  local mode="${1:-restart}" master sequence
+  if [ "$mode" = hup ] && cmp -s "$GAERU_RECOVERY_DIR/source/src/cluster-master.js" "$APP_DIR/src/cluster-master.js" && cmp -s "$GAERU_RECOVERY_DIR/source/src/cluster.js" "$APP_DIR/src/cluster.js" && cmp -s "$GAERU_RECOVERY_DIR/host-0" "$NODE_CONF_PATH"; then
+    master=$(pgrep -f 'node src/cluster(-master)?\.js' | head -n 1) || return 1
+    [ -n "$master" ] || return 1
+    sequence=$(gaeru_run_node -e 'try{console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).reloadSeq||0)}catch{console.log(0)}' "$APP_DIR/logs/cluster-reload-status.json") || return 1
+    kill -HUP "$master" || return 1
+    gaeru_verify_ready "$EXPECTED_SHA" "$sequence" 1 || return 1
+  else
+    gaeru_restart_runtime || return 1
+    gaeru_verify_ready "$EXPECTED_SHA" 0 0 || return 1
+  fi
+}
+
+gaeru_restore_transaction() {
+  local present destination backup service services=''
+  echo "RECOVERY: restoring $GAERU_PREVIOUS_SHA from $GAERU_RECOVERY_DIR" >&2
+  gaeru_copy_files "$GAERU_RECOVERY_DIR/source" "$APP_DIR" "$GAERU_OLD_LIST" || return 1
+  gaeru_delete_difference "$GAERU_NEW_LIST" "$GAERU_OLD_LIST" || return 1
+  rm -rf -- "$APP_DIR/.git" || return 1
+  cp -a "$GAERU_RECOVERY_DIR/source/.git" "$APP_DIR/.git" || return 1
+  # Presence is authoritative: a signal can arrive after mv but before a shell assignment.
+  if [ -d "$GAERU_RECOVERY_DIR/node_modules" ]; then
+    gaeru_child_path "$RELEASES_ROOT" "$GAERU_RECOVERY_DIR/node_modules" || return 1
+    [ -d "$GAERU_RECOVERY_DIR/node_modules" ] && [ ! -L "$GAERU_RECOVERY_DIR/node_modules" ] || return 1
+    # Rename failed target aside first; never delete the only working old directory.
+    if [ -e "$APP_DIR/node_modules" ]; then
+      [ ! -e "$GAERU_RECOVERY_DIR/failed-node_modules" ] || return 1
+      mv "$APP_DIR/node_modules" "$GAERU_RECOVERY_DIR/failed-node_modules" || return 1
+    fi
+    mv "$GAERU_RECOVERY_DIR/node_modules" "$APP_DIR/node_modules" || return 1
+    GAERU_DEPS_MOVED=0
+  fi
+  while IFS='|' read -r present destination backup service; do
+    gaeru_host_path_allowed "$destination" || return 1
+    [ ! -L "$destination" ] || return 1
+    if [ "$present" = 1 ]; then
+      cp -a "$backup" "${destination}.gaeru-restore.$$" || return 1
+      mv -f "${destination}.gaeru-restore.$$" "$destination" || return 1
+    else rm -f -- "$destination" || return 1; fi
+    if [ -n "$service" ]; then services="$services $service"; fi
+  done < "$GAERU_RECOVERY_DIR/host-files"
+  for service in $services; do initctl restart "$service" || return 1; done
+  if [ -n "$GAERU_PREVIOUS_LINK" ]; then ln -sfn "$GAERU_PREVIOUS_LINK" "$APP_DIR/current" || return 1; else rm -f -- "$APP_DIR/current" || return 1; fi
+  gaeru_git_identity "$APP_DIR" "$GAERU_PREVIOUS_SHA" || return 1
+  gaeru_validate_dependencies "$APP_DIR/node_modules" "$GAERU_OLD_LOCK_SHA" || return 1
+  gaeru_restart_runtime || return 1
+  gaeru_verify_ready "$GAERU_PREVIOUS_SHA" 0 0 || return 1
+  echo "RECOVERY_VERIFIED=$GAERU_PREVIOUS_SHA" >&2
+}
+
+gaeru_commit_transaction() {
+  gaeru_git_identity "$APP_DIR" "$EXPECTED_SHA" || return 1
+  gaeru_validate_dependencies "$APP_DIR/node_modules" "$GAERU_NEW_LOCK_SHA" || return 1
+  gaeru_verify_ready "$EXPECTED_SHA" 0 0 || return 1
+  GAERU_COMMITTED=1
+}
+
+gaeru_release_exit() {
+  local original=$? recovered=0
+  trap - EXIT INT TERM
+  if [ "$GAERU_MUTATED" -eq 1 ] && [ "$GAERU_COMMITTED" -ne 1 ]; then
+    if gaeru_restore_transaction; then recovered=1; else
+      echo "RECOVERY_FAILED: preserve $GAERU_RECOVERY_DIR and $GAERU_STAGE for manual recovery; no recovery assets were deleted" >&2
+    fi
+  fi
+  if [ "$GAERU_COMMITTED" -eq 1 ]; then
+    gaeru_remove_private_dir "$GAERU_STAGE" || true
+    gaeru_remove_private_dir "$GAERU_RECOVERY_DIR" || true
+  elif [ "$GAERU_MUTATED" -eq 0 ]; then
+    gaeru_remove_private_dir "$GAERU_STAGE" || true
+    gaeru_remove_private_dir "$GAERU_RECOVERY_DIR" || true
+  fi
+  # Failure evidence and source snapshots remain even after verified recovery.
+  if [ "$GAERU_MUTATED" -eq 1 ] && [ "$GAERU_COMMITTED" -ne 1 ] && [ "$original" -eq 0 ]; then original=1; fi
+  exit "$original"
+}

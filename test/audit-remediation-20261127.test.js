@@ -344,8 +344,9 @@ test('Gói 1 + Gói 2 Infrastructure, Security & Frontend guards (I-01, I-02, I-
   assert.ok(!nodeAppConf.includes('\r'), 'node-app.conf must stay pure LF');
 
   const syncScript = fs.readFileSync(path.join(ROOT, 'scripts/sync-to-mi6.ps1'), 'utf8');
-  assert.match(syncScript, /\[ ! -L "\$APP_DIR\/app\.env" \]/);
-  assert.match(syncScript, /chown root:www-data "\$APP_DIR\/app\.env"/);
+  assert.match(syncScript, /for runtime_env in \.env app\.env/);
+  assert.match(syncScript, /\[ ! -L "\$APP_DIR\/\$runtime_env" \]/);
+  assert.match(syncScript, /chown root:www-data "\$APP_DIR\/\$runtime_env"/);
   assert.match(syncScript, /sync_host_file "\$RELEASE_DIR\/infra\/mi6\/gpu-ai\/hybris_opencl_icd\.c" \/storage\/gpu-ai-build\/hybris_opencl_icd\.c 0644 ""/);
 
   // [BLOCKER-01] Warranty claim release preserves 'revoked' claims & SQL migration stays pure LF

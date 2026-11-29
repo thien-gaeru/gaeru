@@ -112,6 +112,7 @@ test('inspectDatabaseTls detects TLSv1.3 latest protocol and server SSL protocol
         connection:{stream:{encrypted:true,authorized:true,getProtocol:()=>'TLSv1.3',getCipher:()=>({name:'TLS_AES_256_GCM_SHA384',bits:256})}},
         async query(sql){
           if(sql.includes('pg_stat_ssl'))return {rows:[{ssl:true,version:'TLSv1.3',cipher:'TLS_AES_256_GCM_SHA384',bits:256}]};
+          if(sql.includes('pg_has_role'))return {rows:[{can_read:true}]};
           if(sql.includes('current_setting')) {
             if(sql.includes('ssl_min_protocol_version'))return {rows:[{val:'TLSv1.2'}]};
             if(sql.includes('ssl_max_protocol_version'))return {rows:[{val:'TLSv1.3'}]};
@@ -150,7 +151,7 @@ test('inspectDatabaseTls detects TLSv1.3 latest protocol and server SSL protocol
   assert.equal(res12.databaseTlsLatest,false);
 });
 
-test('inspectDatabaseTls checks effective USAGE privilege and skips privileged ssl_* queries for non-privileged or NOINHERIT roles',async()=>{
+test('inspectDatabaseTls skips privileged ssl_* queries when role lacks pg_read_all_settings',async()=>{
   const seen=[];
   const leastPrivPool={
     async connect(){
@@ -159,8 +160,7 @@ test('inspectDatabaseTls checks effective USAGE privilege and skips privileged s
         async query(sql){
           seen.push(sql);
           if(sql.includes('pg_stat_ssl'))return {rows:[{ssl:true,version:'TLSv1.3',cipher:'TLS_AES_256_GCM_SHA384',bits:256}]};
-          if(sql.includes("pg_has_role(current_user, 'pg_read_all_settings', 'USAGE')"))return {rows:[{can_read:false}]};
-          if(sql.includes("pg_has_role(current_user, 'pg_read_all_settings', 'MEMBER')"))return {rows:[{can_read:true}]};
+          if(sql.includes('pg_has_role'))return {rows:[{can_read:false}]};
           if(sql.includes("current_setting('ssl'"))return {rows:[{ssl:'on'}]};
           if(sql.includes('ssl_min_protocol_version')||sql.includes('ssl_max_protocol_version')||sql.includes('ssl_ciphers')){
             throw Error('permission denied to examine privileged ssl setting');
@@ -177,6 +177,54 @@ test('inspectDatabaseTls checks effective USAGE privilege and skips privileged s
   assert.equal(res.databaseServerSslMinProtocol,null);
   assert.equal(res.databaseServerSslMaxProtocol,null);
   assert.equal(res.databaseServerSslCiphers,null);
-  assert.equal(seen.some(s=>s.includes("'USAGE'")),true,'Must check effective USAGE privilege rather than MEMBER');
   assert.equal(seen.some(s=>s.includes('ssl_min_protocol_version')||s.includes('ssl_max_protocol_version')||s.includes('ssl_ciphers')),false);
 });
+
+for (const scenario of [
+  { name: 'ordinary role without membership', member: false, usage: false, readable: false },
+  { name: 'member with inherited privileges', member: true, usage: true, readable: true },
+  { name: 'NOINHERIT member without effective privileges', member: true, usage: false, readable: false },
+  { name: 'superuser with effective privileges', member: true, usage: true, readable: true },
+  { name: 'unsupported privilege inquiry', roleError: '42883', readable: false },
+  { name: 'failed privilege inquiry', roleError: '42501', readable: false },
+  { name: 'missing privilege inquiry row', roleRows: [], readable: false },
+  { name: 'unknown privilege inquiry value', roleRows: [{ can_read: null }], readable: false },
+  { name: 'nonboolean privilege inquiry value', roleRows: [{ can_read: 'true' }], readable: false }
+]) {
+  test(`TLS inspection handles ${scenario.name} without guessing optional privileges`, async () => {
+    const seen = [];
+    let releases = 0;
+    const settings = { ssl_min_protocol_version: 'TLSv1.2', ssl_max_protocol_version: 'TLSv1.3', ssl_ciphers: 'HIGH:!aNULL' };
+    const pool = { async connect() { return {
+      connection: { stream: { encrypted: true, authorized: true, getProtocol: () => 'TLSv1.3' } },
+      async query(sql) {
+        seen.push(sql);
+        if (sql.includes('pg_stat_ssl')) return { rows: [{ ssl: true, version: 'TLSv1.3' }] };
+        if (sql.includes('pg_has_role')) {
+          if (scenario.roleError) throw Object.assign(new Error('Privilege inquiry unavailable'), { code: scenario.roleError });
+          if (scenario.roleRows) return { rows: scenario.roleRows };
+          return { rows: [{ can_read: sql.includes("'USAGE'") ? scenario.usage : scenario.member }] };
+        }
+        for (const [setting, val] of Object.entries(settings)) {
+          if (sql.includes(`current_setting('${setting}'`)) return { rows: [{ val }] };
+        }
+        if (sql.includes("current_setting('ssl'")) return { rows: [{ ssl: 'on' }] };
+        return { rows: [{ value: 1 }] };
+      },
+      release() { releases++; }
+    }; } };
+    const result = await inspectDatabaseTls(pool);
+    const privilegedQueries = seen.filter(sql => /ssl_min_protocol_version|ssl_max_protocol_version|ssl_ciphers/.test(sql));
+    assert.equal(privilegedQueries.length, scenario.readable ? 3 : 0);
+    assert.equal(result.databaseServerSslMinProtocol, scenario.readable ? 'TLSv1.2' : null);
+    assert.equal(result.databaseServerSslMaxProtocol, scenario.readable ? 'TLSv1.3' : null);
+    assert.equal(result.databaseServerSslCiphers, scenario.readable ? 'HIGH:!aNULL' : null);
+    assert.equal(result.healthy, true);
+    assert.equal(result.databaseTls, true);
+    assert.equal(result.databaseCertificateVerified, true);
+    assert.equal(result.databaseTlsProtocol, 'TLSv1.3');
+    assert.equal(result.databaseBackendTls, true);
+    assert.equal(result.databaseServerSslSetting, 'on');
+    assert.equal(releases, 1);
+  });
+}

@@ -10,6 +10,7 @@ const path = require('path');
 const crypto = require('crypto');
 const cp = require('child_process');
 const os = require('os');
+const { pipeline, finished } = require('stream/promises');
 
 const PORT = Number(process.env.ADMIN_PORT || 8080);
 const ROOT = __dirname;
@@ -1941,89 +1942,83 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/pg/dump' && req.method === 'GET') {
       const db = u.searchParams.get('db'); if (!NAME_RE.test(db || '')) throw new Error('Tên DB không hợp lệ');
       await pgMount();
+      if (req.aborted || res.destroyed) return;
       const tmpDump = path.join(os.tmpdir(), `gaeru-pg-dump-${crypto.randomUUID()}.sql`);
-      const cleanupDump = () => { try { fs.unlinkSync(tmpDump); } catch {} };
       let dumpFd = null;
       let dumpWs = null;
+      let dumpRs = null;
+      let dumpProcess = null;
+      let dumpProcessExited = false;
+      const stopDumpProcess = () => {
+        if (dumpProcess && !dumpProcessExited && !dumpProcess.killed) {
+          try { dumpProcess.kill('SIGTERM'); } catch {}
+        }
+      };
+      const onClientAbort = () => {
+        const err = Object.assign(new Error('Kết nối tải xuống đã bị hủy'), { status: 499 });
+        stopDumpProcess();
+        dumpWs?.destroy(err);
+        dumpRs?.destroy(err);
+      };
+      const onResponseClose = () => { if (!res.writableFinished) onClientAbort(); };
+      const closeStream = async (stream) => {
+        if (!stream) return;
+        const closed = finished(stream, { cleanup: true }).catch(() => {});
+        stream.destroy();
+        await closed;
+      };
+      req.once('aborted', onClientAbort);
+      res.once('close', onResponseClose);
       try {
         dumpFd = fs.openSync(tmpDump, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
         dumpWs = fs.createWriteStream(null, { fd: dumpFd, autoClose: true });
         dumpFd = null;
-        await new Promise((resolve, reject) => {
-          let settled = false;
-          let stderrBuf = '';
-          const d = cp.spawn('chroot', [DEB, 'su', 'postgres', '-c', `pg_dump --clean --if-exists ${shq(db)}`], { env: ENV });
-          const finishErr = (err) => {
-            if (settled) return;
-            settled = true;
-            try { if (!d.killed) d.kill('SIGTERM'); } catch {}
-            try { dumpWs.destroy(); } catch {}
-            reject(err);
-          };
-          const onClientAbort = () => finishErr(Object.assign(new Error('Kết nối tải xuống đã bị hủy'), { status: 499 }));
-          req.once('aborted', onClientAbort);
-          res.once('close', () => { if (!res.writableEnded) onClientAbort(); });
-          d.stderr.on('data', (chunk) => {
-            if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length);
-          });
-          d.stdout.pipe(dumpWs);
-          dumpWs.on('error', (err) => finishErr(Object.assign(new Error('Không thể ghi tệp sao lưu tạm: ' + err.message), { status: 500 })));
-          d.on('error', (err) => finishErr(Object.assign(new Error('Không thể khởi chạy pg_dump: ' + err.message), { status: 500 })));
-          let exitState = null;
-          let wsFinished = false;
-          const tryFinalize = () => {
-            if (settled || !exitState || !wsFinished) return;
-            req.off('aborted', onClientAbort);
-            if (exitState.code !== 0 || exitState.signal) {
-              settled = true;
-              const detail = stderrBuf.trim().split('\n').slice(-1)[0] || `exit=${exitState.code} signal=${exitState.signal || 'none'}`;
+        let stderrBuf = '';
+        dumpProcess = cp.spawn('chroot', [DEB, 'su', 'postgres', '-c', `pg_dump --clean --if-exists ${shq(db)}`], { env: ENV });
+        const processFinished = new Promise((resolve, reject) => {
+          dumpProcess.once('error', (err) => reject(Object.assign(new Error('Không thể khởi chạy pg_dump: ' + err.message), { status: 500 })));
+          dumpProcess.once('close', (code, signal) => {
+            dumpProcessExited = true;
+            if (code !== 0 || signal) {
+              const detail = stderrBuf.trim().split('\n').slice(-1)[0] || `exit=${code} signal=${signal || 'none'}`;
               return reject(Object.assign(new Error(`pg_dump thất bại (${detail})`), { status: 500 }));
             }
-            settled = true;
             resolve();
-          };
-          d.on('close', (code, signal) => { exitState = { code, signal }; tryFinalize(); });
-          dumpWs.on('finish', () => { wsFinished = true; tryFinalize(); });
+          });
         });
+        dumpProcess.stderr.on('data', (chunk) => {
+          if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length);
+        });
+        const staged = pipeline(dumpProcess.stdout, dumpWs).catch((err) => {
+          if (err.status) throw err;
+          throw Object.assign(new Error('Không thể ghi tệp sao lưu tạm: ' + err.message), { status: 500 });
+        });
+        await Promise.all([processFinished, staged]);
         const st = fs.statSync(tmpDump);
         if (!st.isFile() || st.size <= 0) {
           throw Object.assign(new Error('pg_dump không tạo ra dữ liệu SQL hợp lệ'), { status: 500 });
         }
-        if (req.aborted || res.destroyed) { cleanupDump(); return; }
+        if (req.aborted || res.destroyed) return;
         res.writeHead(200, secHeaders(req, {
           'Content-Type': 'application/sql',
           'Content-Length': st.size,
           'Cache-Control': 'no-store',
           'Content-Disposition': `attachment; filename="${db}-${new Date().toISOString().slice(0, 10)}.sql"`,
         }));
-        const rs = fs.createReadStream(tmpDump);
-        let streamClosed = false;
-        const onResAbort = () => {
-          if (!res.writableEnded) {
-            try { rs.unpipe(res); } catch {}
-            if (!rs.destroyed) rs.destroy();
-          }
-        };
-        const finalizeDumpStream = () => {
-          if (streamClosed) return;
-          streamClosed = true;
-          res.off('close', onResAbort);
-          res.off('error', onResAbort);
-          cleanupDump();
-        };
-        rs.once('close', finalizeDumpStream);
-        rs.once('error', () => {
-          if (!res.writableEnded && !res.destroyed) res.destroy();
-          if (!rs.destroyed) rs.destroy();
-        });
-        res.once('close', onResAbort);
-        res.once('error', onResAbort);
-        rs.pipe(res);
+        dumpRs = fs.createReadStream(tmpDump);
+        await pipeline(dumpRs, res);
         return;
       } catch (err) {
-        if (dumpFd !== null) { try { fs.closeSync(dumpFd); } catch {} }
-        cleanupDump();
+        if (req.aborted || res.destroyed) return;
         throw err;
+      } finally {
+        req.off('aborted', onClientAbort);
+        res.off('close', onResponseClose);
+        stopDumpProcess();
+        await closeStream(dumpRs);
+        await closeStream(dumpWs);
+        if (dumpFd !== null) { try { fs.closeSync(dumpFd); } catch {} }
+        try { fs.unlinkSync(tmpDump); } catch {}
       }
     }
 

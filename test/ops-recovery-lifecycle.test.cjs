@@ -1,0 +1,105 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),cp=require('node:child_process'),crypto=require('node:crypto');
+const ROOT=path.resolve(__dirname,'..');
+const BASH=process.platform==='win32'?'C:/Program Files/Git/bin/bash.exe':'/bin/bash';
+const posix=p=>process.platform==='win32'?p.replace(/\\/g,'/').replace(/^([A-Za-z]):/,(_,d)=>'/'+d.toLowerCase()):p;
+const quote=s=>"'"+s.replace(/'/g,"'\\''")+"'";
+// Match original absolute prefixes once: inserted fixture paths must never be remapped.
+function mapHostPaths(source,root){return source.replace(/(?<![A-Za-z0-9_.-])\/(storage|etc\/init|usr\/local|userdata|run)(?=[/"'\s:]|$)/g,(_,prefix)=>`${root}/${prefix}`);}
+function git(dir,...args){return cp.execFileSync('git',['-c',`safe.directory=${dir.replace(/\\/g,'/')}`,'-C',dir,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();}
+function write(p,s){fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,s);}
+function fixture(t){
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gaeru-ops-lifecycle-'));t.after(()=>{const real=fs.realpathSync(dir),temp=fs.realpathSync(os.tmpdir());assert.ok(real.startsWith(temp+path.sep));fs.rmSync(real,{recursive:true,force:true});});
+ const active=path.join(dir,'storage/apps/gaeru'),releases=path.join(dir,'storage/releases'),target=path.join(releases,'target');
+ fs.mkdirSync(target,{recursive:true});fs.mkdirSync(path.join(dir,'etc/init'),{recursive:true});fs.mkdirSync(path.join(dir,'run'),{recursive:true});
+ for(const [p,s] of Object.entries({'src/app.js':'one','src/only-old.js':'old-only','src/cluster-master.js':'master','src/cluster.js':'cluster','scripts/node-app.conf':'config','package.json':'{"name":"fixture","version":"1.0.0"}','package-lock.json':'{"version":"one"}'}))write(path.join(target,p),s);
+ git(target,'init','--quiet');git(target,'add','.');git(target,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','old');const old=git(target,'rev-parse','HEAD');fs.cpSync(target,active,{recursive:true});
+ write(path.join(target,'src/app.js'),'two');fs.unlinkSync(path.join(target,'src/only-old.js'));write(path.join(target,'src/only-new.js'),'new-only');write(path.join(target,'package-lock.json'),'{"version":"two"}');git(target,'add','.');git(target,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','new');const sha=git(target,'rev-parse','HEAD');
+ const oldHash=crypto.createHash('sha256').update('{"version":"one"}').digest('hex'),newHash=crypto.createHash('sha256').update('{"version":"two"}').digest('hex');
+ write(path.join(active,'node_modules/.gaeru-lock-sha256'),oldHash+'\n');write(path.join(active,'node_modules/fixture-dep/version'),'one');write(path.join(active,'media/customer.bin'),'private-media');write(path.join(active,'.env'),'private-fixture');write(path.join(active,'logs/keep'),'log');write(path.join(dir,'etc/init/node-app.conf'),'config');
+ const cache=path.join(releases,'.node_modules_cache',newHash);write(path.join(cache,'.gaeru-lock-sha256'),newHash+'\n');write(path.join(cache,'fixture-dep/version'),'two');
+ return{dir,active,releases,target,old,sha,oldHash,newHash,cache};
+}
+function run(f,scenario,entry='helper'){
+ const root=posix(f.dir);
+ const helper=mapHostPaths(fs.readFileSync(path.join(ROOT,'scripts/mi6-release-lifecycle.sh'),'utf8'),root);
+ const stubs=`
+SCENARIO=${quote(scenario)}
+TRIGGERED=0
+sleep(){ return 0; }
+chown(){ printf '%s\n' "$*" >> ${quote(root+'/chown-calls')}; return 0; }
+chmod(){ printf '%s\n' "$*" >> ${quote(root+'/chmod-calls')}; command chmod "$@"; }
+# Git Bash may emulate ln with a directory copy without symlink privileges. Link state is a stub here.
+ln(){ printf '%s' "\${2:-}" > "\${3:-}"; }
+flock(){ return 0; }
+pgrep(){ printf 123; }
+kill(){ if [ "$SCENARIO" = hup-failure ]; then return 9; fi; return 0; }
+env(){
+  if printf '%s' "$*" | grep -q 'createRequire' && [ "\${GAERU_STAGE:-}" != '' ] && [ "\${!#}" = "$GAERU_STAGE" ]; then
+    grep -Fq "0750 $GAERU_STAGE" ${quote(root+'/chmod-calls')} || return 66
+    grep -Eq "(root|www-data):www-data $GAERU_STAGE" ${quote(root+'/chown-calls')} || return 67
+  fi
+  if printf '%s' "$*" | grep -q 'npm ci'; then
+    if [ "$SCENARIO" = npm-failure ]; then return 42; fi
+    mkdir -p "$GAERU_STAGE/node_modules/fixture-dep" || return 1
+    printf two > "$GAERU_STAGE/node_modules/fixture-dep/version" || return 1
+  fi
+  return 0
+}
+cp(){
+ if [ "$SCENARIO" = cache-copy-failure ] && [ "\${1:-}" = -a ] && [ "\${2:-}" = "${posix(f.cache)}" ]; then return 28; fi
+ command cp "$@"
+}
+mv(){
+ if [ "$SCENARIO" = swap-failure ] && [ "\${1:-}" = "\${GAERU_STAGE:-}/node_modules" ] && [ "\${2:-}" = "$APP_DIR/node_modules" ]; then return 18; fi
+ if [ "$SCENARIO" = recovery-move-failure ] && [ "\${1:-}" = "$GAERU_RECOVERY_DIR/node_modules" ]; then return 19; fi
+ command mv "$@" || return $?
+ if [ "$SCENARIO" = interrupt-after-old-move ] && [ "\${2:-}" = "$GAERU_RECOVERY_DIR/node_modules" ]; then trap - INT; exit 130; fi
+}
+initctl(){
+ printf '%s\n' "$*" >> ${quote(root+'/init-calls')}
+ if [ "$1" = stop ] && [ "$SCENARIO" = already-stopped ]; then return 1; fi
+ if [ "$1" = stop ] && [ "$SCENARIO" = denied-stop ]; then return 1; fi
+ if [ "$1" = status ]; then
+   if [ "$SCENARIO" = already-stopped ]; then printf 'node-app stop/waiting'; else printf 'node-app start/running, process 123'; fi
+ fi
+ return 0
+}
+gaeru_verify_ready(){
+ if [ "$1" = "$EXPECTED_SHA" ] && { [ "$SCENARIO" = stale-worker ] || [ "$SCENARIO" = health-failure ] || [ "$SCENARIO" = recovery-move-failure ]; }; then return 1; fi
+ if [ "$SCENARIO" = recovery-health-failure ]; then return 1; fi
+ return 0
+}
+`;
+ let body='gaeru_lock\ngaeru_prepare_transaction\ngaeru_stage_dependencies\ngaeru_apply_release\ngaeru_activate_release '+(scenario==='hup-failure'?'hup':'restart')+'\n';
+ if(scenario==='host-after-activation-failure')body+='gaeru_track_host_file "$NODE_CONF_PATH" ""\nprintf changed > "$NODE_CONF_PATH"\nfalse\n';
+ body+='gaeru_commit_transaction\n';
+ if(entry!=='helper'){
+  const wrapper=fs.readFileSync(path.join(ROOT,'scripts',entry),'utf8').replace(/\r\n/g,'\n');
+  body=wrapper.split(entry==='rollback-mi6.ps1'?"$remote = @'\n":"$remoteTemplate = @'\n")[1].split("\n'@")[0];
+  body=mapHostPaths(body,root);
+  body=body.replace('RELEASE_DIR="$RELEASES_ROOT/$TARGET_SHA"','RELEASE_DIR='+quote(posix(f.target)));
+  body=body.replace('__LIFECYCLE_HELPERS__',helper+'\n'+stubs).replaceAll('__TARGET_SHA__',f.sha);
+ }else body=helper+'\n'+stubs+'\n'+body;
+ if(scenario==='npm-failure')fs.renameSync(f.cache,f.cache+'-disabled');
+ const script=`#!/bin/bash\nset -Eeuo pipefail\nexport LC_ALL=C\nAPP_DIR=${quote(posix(f.active))}\nRELEASES_ROOT=${quote(posix(f.releases))}\nRELEASE_DIR=${quote(posix(f.target))}\nEXPECTED_SHA=${quote(f.sha)}\nDEPLOY_LOCK=${quote(root+'/run/lock')}\n${body}\n`;
+ const file=path.join(f.dir,'run.sh');fs.writeFileSync(file,script);const result=cp.spawnSync(BASH,[posix(file)],{encoding:'utf8',timeout:15000,windowsHide:true});return{...result,file};
+}
+function consistent(f,expected){assert.equal(fs.readFileSync(path.join(f.active,'src/app.js'),'utf8'),expected);assert.equal(fs.readFileSync(path.join(f.active,'node_modules/fixture-dep/version'),'utf8'),expected);assert.equal(fs.existsSync(path.join(f.active,'src/only-new.js')),expected==='two');assert.equal(fs.existsSync(path.join(f.active,'src/only-old.js')),expected==='one');assert.equal(fs.readFileSync(path.join(f.active,'media/customer.bin'),'utf8'),'private-media');assert.equal(fs.readFileSync(path.join(f.active,'.env'),'utf8'),'private-fixture');}
+
+test('release fixture path mapping is single-pass under Linux /tmp and nested host prefixes',()=>{
+ const root='/tmp/gaeru-ops-fixture';
+ const original='"/storage/ubuntu/usr/local/bin/node" /usr/local/sbin/helper /etc/init/node-app.conf /userdata/file /run/lock HOME=/tmp';
+ const expected=`"${root}/storage/ubuntu/usr/local/bin/node" ${root}/usr/local/sbin/helper ${root}/etc/init/node-app.conf ${root}/userdata/file ${root}/run/lock HOME=/tmp`;
+ assert.equal(mapHostPaths(original,root),expected);
+ assert.equal(mapHostPaths('/storage/ubuntu/usr/local/bin/node',root),root+'/storage/ubuntu/usr/local/bin/node');
+ assert.equal(mapHostPaths('/tmp/already-local /custom/storage/file /storage-suffix',root),'/tmp/already-local /custom/storage/file /storage-suffix');
+});
+
+for(const scenario of ['success','cache-copy-failure','npm-failure','swap-failure','hup-failure','stale-worker','health-failure','host-after-activation-failure','interrupt-after-old-move','already-stopped']){
+ test('release lifecycle: '+scenario,t=>{assert.ok(fs.existsSync(BASH),'Bash is required for operational release tests');const f=fixture(t),r=run(f,scenario);assert.equal(r.error,undefined,r.stderr);if(['success','already-stopped'].includes(scenario)){assert.equal(r.status,0,r.stderr);consistent(f,'two');}else{assert.notEqual(r.status,0,r.stdout);consistent(f,'one');if(!['cache-copy-failure','npm-failure'].includes(scenario))assert.match(r.stderr,/RECOVERY_VERIFIED=/,r.stderr);}if(scenario==='host-after-activation-failure')assert.equal(fs.readFileSync(path.join(f.dir,'etc/init/node-app.conf'),'utf8'),'config');});
+}
+for(const scenario of ['recovery-move-failure','recovery-health-failure','denied-stop']){
+ test('release lifecycle preserves recovery assets: '+scenario,t=>{const f=fixture(t),r=run(f,scenario);assert.notEqual(r.status,0);assert.match(r.stderr,/RECOVERY_FAILED: preserve/,r.stderr);const backups=fs.readdirSync(f.releases).filter(n=>n.startsWith('.gaeru-recovery.'));assert.equal(backups.length,1);assert.equal(fs.readFileSync(path.join(f.releases,backups[0],'source/src/app.js'),'utf8'),'one');if(scenario==='recovery-move-failure')assert.equal(fs.readFileSync(path.join(f.releases,backups[0],'node_modules/fixture-dep/version'),'utf8'),'one');});
+}
+test('manual rollback renders the same embedded lifecycle and verifies source/dependency identity',t=>{const f=fixture(t),r=run(f,'success','rollback-mi6.ps1');assert.equal(r.status,0,r.stderr);consistent(f,'two');assert.match(r.stdout,/ROLLBACK_VERIFIED=/);});

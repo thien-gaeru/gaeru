@@ -80,9 +80,21 @@ log_skip_restart() {
     fi
 }
 
+is_release_operation_active() {
+    local lock_file="${1:-/run/gaeru-deploy.lock}"
+    [ -e "$lock_file" ] || return 1
+    # The release lifecycle keeps the lock inode after exit. Only an active
+    # holder suppresses automatic recovery; an idle lock file is not a deploy.
+    if command -v flock >/dev/null 2>&1; then
+        if flock -n "$lock_file" true; then return 1; fi
+    fi
+    # Fail conservatively if lock ownership cannot be checked on an older host.
+    return 0
+}
+
 check_once() {
     local problems="" http mem disk root_disk load1 batt temp max_c c_val value f prev state line n3000 n8080 n3100 deploying=0 node_app_disabled=0
-    [ -e /run/gaeru-deploy.lock ] && deploying=1
+    is_release_operation_active && deploying=1
 
     if [ "$deploying" -eq 0 ]; then
         if ! has_job postgresql-chroot; then

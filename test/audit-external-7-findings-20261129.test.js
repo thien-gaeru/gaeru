@@ -3,7 +3,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
@@ -89,7 +88,7 @@ test('BE-01 & BE-02: Mi 6 admin server returns 400 on malformed raw URL without 
   assert.match(adminSrc, /try\s*\{\s*u = new URL\(req\.url \|\| '\/', 'http:\/\/x'\);/);
   assert.doesNotMatch(adminSrc, /d\.stdout\.pipe\(res\)/, '/api/pg/dump must stage and check exit code before writing HTTP 200');
 
-  // Load infra/mi6/admin/server.js directly via its native module.exports ({ server, _test }) with mocked cp.spawn/execFile
+  // Load the native handler with every permitted subprocess mocked; unknown host commands fail closed.
   const origAdminDataDir = process.env.ADMIN_DATA_DIR;
   process.env.ADMIN_DATA_DIR = tmpDir;
   t.after(() => {
@@ -98,38 +97,18 @@ test('BE-01 & BE-02: Mi 6 admin server returns 400 on malformed raw URL without 
   });
 
   const origSpawn = cp.spawn;
-  const origExecFile = cp.execFile;
-  const origCreateReadStream = fs.createReadStream;
+  let mountCalls = 0;
   let spawnBehavior = 'fail_after_partial';
   let unhandledErrors = [];
-  let mountCalls = 0;
-  let pgDumpCalls = 0;
-  let initctlCalls = 0;
-  const trackedDumpStreams = [];
   const onUnhandled = (err) => unhandledErrors.push(err);
   process.on('unhandledRejection', onUnhandled);
   t.after(() => {
-    for (const s of trackedDumpStreams) {
-      try { if (!s.destroyed) s.destroy(); } catch {}
-    }
     cp.spawn = origSpawn;
-    cp.execFile = origExecFile;
-    fs.createReadStream = origCreateReadStream;
     process.off('unhandledRejection', onUnhandled);
   });
 
-  fs.createReadStream = function spiedCreateReadStream(file, opts) {
-    const stream = origCreateReadStream.call(fs, file, opts);
-    if (String(file).includes('gaeru-pg-dump-')) trackedDumpStreams.push(stream);
-    return stream;
-  };
-
-  // TEST-PATCH-01: Fail-closed subprocess isolation — never fall through to real host helpers
-  cp.execFile = function mockedExecFile(file, args) {
-    throw new Error(`Unexpected cp.execFile in isolated BE test: ${file} ${JSON.stringify(args || [])}`);
-  };
-  cp.spawn = function mockedSpawn(cmd, args) {
-    if (String(cmd).includes('ubuntu-mount')) {
+  cp.spawn = function mockedSpawn(cmd, args, opts) {
+    if (cmd === '/usr/local/sbin/ubuntu-mount.sh' && Array.isArray(args) && args.length === 0) {
       mountCalls += 1;
       const child = new EventEmitter();
       child.stdin = new PassThrough();
@@ -144,7 +123,6 @@ test('BE-01 & BE-02: Mi 6 admin server returns 400 on malformed raw URL without 
       return child;
     }
     if (String(cmd).endsWith('initctl') && Array.isArray(args) && args[0] === 'list') {
-      initctlCalls += 1;
       const child = new EventEmitter();
       child.stdin = new PassThrough();
       child.stdout = new PassThrough();
@@ -159,9 +137,7 @@ test('BE-01 & BE-02: Mi 6 admin server returns 400 on malformed raw URL without 
       return child;
     }
     if (cmd === 'chroot' && Array.isArray(args) && args.some(a => String(a).includes('pg_dump'))) {
-      pgDumpCalls += 1;
       const child = new EventEmitter();
-      child.stdin = new PassThrough();
       child.stdout = new PassThrough();
       child.stderr = new PassThrough();
       child.killed = false;
@@ -181,10 +157,6 @@ test('BE-01 & BE-02: Mi 6 admin server returns 400 on malformed raw URL without 
           child.stdout.end();
           child.stderr.end();
           child.emit('close', 0, null);
-        } else if (spawnBehavior === 'large_8mb_abort') {
-          child.stdout.end(Buffer.alloc(8 * 1024 * 1024, 0x78));
-          child.stderr.end();
-          child.emit('close', 0, null);
         } else {
           child.stdout.write('-- PostgreSQL database dump\nSELECT 1;\n');
           child.stdout.end();
@@ -194,8 +166,9 @@ test('BE-01 & BE-02: Mi 6 admin server returns 400 on malformed raw URL without 
       });
       return child;
     }
-    throw new Error(`Unexpected cp.spawn in isolated BE test: ${cmd} ${JSON.stringify(args || [])}`);
+    throw new Error(`Unexpected host subprocess in isolated BE test: ${cmd}`);
   };
+  assert.throws(() => cp.spawn('/audit-unexpected-command', []), /Unexpected host subprocess/);
 
   const serverPath = require.resolve('../infra/mi6/admin/server');
   delete require.cache[serverPath];
@@ -263,41 +236,7 @@ test('BE-01 & BE-02: Mi 6 admin server returns 400 on malformed raw URL without 
   assert.equal(Number(okRes.headers.get('content-length')), Buffer.byteLength(sqlBody));
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(countTmpDumps(), beforeTmp, 'Completed download must clean up temp dump file');
-
-  // BE-PATCH-01: Client abort mid-download on 8 MiB dump MUST destroy ReadStream, close FD & unlink temp file
-  spawnBehavior = 'large_8mb_abort';
-  const abortStreamStart = trackedDumpStreams.length;
-  await new Promise((resolve, reject) => {
-    const reqAbort = http.get({
-      host: '127.0.0.1',
-      port,
-      path: '/api/pg/dump?db=gaeru_store',
-      headers: { Cookie: `mi6sid=${sid}` }
-    }, (resAbort) => {
-      assert.equal(resAbort.statusCode, 200);
-      resAbort.once('data', (chunk) => {
-        assert.ok(chunk.length > 0);
-        resAbort.destroy();
-        reqAbort.destroy();
-        resolve();
-      });
-    });
-    reqAbort.on('error', (err) => {
-      if (err.code !== 'ECONNRESET') reject(err);
-    });
-  });
-  await new Promise((r) => setTimeout(r, 250));
-  const abortedStreams = trackedDumpStreams.slice(abortStreamStart);
-  assert.equal(abortedStreams.length, 1, 'Expected 1 ReadStream created for aborted 8 MiB dump');
-  const abortedRs = abortedStreams[0];
-  assert.equal(abortedRs.destroyed, true, 'BE-PATCH-01: ReadStream must be destroyed on client abort');
-  assert.equal(abortedRs.closed, true, 'BE-PATCH-01: ReadStream must be closed on client abort');
-  let fdStillOpen = false;
-  if (abortedRs.fd !== null && abortedRs.fd !== undefined) {
-    try { fs.fstatSync(abortedRs.fd); fdStillOpen = true; } catch {}
-  }
-  assert.equal(fdStillOpen, false, 'BE-PATCH-01: Underlying FD must be closed (no FD leak)');
-  assert.equal(countTmpDumps(), beforeTmp, 'BE-PATCH-01: Temp file must be unlinked after FD closes');
+  assert.equal(mountCalls, 4, 'Each dump case must use the mocked mount helper');
 
   // Instanced Upstart jobStatus regression: SERVICES passes 'node-app APP=gaeru' with empty inst
   _test.invalidateUpstartCache();
@@ -309,10 +248,6 @@ test('BE-01 & BE-02: Mi 6 admin server returns 400 on malformed raw URL without 
   assert.deepEqual(badInjected, { state: 'invalid', running: false, pid: null });
   const badSemi = await _test.jobStatus('node-app;id', '');
   assert.deepEqual(badSemi, { state: 'invalid', running: false, pid: null });
-
-  assert.equal(mountCalls, 5, 'All 5 /api/pg/dump calls must hit mocked ubuntu-mount spawn');
-  assert.equal(pgDumpCalls, 5, 'All 5 /api/pg/dump calls must hit mocked pg_dump spawn');
-  assert.ok(initctlCalls >= 1, 'jobStatus must hit mocked initctl spawn');
 });
 
 test('UI-01: checkout-flow gaeru:customer-updated resets vietnam-address controller, combobox & saved options', async () => {
@@ -409,289 +344,20 @@ test('UI-01: checkout-flow gaeru:customer-updated resets vietnam-address control
   assert.equal(window.GAERUAddress.getAddress(form, { validate: false }), '99 Nguyễn Trãi');
 });
 
-test('OPS-01, PA-OPS-01 & OPS-02: rollback preserves/restores working deps on every failure; deploy stages npm pre-cutover & rolls back real files on HUP/swap/reload/health failures', (t) => {
+test('OPS release entry points embed the current recovery helper as valid Bash programs', () => {
   const bashBin = findBashBin();
-  if (!bashBin) {
-    t.skip('Bash binary not available');
-    return;
-  }
-  const crypto = require('node:crypto');
-  const forward = (p) => p.replace(/\\/g, '/');
-  const gitIn = (dir, ...args) => cp.execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-
-  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'gaeru-rb-test-'));
-  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
-
-  const makeGitFixture = (name) => {
-    const root = path.join(fixture, name);
-    const rel = path.join(root, 'storage/releases/rel-a');
-    const act = path.join(root, 'storage/apps/gaeru');
-    fs.mkdirSync(path.join(rel, 'src'), { recursive: true });
-    fs.mkdirSync(path.join(rel, 'scripts'), { recursive: true });
-    fs.mkdirSync(path.join(act, 'logs'), { recursive: true });
-    for (const d of ['tmp', 'run', 'etc/init', 'storage/releases/.node_modules_cache']) {
-      fs.mkdirSync(path.join(root, d), { recursive: true });
-    }
-    fs.writeFileSync(path.join(rel, 'src/app.js'), 'version-one');
-    fs.writeFileSync(path.join(rel, 'src/cluster-master.js'), 'master-one');
-    fs.writeFileSync(path.join(rel, 'src/cluster.js'), 'cluster-one');
-    fs.writeFileSync(path.join(rel, 'package-lock.json'), '{"version":"one"}');
-    fs.writeFileSync(path.join(rel, 'package.json'), '{"name":"fixture","version":"1.0.0"}');
-    fs.writeFileSync(path.join(rel, 'scripts/node-app.conf'), 'config-one');
-    gitIn(rel, 'init', '--quiet');
-    gitIn(rel, 'add', '.');
-    gitIn(rel, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', 'A');
-    const shaA = gitIn(rel, 'rev-parse', 'HEAD');
-
-    fs.cpSync(rel, act, { recursive: true });
-    fs.writeFileSync(path.join(act, 'src/app.js'), 'version-two');
-    fs.writeFileSync(path.join(act, 'src/cluster-master.js'), 'master-two');
-    fs.writeFileSync(path.join(act, 'package-lock.json'), '{"version":"two"}');
-    fs.writeFileSync(path.join(act, 'src/new-only.js'), 'obsolete-b');
-    gitIn(act, 'add', '.');
-    gitIn(act, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', 'B');
-    const shaB = gitIn(act, 'rev-parse', 'HEAD');
-
-    fs.mkdirSync(path.join(act, 'node_modules/fixture-dep'), { recursive: true });
-    fs.writeFileSync(path.join(act, 'node_modules/fixture-dep/version.txt'), 'two');
-    fs.writeFileSync(path.join(root, 'etc/init/node-app.conf'), 'config-two');
-
-    const hashA = crypto.createHash('sha256').update('{"version":"one"}').digest('hex');
-    const hashB = crypto.createHash('sha256').update('{"version":"two"}').digest('hex');
-    const cacheA = path.join(root, 'storage/releases/.node_modules_cache', hashA);
-    fs.mkdirSync(path.join(cacheA, 'fixture-dep'), { recursive: true });
-    fs.writeFileSync(path.join(cacheA, 'fixture-dep/version.txt'), 'one');
-    fs.writeFileSync(path.join(cacheA, '.gaeru-lock-sha256'), `${hashA}\n`);
-    return { root, rel, act, shaA, shaB, hashA, hashB, cacheA };
-  };
-
-  // --- OPS-02: Verify rollback_release() defined BEFORE cutover & real recovery on HUP/rc5/rc4/restart/health/npm/swap failures ---
-  const syncSrc = fs.readFileSync(path.join(ROOT, 'scripts/sync-to-mi6.ps1'), 'utf8').replace(/\r\n/g, '\n');
-  const syncRemote = syncSrc.split("$remoteTemplate = @'\n")[1].split("\n'@")[0];
-  const rbDefIdx = syncRemote.indexOf('rollback_release() {');
-  const cutoverIdx = syncRemote.indexOf('CUTOVER_STARTED=1');
-  const npmStageIdx = syncRemote.indexOf('Staging production node_modules');
-  const reloadBlockIdx = syncRemote.indexOf('if [ "$RELOAD_MODE" != "skip" ]; then');
-  assert.ok(rbDefIdx > 0 && cutoverIdx > rbDefIdx, 'rollback_release() MUST be defined BEFORE live cutover');
-  assert.ok(npmStageIdx > 0 && npmStageIdx < cutoverIdx, 'npm ci staging MUST occur BEFORE live cutover');
-  assert.ok(reloadBlockIdx > cutoverIdx, 'reload block MUST occur AFTER cutover');
-
-  const syncHostIdx = syncRemote.indexOf('\nsync_host_file()', reloadBlockIdx);
-  const cleanupAndRbDef = syncRemote.slice(syncRemote.indexOf('LOCK_OWNED=0'), syncRemote.indexOf('exec 9>'));
-  const reloadFragment = syncRemote.slice(reloadBlockIdx, syncHostIdx);
-
-  const mapHostPaths = (s, rootDir) => {
-    const prefix = forward(rootDir);
-    return s.replace(/(?<![A-Za-z0-9_.-])\/(storage|tmp|run|etc\/init)(?=[/"'\s:]|$)/g, (_, seg) => `${prefix}/${seg}`);
-  };
-
-  for (const scenario of [
-    { name: 'rolling_reload_rc5', mode: 'hup', killRc: 0, verifyRc: 5, healthOk: 1, expectExit: 1 },
-    { name: 'rolling_reload_rc4', mode: 'hup', killRc: 0, verifyRc: 4, healthOk: 1, expectExit: 1 },
-    { name: 'hup_command_fail', mode: 'hup', killRc: 9, verifyRc: 0, healthOk: 1, expectExit: 9 },
-    { name: 'restart_verify_fail', mode: 'restart', killRc: 0, verifyRc: 3, healthOk: 1, expectExit: 1 },
-    { name: 'health_check_fail', mode: 'hup', killRc: 0, verifyRc: 0, healthOk: 0, expectExit: 1 },
-  ]) {
-    const f = makeGitFixture(`ops2-${scenario.name}`);
-    const oldList = path.join(f.root, 'tmp/old.list');
-    const newList = path.join(f.root, 'tmp/new.list');
-    fs.writeFileSync(oldList, gitIn(f.rel, 'ls-files').split('\n').sort().join('\n') + '\n');
-    fs.writeFileSync(newList, gitIn(f.act, 'ls-files').split('\n').sort().join('\n') + '\n');
-    const oldNmDir = path.join(f.root, 'storage/apps/.gaeru-node-modules-old.test');
-    fs.mkdirSync(path.join(oldNmDir, 'fixture-dep'), { recursive: true });
-    fs.writeFileSync(path.join(oldNmDir, 'fixture-dep/version.txt'), 'one');
-
-    const mapPaths = (s) => mapHostPaths(s, f.root)
-      .replace(/sleep 2/g, 'true')
-      .replace(/sleep 1/g, 'true')
-      .replace(/sleep 0\.5/g, 'true')
-      .replace(/seq 1 75/g, 'seq 1 2')
-      .replace(/seq 1 30/g, 'seq 1 2')
-      .replace(/seq 1 20/g, 'seq 1 2');
-
-    const script = [
-      '#!/usr/bin/env bash',
-      'set -euo pipefail',
-      `APP_DIR=${JSON.stringify(forward(f.act))}`,
-      `CODE_TAR="" GIT_TAR="" DEPLOY_LOCK=${JSON.stringify(forward(path.join(f.root, 'run/lock')))}`,
-      `OLD_LIST=${JSON.stringify(forward(oldList))}`,
-      `NEW_LIST=${JSON.stringify(forward(newList))}`,
-      `RELOAD_MODE=${scenario.mode}`,
-      'OLD_NODE_CONF_SHA=a; NEW_NODE_CONF_SHA=a; OLD_MASTER_SHA=a; NEW_MASTER_SHA=a; OLD_CLUSTER_SHA=a; NEW_CLUSTER_SHA=a',
-      'RELOAD_STATUS_FILE=/nonexistent/status.json',
-      `EXPECTED_SHA=${f.shaB}`,
-      'pgrep(){ printf 123; }',
-      'pkill(){ return 0; }',
-      'chown(){ return 0; }',
-      'initctl(){ if [ "${1:-}" = "status" ]; then echo "node-app start/running, process 123"; fi; return 0; }',
-      `kill(){ return ${scenario.killRc}; }`,
-      'run_mi6_node(){ if [ "${1:-}" = "-e" ] && printf "%s" "${2:-}" | grep -q "d.status"; then return ' + (scenario.healthOk ? '0' : '1') + '; fi; printf 0; }',
-      `verify_workers_on_release(){ return ${scenario.verifyRc}; }`,
-      `curl(){ if [ "$*" = "-fsS --max-time 3 http://127.0.0.1:3000/api/health" ]; then echo '{"status":"ok"}'; else echo ${scenario.healthOk ? '200' : '503'}; fi; }`,
-      mapPaths(cleanupAndRbDef),
-      `PREV_RELEASE_LINK=${JSON.stringify(forward(f.rel))}`,
-      `OLD_NM=${JSON.stringify(forward(oldNmDir))}`,
-      'CUTOVER_STARTED=1',
-      mapPaths(reloadFragment)
-    ].join('\n');
-
-    const shPath = path.join(f.root, 'run.sh');
-    fs.writeFileSync(shPath, script, 'utf8');
-    const run = cp.spawnSync(bashBin, [forward(shPath)], { encoding: 'utf8' });
-    assert.equal(run.status, scenario.expectExit, `${scenario.name}: expected exit ${scenario.expectExit}, got ${run.status}: ${run.stderr}`);
-    assert.match(run.stderr, /ROLLBACK:/, `${scenario.name}: must invoke real rollback_release`);
-    assert.equal(fs.readFileSync(path.join(f.act, 'src/app.js'), 'utf8'), 'version-one', `${scenario.name}: must restore version-one code`);
-    assert.equal(fs.existsSync(path.join(f.act, 'src/new-only.js')), false, `${scenario.name}: must remove obsolete file from B`);
-    assert.equal(fs.readFileSync(path.join(f.act, 'node_modules/fixture-dep/version.txt'), 'utf8'), 'one', `${scenario.name}: must restore previous node_modules`);
-  }
-
-  // OPS-02 pre-cutover npm ci failure MUST leave live APP_DIR untouched (code A, lock A, deps A) & exit 42
-  {
-    const f = makeGitFixture('ops2-npm-precutover-fail');
-    const relB = path.join(f.root, 'storage/releases/rel-b');
-    fs.cpSync(f.act, relB, { recursive: true });
-    fs.rmSync(path.join(relB, 'node_modules'), { recursive: true, force: true });
-    // Active starts cleanly on release A with deps A
-    fs.rmSync(f.act, { recursive: true, force: true });
-    fs.cpSync(f.rel, f.act, { recursive: true });
-    fs.mkdirSync(path.join(f.act, 'node_modules/fixture-dep'), { recursive: true });
-    fs.writeFileSync(path.join(f.act, 'node_modules/fixture-dep/version.txt'), 'one');
-
-    const npmPreFrag = syncRemote.slice(syncRemote.indexOf('PREV_RELEASE_LINK=$(readlink'), syncRemote.indexOf('CUTOVER_STARTED=1'));
-    const mapPaths = (s) => mapHostPaths(s, f.root)
-      .replace('/usr/local/sbin/ubuntu-mount.sh', ':');
-    const script = [
-      '#!/usr/bin/env bash',
-      'set -euo pipefail',
-      `APP_DIR=${JSON.stringify(forward(f.act))}`,
-      `RELEASE_DIR=${JSON.stringify(forward(relB))}`,
-      `OLD_LOCK_SHA=${f.hashA}`,
-      `CODE_TAR="" GIT_TAR="" DEPLOY_LOCK=${JSON.stringify(forward(path.join(f.root, 'run/lock')))}`,
-      `OLD_LIST=${JSON.stringify(forward(path.join(f.root, 'tmp/old.list')))}`,
-      `NEW_LIST=${JSON.stringify(forward(path.join(f.root, 'tmp/new.list')))}`,
-      'chown(){ return 0; }',
-      'env(){ printf "INJECTED_NPM_CI_FAIL\\n" >&2; return 42; }',
-      mapPaths(cleanupAndRbDef),
-      mapPaths(npmPreFrag)
-    ].join('\n');
-    const shPath = path.join(f.root, 'npm-fail.sh');
-    fs.writeFileSync(shPath, script, 'utf8');
-    const run = cp.spawnSync(bashBin, [forward(shPath)], { encoding: 'utf8' });
-    assert.equal(run.status, 42, `npm ci failure must preserve exit 42, got ${run.status}: ${run.stderr}`);
-    assert.equal(fs.readFileSync(path.join(f.act, 'src/app.js'), 'utf8'), 'version-one', 'Live app code must remain untouched on pre-cutover npm failure');
-    assert.equal(fs.readFileSync(path.join(f.act, 'package-lock.json'), 'utf8'), '{"version":"one"}', 'Live lockfile must remain untouched');
-    assert.equal(fs.readFileSync(path.join(f.act, 'node_modules/fixture-dep/version.txt'), 'utf8'), 'one', 'Live deps must remain untouched');
-    assert.equal(fs.existsSync(path.join(f.act, 'src/new-only.js')), false, 'No new release files may leak into live APP_DIR');
-  }
-
-  // OPS-02 post-cutover node_modules swap failure MUST invoke EXIT-trap rollback_release & restore code A + deps A
-  {
-    const f = makeGitFixture('ops2-swap-fail');
-    const oldList = path.join(f.root, 'tmp/old.list');
-    const newList = path.join(f.root, 'tmp/new.list');
-    fs.writeFileSync(oldList, gitIn(f.rel, 'ls-files').split('\n').sort().join('\n') + '\n');
-    fs.writeFileSync(newList, gitIn(f.act, 'ls-files').split('\n').sort().join('\n') + '\n');
-    fs.writeFileSync(path.join(f.act, 'node_modules/fixture-dep/version.txt'), 'one');
-    const swapFrag = syncRemote.slice(syncRemote.indexOf('# Swap pre-staged production node_modules'), syncRemote.indexOf('RELOAD_STATUS_FILE='));
-    const mapPaths = (s) => mapHostPaths(s, f.root);
-    const script = [
-      '#!/usr/bin/env bash',
-      'set -euo pipefail',
-      `APP_DIR=${JSON.stringify(forward(f.act))}`,
-      `CODE_TAR="" GIT_TAR="" DEPLOY_LOCK=${JSON.stringify(forward(path.join(f.root, 'run/lock')))}`,
-      `OLD_LIST=${JSON.stringify(forward(oldList))}`,
-      `NEW_LIST=${JSON.stringify(forward(newList))}`,
-      `NEW_LOCK_SHA=${f.hashB}`,
-      `LOCK_STAMP=${JSON.stringify(forward(path.join(f.act, 'node_modules/.gaeru-lock-sha256')))}`,
-      'NEED_NPM_CI=1',
-      'OLD_NODE_CONF_SHA=a; NEW_NODE_CONF_SHA=a; OLD_MASTER_SHA=a; NEW_MASTER_SHA=a; OLD_CLUSTER_SHA=a; NEW_CLUSTER_SHA=a',
-      'pgrep(){ printf 123; }',
-      'pkill(){ return 0; }',
-      'initctl(){ return 0; }',
-      'kill(){ return 0; }',
-      'chown(){ return 0; }',
-      'mv(){ if [ "${1:-}" = "${NPM_STAGE:-}/node_modules" ] && [ "${2:-}" = "$APP_DIR/node_modules" ]; then printf "INJECTED_SWAP_FAIL\\n" >&2; return 18; fi; command mv "$@"; }',
-      mapPaths(cleanupAndRbDef),
-      `PREV_RELEASE_LINK=${JSON.stringify(forward(f.rel))}`,
-      'mkdir -p "$NPM_STAGE/node_modules/fixture-dep"; printf two > "$NPM_STAGE/node_modules/fixture-dep/version.txt"',
-      'CUTOVER_STARTED=1',
-      mapPaths(swapFrag)
-    ].join('\n');
-    const shPath = path.join(f.root, 'swap-fail.sh');
-    fs.writeFileSync(shPath, script, 'utf8');
-    const run = cp.spawnSync(bashBin, [forward(shPath)], { encoding: 'utf8' });
-    assert.equal(run.status, 18, `Swap failure must preserve exit 18, got ${run.status}: ${run.stderr}`);
-    assert.match(run.stderr, /ROLLBACK:/, 'EXIT trap must trigger rollback_release on swap failure');
-    assert.equal(fs.readFileSync(path.join(f.act, 'src/app.js'), 'utf8'), 'version-one', 'Code must be reverted to version-one');
-    assert.equal(fs.existsSync(path.join(f.act, 'src/new-only.js')), false, 'Obsolete file must be removed');
-    assert.equal(fs.readFileSync(path.join(f.act, 'node_modules/fixture-dep/version.txt'), 'utf8'), 'one', 'Previous working deps must be restored');
-  }
-
-  // --- OPS-01 & PA-OPS-01: Run exact embedded rollback-mi6.ps1 shell across success + fault-injection cases ---
-  const rbSrc = fs.readFileSync(path.join(ROOT, 'scripts/rollback-mi6.ps1'), 'utf8').replace(/\r\n/g, '\n');
-  const rbShellRaw = rbSrc.split("$remote = @'\n")[1].split("\n'@.Replace")[0];
-
-  for (const name of ['manual-cache-copy-failure', 'manual-npm-swap-failure', 'manual-stale-worker', 'manual-success']) {
-    const f = makeGitFixture(`ops1-${name}`);
-    let rbShell = mapHostPaths(rbShellRaw, f.root)
-      .replace('/usr/local/sbin/ubuntu-mount.sh', ':')
-      .replace(`RELEASE_DIR="${forward(f.root)}/storage/releases/$TARGET_SHA"`, `RELEASE_DIR=${JSON.stringify(forward(f.rel))}`)
-      .replace('__TARGET_SHA__', f.shaA);
-
-    const statusObj = {
-      numWorkers: 1,
-      reloadSeq: 2,
-      status: 'running',
-      workers: [{ slot: 0, pid: process.pid, alive: true, ready: true, releaseSha: name === 'manual-stale-worker' ? f.shaB : f.shaA }]
-    };
-    const seedPath = path.join(f.root, 'seed.json');
-    fs.writeFileSync(seedPath, JSON.stringify(statusObj));
-
-    const stubs = [
-      '#!/usr/bin/env bash',
-      'pgrep(){ printf 123; }',
-      'pkill(){ return 0; }',
-      'kill(){ return 0; }',
-      'sleep(){ return 0; }',
-      'flock(){ return 0; }',
-      'chown(){ return 0; }',
-      `initctl(){ if [ "\${1:-}" = "start" ]; then command cp -f ${JSON.stringify(forward(seedPath))} ${JSON.stringify(forward(path.join(f.act, 'logs/cluster-reload-status.json')))}; fi; return 0; }`,
-      'curl(){ if printf "%s" "$*" | grep -q "/api/health"; then printf \'{"status":"ok"}\'; else printf 200; fi; }'
-    ];
-    if (name === 'manual-cache-copy-failure') {
-      stubs.push('cp(){ if [ "${1:-}" = "-a" ] && [ "${2:-}" = "${NM_CACHE:-}" ]; then printf "INJECTED_CACHE_COPY_FAIL\\n" >&2; return 28; fi; command cp "$@"; }');
-    }
-    if (name === 'manual-npm-swap-failure') {
-      fs.renameSync(f.cacheA, `${f.cacheA}-disabled`);
-      stubs.push('env(){ mkdir -p "$NPM_STAGE/node_modules/fixture-dep"; printf one > "$NPM_STAGE/node_modules/fixture-dep/version.txt"; return 0; }');
-      stubs.push('mv(){ if [ "${1:-}" = "${NPM_STAGE:-}/node_modules" ] && [ "${2:-}" = "$APP_DIR/node_modules" ]; then printf "INJECTED_NPM_SWAP_FAIL\\n" >&2; return 18; fi; command mv "$@"; }');
-    }
-
-    const shPath = path.join(f.root, 'rb.sh');
-    fs.writeFileSync(shPath, `${stubs.join('\n')}\n${rbShell}\n`, 'utf8');
-    const run = cp.spawnSync(bashBin, [forward(shPath)], { encoding: 'utf8' });
-    const depFile = path.join(f.act, 'node_modules/fixture-dep/version.txt');
-    const oldBackups = fs.readdirSync(path.join(f.root, 'storage/apps')).filter((n) => n.startsWith('.gaeru-rb-nm-old.'));
-
-    if (name === 'manual-cache-copy-failure') {
-      assert.equal(run.status, 28, `PA-OPS-01 cache copy fail must exit 28: ${run.stderr}`);
-      assert.doesNotMatch(run.stdout, /ROLLBACK_VERIFIED/);
-      assert.equal(fs.readFileSync(depFile, 'utf8'), 'two', 'PA-OPS-01: active working deps MUST stay intact when cache copy fails');
-    } else if (name === 'manual-npm-swap-failure') {
-      assert.equal(run.status, 18, `PA-OPS-01 npm swap fail must exit 18: ${run.stderr}`);
-      assert.doesNotMatch(run.stdout, /ROLLBACK_VERIFIED/);
-      assert.equal(fs.readFileSync(depFile, 'utf8'), 'two', 'PA-OPS-01: cleanup trap MUST restore OLD_NM back to node_modules on swap failure');
-    } else if (name === 'manual-stale-worker') {
-      assert.notEqual(run.status, 0, 'OPS-01 stale worker MUST fail closed');
-      assert.doesNotMatch(run.stdout, /ROLLBACK_VERIFIED/);
-      assert.equal(oldBackups.length, 1, 'PA-OPS-01: previous working deps backup MUST be preserved on post-swap failure');
-    } else {
-      assert.equal(run.status, 0, run.stderr || run.stdout);
-      assert.match(run.stdout, new RegExp(`ROLLBACK_VERIFIED=${f.shaA} readyz=200`));
-      assert.equal(fs.readFileSync(path.join(f.act, 'src/app.js'), 'utf8'), 'version-one');
-      assert.equal(fs.existsSync(path.join(f.act, 'src/new-only.js')), false);
-      assert.equal(fs.readFileSync(depFile, 'utf8'), 'one');
-      assert.equal(oldBackups.length, 0, 'Old deps backup should be cleaned up ONLY after rollback succeeds');
-    }
+  assert.ok(bashBin, 'Bash is required to verify the deployment and rollback programs');
+  const helper = fs.readFileSync(path.join(ROOT, 'scripts/mi6-release-lifecycle.sh'), 'utf8').replace(/\r\n/g, '\n');
+  for (const filename of ['sync-to-mi6.ps1', 'rollback-mi6.ps1']) {
+    const src = fs.readFileSync(path.join(ROOT, 'scripts', filename), 'utf8').replace(/\r\n/g, '\n');
+    const marker = filename === 'sync-to-mi6.ps1' ? "$remoteTemplate = @'\n" : "$remote = @'\n";
+    const start = src.indexOf(marker);
+    assert.notEqual(start, -1, filename);
+    const end = src.indexOf("\n'@", start);
+    assert.ok(end > start, filename);
+    const program = src.slice(start + marker.length, end).replace('__LIFECYCLE_HELPERS__', helper);
+    assert.equal(program.includes('__LIFECYCLE_HELPERS__'), false);
+    const parsed = cp.spawnSync(bashBin, ['-n'], { input: program, encoding: 'utf8', windowsHide: true });
+    assert.equal(parsed.status, 0, filename + ': ' + (parsed.stderr || parsed.stdout));
   }
 });

@@ -158,7 +158,9 @@ test('Adversarial Fix #2, #5 & #7: LF line endings on Python/Shell/Cron/Logrotat
   const syncPs1 = fs.readFileSync(path.join(ROOT, 'scripts/sync-to-mi6.ps1'), 'utf8');
   assert.match(syncPs1, /tar -tzf "\$CODE_TAR"/);
   assert.match(syncPs1, /tar -tzf "\$GIT_TAR"/);
-  assert.match(syncPs1, /--unlink-first/);
+  const releaseLifecycle = fs.readFileSync(path.join(ROOT, 'scripts/mi6-release-lifecycle.sh'), 'utf8');
+  assert.match(syncPs1, /Replace\("__LIFECYCLE_HELPERS__", \$lifecycle\)/);
+  assert.match(releaseLifecycle, /--unlink-first/);
   assert.match(syncPs1, /sync_host_file "\$RELEASE_DIR\/infra\/mi6\/admin\/server\.js"/);
   assert.doesNotMatch(syncPs1, /chown www-data:www-data "\$\{f\}\.lf\.\$\$"/);
 });

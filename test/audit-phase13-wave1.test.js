@@ -9,18 +9,22 @@ const ROOT = path.resolve(__dirname, '..');
 
 test('Phase 13 Wave 1 [P03-001/P11-001/P03-059]: sync-to-mi6.ps1 uses immutable root-owned releases, StrictHostKeyChecking, --ignore-scripts & auto-rollback; rollback-mi6.ps1 present', () => {
   const syncSrc = fs.readFileSync(path.join(ROOT, 'scripts/sync-to-mi6.ps1'), 'utf8');
+  const lifecycleSrc = fs.readFileSync(path.join(ROOT, 'scripts/mi6-release-lifecycle.sh'), 'utf8');
   assert.match(syncSrc, /RELEASES_ROOT="\/storage\/releases"/);
   assert.match(syncSrc, /chown -R root:www-data "\$STAGE_DIR"/);
   assert.match(syncSrc, /tar -tvzf "\$CODE_TAR" \| grep -qE '\^\[lhbcps\]/);
-  assert.match(syncSrc, /npm ci --omit=dev --ignore-scripts/);
-  assert.match(syncSrc, /rollback_release\(\)/);
+  assert.match(lifecycleSrc, /npm ci --omit=dev --ignore-scripts/);
+  assert.match(lifecycleSrc, /trap gaeru_release_exit EXIT/);
+  assert.match(lifecycleSrc, /if gaeru_restore_transaction; then/);
+  assert.match(syncSrc, /Replace\("__LIFECYCLE_HELPERS__", \$lifecycle\)/);
   assert.match(syncSrc, /StrictHostKeyChecking=\$StrictHostKeyChecking/);
   assert.doesNotMatch(syncSrc, /\[string\]\$Mi6Host\s*=\s*"root@192\.168\.31\.59"/);
 
   const rollbackSrc = fs.readFileSync(path.join(ROOT, 'scripts/rollback-mi6.ps1'), 'utf8');
-  assert.match(rollbackSrc, /\/storage\/releases\/\$TARGET_SHA/);
+  assert.match(rollbackSrc, /RELEASES_ROOT="\/storage\/releases"/);
+  assert.match(rollbackSrc, /RELEASE_DIR="\$RELEASES_ROOT\/\$TARGET_SHA"/);
   assert.match(rollbackSrc, /StrictHostKeyChecking=\$StrictHostKeyChecking/);
-  assert.match(rollbackSrc, /\/readyz/);
+  assert.match(lifecycleSrc, /\/readyz/);
 
   const standaloneSrc = fs.readFileSync(path.join(ROOT, 'scripts/test-mi6-standalone.js'), 'utf8');
   assert.match(standaloneSrc, /GAERU_ALLOW_LIVE_MI6_TEST !== '1'/);

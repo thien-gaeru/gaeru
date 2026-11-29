@@ -751,8 +751,10 @@ test('#03, #06, #08, #17, #19: Backup/restore/deploy scripts & .gitattributes ha
 
   // #06, #07, #17: sync-to-mi6 stages npm ci atomically, verifies cluster-reload-status.json, rebuilds GPU C/C++ via atomic mv -f, and parses JSON health strictly
   const syncPs1 = fs.readFileSync(path.join(ROOT, 'scripts/sync-to-mi6.ps1'), 'utf8');
-  assert.match(syncPs1, /NPM_STAGE="\/storage\/apps\/\.gaeru-npm-stage\.\$\$"/);
-  assert.match(syncPs1, /verify_workers_on_release/);
+  const lifecycle = fs.readFileSync(path.join(ROOT, 'scripts/mi6-release-lifecycle.sh'), 'utf8');
+  assert.match(lifecycle, /mktemp -d "\$RELEASES_ROOT\/\.gaeru-deps-stage\.XXXXXX"/);
+  assert.match(lifecycle, /gaeru_verify_workers/);
+  assert.match(syncPs1, /gaeru_activate_release "\$RELOAD_MODE"/);
   assert.match(syncPs1, /d && \(d\.ok === true \|\| d\.status === "ok"\)/);
   assert.match(syncPs1, /mv -f \/storage\/gpu-ai-build\/gaeru-gpu-ai\.new \/usr\/local\/bin\/gaeru-gpu-ai/);
   assert.match(syncPs1, /mv -f \/storage\/gpu-ai-build\/libHybrisOpenCL\.so\.new \/usr\/local\/lib\/libHybrisOpenCL\.so/);

@@ -134,12 +134,12 @@ async function inspectDatabaseTls(pool, config = {}) {
       const settingRow = (await connection.query("SELECT current_setting('ssl', true) AS ssl")).rows[0];
       if (settingRow?.ssl) databaseServerSslSetting = String(settingRow.ssl).toLowerCase();
     } catch {}
-    let canReadPrivilegedSettings = true;
+    // Membership can exist without inherited privileges; optional diagnostics
+    // require privileges that are effective in this session.
+    let canReadPrivilegedSettings = false;
     try {
       const roleRow = (await connection.query("SELECT pg_has_role(current_user, 'pg_read_all_settings', 'USAGE') AS can_read")).rows[0];
-      if (roleRow && typeof roleRow.can_read === "boolean") {
-        canReadPrivilegedSettings = roleRow.can_read;
-      }
+      canReadPrivilegedSettings = roleRow?.can_read === true;
     } catch {}
     if (canReadPrivilegedSettings) {
       try {
