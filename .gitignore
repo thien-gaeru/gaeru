@@ -39,6 +39,7 @@ deploy-mi6/mi6-sync-key*
 *.sql.gpg
 *.dump.gpg
 .tmp-test/
+/current
 *.dump
 mi6-standalone-test-results.json
 __pycache__/
