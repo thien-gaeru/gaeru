@@ -3,6 +3,7 @@ const { Router } = require("express");
 const { rateLimit } = require("express-rate-limit");
 const { z } = require("zod");
 const { requireCsrf } = require("./security");
+const { clearSessionCookies } = require('./session-cookie');
 const {
   bootstrapCredentialVersion, bootstrapPrincipal, principalFromStaff, resolveAdminSession
 } = require("./staff-access");
@@ -93,7 +94,7 @@ function createAdminAuthRouter(config, pool) {
     try {
       // Always end the session, including sessions already revoked in the database.
       await destroySession(req);
-      res.clearCookie("gaeru.sid");
+      clearSessionCookies(req, res, config);
       res.status(204).end();
     } catch (error) { next(error); }
   });

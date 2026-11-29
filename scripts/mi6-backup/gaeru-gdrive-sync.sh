@@ -205,24 +205,45 @@ sync_pg() {
   [ -n "$newest" ] && prune_filters+=(--filter "- $(basename "$newest")" --filter "- $(basename "$newest").sha256")
   [ -n "$newest_sql" ] && prune_filters+=(--filter "- $(basename "$newest_sql")" --filter "- $(basename "$newest_sql").sha256")
   [ -n "$newest_globals" ] && prune_filters+=(--filter "- $(basename "$newest_globals")" --filter "- $(basename "$newest_globals").sha256")
-  prune_remote_subdir "pg" "${prune_filters[@]}"
-  log "Encrypted PostgreSQL backup push to Google Drive OK (verified ${#verify_files[@]} files)."
+  if prune_remote_subdir "pg" "${prune_filters[@]}"; then
+    log "Encrypted PostgreSQL backup push to Google Drive OK (verified ${#verify_files[@]} files)."
+  else
+    log "WARN (pg): Backup push verified, but remote retention cleanup failed; see status warnings."
+  fi
 }
 
 prune_remote_subdir() {
   local subdir="$1"
   shift || true
-  run_rclone delete "${REMOTE_ROOT}/${subdir}" \
+  local failed=0 prune_exit
+  if run_rclone delete "${REMOTE_ROOT}/${subdir}" \
     --min-age "$REMOTE_RETENTION_AGE" \
     --drive-use-trash=false \
     "${COMMON_FLAGS[@]}" \
-    "$@" || true
+    "$@"; then
+    :
+  else
+    prune_exit=$?
+    failed=1
+    [ "$SYNC_STATUS" != "ok" ] || SYNC_STATUS="prune_failed"
+    SYNC_WARNINGS+=("${subdir}_remote_prune_failed")
+    log "WARN ($subdir): Remote retention cleanup failed (exit=$prune_exit)."
+  fi
   # Permanently purge any previously trashed expired backups strictly inside GAERU_Backups/<subdir>
-  run_rclone delete "${REMOTE_ROOT}/${subdir}" \
+  if run_rclone delete "${REMOTE_ROOT}/${subdir}" \
     --drive-trashed-only \
     --drive-use-trash=false \
     --min-age "$REMOTE_RETENTION_AGE" \
-    "${COMMON_FLAGS[@]}" || true
+    "${COMMON_FLAGS[@]}"; then
+    :
+  else
+    prune_exit=$?
+    failed=1
+    [ "$SYNC_STATUS" != "ok" ] || SYNC_STATUS="prune_failed"
+    SYNC_WARNINGS+=("${subdir}_remote_trash_prune_failed")
+    log "WARN ($subdir): Remote expired-trash cleanup failed (exit=$prune_exit)."
+  fi
+  return "$failed"
 }
 
 sync_media() {
@@ -259,8 +280,11 @@ sync_media() {
     return 0
   fi
 
-  prune_remote_subdir "media" --filter "- ${newest_base}" --filter "- ${newest_base}.sha256"
-  log "Encrypted Media + Codebase backup push to Google Drive OK."
+  if prune_remote_subdir "media" --filter "- ${newest_base}" --filter "- ${newest_base}.sha256"; then
+    log "Encrypted Media + Codebase backup push to Google Drive OK."
+  else
+    log "WARN (media): Backup push verified, but remote retention cleanup failed; see status warnings."
+  fi
 }
 
 case "$MODE" in

@@ -1,14 +1,20 @@
-# /etc/cron.d/gaeru-backups (GAERU Mi 6 Production Backup & Restore Verification Schedule)
+# /etc/cron.d/gaeru-backups (GAERU Mi 6 Backup & Integrity Check Template)
 # Installed root:root 0644 on Mi 6 host; uses streaming GPG backup without plaintext temp files.
+# All times use the cron daemon's HOST LOCAL TIMEZONE; verify it before installation.
+# Reconcile existing separate gaeru-{pg,media,gdrive,verify} jobs to avoid duplicate schedules.
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 MAILTO=""
 
-# Daily full PostgreSQL + media streaming GPG encrypted backup at 02:00 UTC+7 (19:00 UTC)
-0 19 * * * root /usr/local/sbin/gaeru-pg-backup.sh >> /var/log/gaeru-backup.log 2>&1
+# Capture transactional DB data every 30 minutes; cadence alone does not prove RPO.
+*/30 * * * * root /usr/local/sbin/gaeru-pg-backup.sh >> /var/log/gaeru-backup.log 2>&1
 
-# Sync encrypted archives offsite to Google Drive every 4 hours (RPO <= 4h)
-15 */4 * * * root /usr/local/sbin/gaeru-gdrive-sync.sh >> /var/log/gaeru-gdrive-sync.log 2>&1
+# Daily media/code/config capture. These files have a separate RPO, not a <=4h promise.
+45 3 * * * root /usr/local/sbin/gaeru-media-backup.sh >> /var/log/gaeru-media-backup.log 2>&1
 
-# Weekly automated dry-run checksum & archive integrity verification (Sundays 21:00 UTC)
-0 21 * * 0 root /usr/local/sbin/gaeru-full-restore.sh --verify >> /var/log/gaeru-restore-verify.log 2>&1
+# Hourly offsite sync, in addition to producer-triggered attempts; verify actual freshness.
+12 * * * * root /usr/local/sbin/gaeru-gdrive-sync.sh >> /var/log/gaeru-gdrive-sync.log 2>&1
+
+# Weekly checksum/OpenPGP-envelope check ONLY; does not decrypt, restore, or verify signatures.
+# Full restore drills belong in a separate isolated recovery environment, never this host cron.
+30 4 * * 0 root /usr/local/sbin/gaeru-full-restore.sh --verify >> /var/log/gaeru-restore-verify.log 2>&1

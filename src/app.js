@@ -8,6 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const express = require("express");
 const session = require("express-session");
+const { sessionCookieName, expireLegacySessionCookies, clearSessionCookies } = require('./session-cookie');
 const helmet = require("helmet");
 const { rateLimit } = require("express-rate-limit");
 const { createAdminAuthRouter } = require("./admin-auth");
@@ -404,7 +405,7 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   app.use((req, res, next) => res.locals.productWriteJson ? next() : defaultJson(req, res, next));
   app.use(honeypot);
   const sessionMiddleware = session({
-    name: "gaeru.sid",
+    name: sessionCookieName(config),
     store: sessionStore,
     secret: config.SESSION_SECRET,
     resave: false,
@@ -426,6 +427,8 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
     ) {
       return next();
     }
+    // Never read an unprefixed legacy session as a production authentication fallback.
+    expireLegacySessionCookies(req, res, config);
     return sessionMiddleware(req, res, next);
   });
 
@@ -657,8 +660,7 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
 
     req.session.regenerate((err) => {
       if (err) return next(err);
-      res.clearCookie('connect.sid');
-      res.clearCookie('gaeru.sid');
+      clearSessionCookies(req, res, config);
       res.sendStatus(204);
     });
   });

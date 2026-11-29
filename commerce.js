@@ -1706,7 +1706,7 @@ function bindGlobalControls() {
     const inStockVariants = activeVariants.filter((v) => Number(v.stockQuantity) > 0);
     const mainCoverImg = qcSafeImg((typeof window !== "undefined" && window.GAERUProductArtwork?.image?.(product)) || product.imageUrl);
     let selectedVariant = activeVariants.length === 1 ? activeVariants[0] : null;
-    const selectedOptions = {};
+    const selectedOptions = Object.create(null);
     if (selectedVariant && selectedVariant.options) {
       for (const [k, val] of Object.entries(selectedVariant.options)) selectedOptions[k] = val;
     }
@@ -2127,7 +2127,8 @@ function bindGlobalControls() {
           btn.setAttribute("aria-pressed", String(activeVal === gVal));
         });
         for (const g of optionGroups) {
-          const selEl = dialog.querySelector(`[data-qc-group-selected="${g.name.replace(/"/g, '\\"')}"]`);
+          const selEl = [...dialog.querySelectorAll("[data-qc-group-selected]")]
+            .find((element) => element.dataset.qcGroupSelected === g.name);
           const activeVal = isSelected ? v.options?.[g.name] : selectedOptions[g.name];
           if (selEl) {
             selEl.textContent = activeVal || "Chưa chọn";

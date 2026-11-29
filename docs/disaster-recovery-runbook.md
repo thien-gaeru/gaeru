@@ -1,21 +1,32 @@
 # GAERU Disaster Recovery & Failover Runbook
 
-## 1. Recovery Objectives
-- **RPO (Recovery Point Objective):** <= 4 hours (offsite encrypted sync every 4h via `infra/mi6/cron/gaeru-backups`, daily full encrypted streaming dump at 02:00 UTC+7).
-- **RTO (Recovery Time Objective):** <= 30 minutes for Standby PC Failover promotion; <= 60 minutes for full PostgreSQL 19.0 bare-metal restore.
+## 1. Recovery Objectives and Evidence
+These are recovery targets, not measured guarantees. Record the backup cutoff, successful offsite verification time, restored data reconciliation and recovery duration for each drill before declaring a target met.
+
+| Data or operation | Target / configured cadence | Acceptance still required |
+|---|---|---|
+| PostgreSQL transactional data | RPO target <= 4 hours; encrypted dump every 30 minutes, plus hourly offsite sync and producer-triggered sync attempts | Measure the age of the newest **complete, verified and decryptable** offsite backup. A successful cron invocation or copy timestamp alone does not prove the recovery point. |
+| Media, code and host configuration | Daily capture at 03:45 in the cron host's local timezone, plus hourly offsite sync | A daily archive cannot establish a <= 4-hour recovery point for these files. Agree their separate RPO and verify its actual cutoff; daily capture plus hourly sync can leave approximately 25 hours of changes unprotected even without failures. |
+| Standby PC promotion | RTO target <= 30 minutes | Include transactional DB recovery, application checks and reconciliation; catalog-only promotion is insufficient for accepting writes. |
+| Full PostgreSQL 19.0 / host recovery | RTO target <= 60 minutes | Measure complete recovery on representative data and the target platform; a small synthetic DB restore is not a full-host RTO measurement. |
+
+`infra/mi6/cron/gaeru-backups` is the versioned template: DB `*/30 * * * *`, media `45 3 * * *`, offsite `12 * * * *`, integrity check `30 4 * * 0`. Times use the **cron daemon's host timezone**; verify it on installation and record it with the evidence. The observed production jobs were installed in separate cron files. Reconcile/remove duplicate jobs when adopting the combined template; do not install it alongside overlapping schedules.
+
+Local Mi 6 and Google Drive retention default to 48 hours, with the newest complete active backup protected by the pruning filters. Google Drive expired backups are deleted permanently, including expired trash; `REMOTE_RETENTION_AGE` can override its 48-hour default. Retention limits historical recovery options and is separate from RPO. Verify the effective policy, offsite copy availability and owner-approved recovery needs before calling retention accepted.
 
 ## 2. Encrypted Streaming Backup Verification
-Backups are streamed directly through `pg_dump | gzip | gpg --encrypt` (zero plaintext temp files on flash) and committed atomically with `.sha256` integrity manifests only after upstream pipeline exit 0 (plus optional detached `.sig` verification when `GAERU_REQUIRE_BACKUP_SIGNATURE=1`):
+The PostgreSQL producer streams custom/plain dump formats through encryption (SQL formats are also compressed) and commits encrypted files with `.sha256` integrity manifests only after upstream pipelines succeed. It avoids plaintext dump files on flash. Detached `.sig` verification is supported by actual restore input preparation; producers do not automatically create signatures merely because `GAERU_REQUIRE_BACKUP_SIGNATURE=1` is set:
 - Backup script: `scripts/mi6-backup/gaeru-pg-backup.sh`
 - Offsite sync: `scripts/mi6-backup/gaeru-gdrive-sync.sh` (`umask 077`, atomic `mktemp`)
 - Cron schedule: `infra/mi6/cron/gaeru-backups`
 
 ## 3. Full Restore Procedure (`gaeru-full-restore.sh`)
 1. Obtain the latest `.gpg` archive and matching `.sha256` manifest (and `.sig` detached signature when enforcing `GAERU_REQUIRE_BACKUP_SIGNATURE=1`).
-2. Run verification first (verifies SHA-256 checksums, optional detached GPG signature, and rejects any symlink/hardlink/path-traversal tar entries):
+2. Run the non-restoring integrity check first:
    ```bash
    /usr/local/sbin/gaeru-full-restore.sh --verify
    ```
+   This checks SHA-256 companions and OpenPGP envelopes for the selected encrypted PG/media files. It does **not** decrypt, verify detached signatures, inspect decrypted tar paths, run `pg_restore`, or reconcile database contents. Actual restore preparation verifies a present detached signature (or requires it when configured), decrypts to a private temporary file, and validates media archive members before extraction. Test these steps on an isolated recovery target first.
 3. Stop application workers cleanly before restoring PostgreSQL (`initctl stop node-app APP=gaeru`).
 4. Execute full restore:
    ```bash
@@ -32,8 +43,17 @@ Backups are streamed directly through `pg_dump | gzip | gpg --encrypt` (zero pla
 3. Note: Catalog failover sync replicates `public_catalog` and `public_settings` only; transactional orders/accounts require restoring the latest PostgreSQL backup before accepting writes on standby.
 4. Once primary recovers, restore any standby transactions before demoting standby (`demoteToStandby`).
 
-## 5. Weekly Automated Restore Drill
-Every Sunday (`21:00 UTC`), run an isolated PostgreSQL 19.0 restore verification against the latest archive, validating:
-- GPG signature verification passes (and tampered archive fails closed).
-- All tables restore bit-for-bit with row counts matching the manifest.
-- `node src/migrate.js` detects zero checksum drift.
+## 5. Weekly Integrity Check and Separate Restore Drill
+The versioned cron runs `--verify` each Sunday at **04:30 in the cron host's local timezone**. This is an automated checksum/envelope integrity check, not an automated restore drill. It does not establish decryptability, detached-signature validity, table recovery, migration compatibility or RTO/RPO. A nonzero sync result or `prune_failed` status must be treated as a warning/failure, not a clean backup result; the sync status JSON lists failed prune stages.
+
+A separate restore drill is required on an explicitly isolated recovery environment with non-production database, filesystem, credentials and disabled outbound side effects. The current production cron does not implement that drill. Do not add `--restore-db` or `--restore-media-code` to the production verification schedule.
+
+For each drill, record the RC/artifact identity, source data cutoff, archive/hash/signature identity, environment and tool versions, exact commands, start/end times and result for:
+
+1. Decryption and configured signature policy, including tampered/missing-signature rejection controls.
+2. Restoration of a consistent backup set; reconcile every required table's row counts and an independently recorded logical data digest/invariants. `.sha256` manifests cover archive bytes, **not** expected table row counts. Do not claim physical bit-for-bit PostgreSQL files after a logical dump/restore.
+3. Mandatory historical schema upgrade and old/new application compatibility paths. Record the migration ledger and checksum comparison; running migrations alone does not prove absence of historical drift.
+4. Media/config restoration, ownership, dependency recovery, application readiness, rollback/failure behavior and required side-effect controls.
+5. Measured data loss window and complete recovery duration compared with the separately approved DB/media/config/offsite RPO and operation-specific RTO targets.
+
+Retain PASS/FAIL/BLOCKED/NOT_RUN evidence and reviewer/owner sign-off. A checksum-only cron pass or synthetic fixture is not approval of full disaster recovery readiness.
