@@ -1,0 +1,10 @@
+title = "GAERU Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow synthetic mock secrets inside automated unit/integration test suites only"
+paths = [
+  '''^test/.*\.test\.js$'''
+]
