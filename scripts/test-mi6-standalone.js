@@ -63,7 +63,7 @@ async function runStandaloneTests() {
   };
 
   console.log('================================================================');
-  console.log('  KIỂM THỬ ĐỘC LẬP SERVER XIAOMI MI 6 (192.168.31.59:3000)');
+  console.log(`  KIỂM THỬ ĐỘC LẬP SERVER XIAOMI MI 6 (${MI6_HOST}:3000)`);
   console.log('================================================================\n');
 
   // -------------------------------------------------------------

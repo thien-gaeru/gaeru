@@ -1,4 +1,7 @@
 *.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
 *.conf text eol=lf
 *.sql text eol=lf
 deploy-mi6/** text eol=lf
