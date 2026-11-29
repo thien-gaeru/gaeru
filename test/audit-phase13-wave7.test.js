@@ -58,8 +58,8 @@ test('REM-079: .vtt captions served HTTP 200 text/vtt and zero unseeded /api/cat
 
 test('REM-080: WCAG 2.2 AA focus-visible, unique homepage IDs, admin skip links & contrast tokens, Mi 6 console labels', async () => {
   const stylesCss = read('styles.css');
-  assert.equal(/\.search-form input:focus-visible\s*\{\s*outline:\s*0;?\s*\}/.test(stylesCss), false);
-  assert.match(stylesCss, /\.search-form input:focus-visible\s*\{[^}]*outline:\s*2px\s+solid/);
+  assert.match(stylesCss, /\.search-form:focus-within\s*\{[^}]*outline:\s*2px\s+solid/);
+  assert.match(stylesCss, /\.search-form input:focus-visible\s*\{\s*outline:\s*none;?\s*\}/);
 
   const indexHtml = read('index.html');
   assert.equal(indexHtml.includes('id="gaeru-m3"'), false, 'index.html section must not collide with SSR product card id="gaeru-m3"');
