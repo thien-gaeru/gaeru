@@ -28,15 +28,50 @@ cleanup_temp_files() {
 }
 cleanup_deploy_lock() {
   if [ "$DEPLOY_LOCK_OWNED" -eq 1 ]; then
-    rm -f -- "$DEPLOY_LOCK" 2>/dev/null || true
+    # Keep the inode shared with deploy/healthcheck users; release only our FD.
+    exec 9>&-
     DEPLOY_LOCK_OWNED=0
   fi
 }
 RESTART_ON_EXIT=0
 RESTORE_MODE="restore"
+MEDIA_MUTATION_STARTED=0
+NM_SWAP_PENDING=0
+NM_HAD_OLD=0
+NM_ACTIVE=""
+NM_RECOVERY=""
+
+rollback_media_dependencies() {
+  [ "$NM_SWAP_PENDING" -eq 1 ] || return 0
+  if [ -d "$NM_RECOVERY/previous" ]; then
+    if [ -e "$NM_ACTIVE" ]; then
+      mv -- "$NM_ACTIVE" "$NM_RECOVERY/failed-new" || return 1
+    fi
+    mv -- "$NM_RECOVERY/previous" "$NM_ACTIVE" || return 1
+  elif [ "$NM_HAD_OLD" -eq 0 ] && [ -e "$NM_ACTIVE" ]; then
+    mv -- "$NM_ACTIVE" "$NM_RECOVERY/failed-new" || return 1
+  fi
+  NM_SWAP_PENDING=0
+}
+
 finish_restore() {
   local result=$?
   trap - EXIT
+  trap '' INT TERM
+  if [ "$RESTORE_MODE" = "media-code" ] && [ "$result" -ne 0 ]; then
+    if [ "$MEDIA_MUTATION_STARTED" -eq 1 ]; then
+      RESTART_ON_EXIT=0
+      stop_gaeru_app || result=1
+    fi
+    if ! rollback_media_dependencies; then
+      printf 'Dependency recovery failed; retained recovery files at %s\n' "$NM_RECOVERY" >&2
+    fi
+    # Code/config extraction is not transactional. Never restart mixed code and
+    # dependencies after a partial restore; the operator must finish recovery.
+    if [ "$MEDIA_MUTATION_STARTED" -eq 1 ]; then
+      printf 'Media/code restore incomplete; node-app remains stopped. Recovery files: %s\n' "$NM_RECOVERY" >&2
+    fi
+  fi
   if [ "$RESTART_ON_EXIT" -eq 1 ]; then
     if [ "$result" -ne 0 ]; then
       if [ "$RESTORE_MODE" = "db" ]; then
@@ -60,9 +95,8 @@ acquire_deploy_lock() {
   [ "$DEPLOY_LOCK_OWNED" -eq 1 ] && return 0
   mkdir -p "$(dirname "$DEPLOY_LOCK")" 2>/dev/null || true
   exec 9>>"$DEPLOY_LOCK"
-  if command -v flock >/dev/null 2>&1; then
-    flock -n 9 || die "Another deploy or restore operation is holding $DEPLOY_LOCK"
-  fi
+  command -v flock >/dev/null 2>&1 || die "flock is required for exclusive restore operations"
+  flock -n 9 || die "Another deploy or restore operation is holding $DEPLOY_LOCK"
   printf '%s\n' "$$" >&9
   DEPLOY_LOCK_OWNED=1
 }
@@ -374,6 +408,81 @@ EOSQL
   say "Database restore completed successfully."
 }
 
+prepare_media_archive() {
+  # Inspect actual tar member names/types, not line-oriented `tar -tv` output.
+  # Old backups contain the deployment-only current link. Drop that exact link
+  # without following it; every other link/special node still fails closed.
+  command -v python3 >/dev/null 2>&1 || die "python3 is required to validate media archives"
+  python3 - "$1" "$2" <<'PYMEDIA'
+import copy
+import sys
+import tarfile
+
+current = 'userdata/storage/apps/gaeru/current'
+with tarfile.open(sys.argv[1], 'r:gz') as source:
+    entries = []
+    seen = set()
+    for member in source:
+        if (getattr(member, 'sparse', None) is not None or
+                any(key.startswith('GNU.sparse.') for key in member.pax_headers)):
+            raise ValueError('Sparse archive members are not supported')
+        name = member.name.rstrip('/')
+        while name.startswith('./'):
+            name = name[2:]
+        if (not name or name.startswith('/') or '\\' in name or
+                any(part in ('', '.', '..') for part in name.split('/'))):
+            raise ValueError('Unsafe archive path: ' + repr(member.name))
+        if name in seen:
+            raise ValueError('Duplicate archive path: ' + repr(name))
+        seen.add(name)
+        if name == current and member.issym():
+            continue
+        if name == current or name.startswith(current + '/'):
+            raise ValueError('Invalid runtime current entry: ' + repr(name))
+        for runtime in ('node_modules', '.git'):
+            reserved = 'userdata/storage/apps/gaeru/' + runtime
+            if name == reserved or name.startswith(reserved + '/'):
+                raise ValueError('Excluded runtime/metadata entry: ' + repr(name))
+        if not (member.isfile() or member.isdir()):
+            raise ValueError('Unsafe link or special archive member: ' + repr(name))
+        safe = copy.copy(member)
+        safe.name = name
+        safe.mode &= 0o777
+        # Never forward PAX/GNU metadata that another tar implementation could
+        # interpret as an alternate extraction name or sparse-file layout.
+        safe.pax_headers = {}
+        safe.type = tarfile.REGTYPE if member.isfile() else tarfile.DIRTYPE
+        safe.linkname = ''
+        entries.append((member, safe))
+    with tarfile.open(sys.argv[2], 'w:gz') as target:
+        for original, safe in entries:
+            stream = source.extractfile(original) if original.isfile() else None
+            try:
+                target.addfile(safe, stream)
+            finally:
+                if stream is not None:
+                    stream.close()
+PYMEDIA
+}
+
+install_media_dependencies() {
+  local stage_dir="$1" active="$2"
+  [ ! -L "$active" ] || die "Refusing symlink node_modules target: $active"
+  [ ! -e "$active" ] || [ -d "$active" ] || die "Refusing non-directory node_modules target: $active"
+  NM_ACTIVE="$active"
+  NM_RECOVERY=$(mktemp -d "$(dirname "$active")/.gaeru-deps-recovery.XXXXXX")
+  chmod 700 "$NM_RECOVERY"
+  NM_HAD_OLD=0
+  [ ! -e "$active" ] || NM_HAD_OLD=1
+  # Set before either rename so EXIT/TERM can use filesystem state even when a
+  # signal arrives immediately after mv returns but before the next assignment.
+  NM_SWAP_PENDING=1
+  if [ "$NM_HAD_OLD" -eq 1 ]; then
+    mv -- "$active" "$NM_RECOVERY/previous"
+  fi
+  mv -- "$stage_dir/node_modules" "$active"
+}
+
 restore_media_code() {
   local raw_input="${1:-}"
   if [ -z "$raw_input" ]; then
@@ -400,49 +509,48 @@ restore_media_code() {
   acquire_deploy_lock
   say "Testing archive integrity: $archive"
   gzip -t "$archive"
-  say "Extracting Media, Codebase, Admin Dashboard, and Server Configs to / ..."
-  if (set +o pipefail; tar -tzf "$archive" | grep -qE '(^|/)\.\.(/|$)|^/'); then
-    die "Unsafe path traversal or absolute entry detected in archive: $archive"
-  fi
-  if (set +o pipefail; tar -tvzf "$archive" | grep -qE '^[lhbcps]'); then
-    die "Unsafe symlink, hardlink, FIFO, or device node detected in archive: $archive"
+  local safe_archive="${tmp_dir}/validated-media.tar.gz"
+  prepare_media_archive "$archive" "$safe_archive"
+  archive="$safe_archive"
+  # Resolve/install dependencies before stopping the app or overwriting code.
+  # A network/npm failure therefore leaves the running release untouched.
+  /usr/local/sbin/ubuntu-mount.sh
+  local chroot_dir lock_sha="" stamp_file stage_dir=""
+  chroot_dir=$(resolve_chroot)
+  local package_dir="${tmp_dir}/packages"
+  mkdir "$package_dir"
+  tar -xzf "$archive" -C "$package_dir" --no-same-owner --no-same-permissions \
+    userdata/storage/apps/gaeru/package.json userdata/storage/apps/gaeru/package-lock.json
+  lock_sha=$(sha256sum "$package_dir/userdata/storage/apps/gaeru/package-lock.json" | awk '{print $1}')
+  stamp_file="/userdata/storage/apps/gaeru/node_modules/.gaeru-lock-sha256"
+  if [ ! -d /userdata/storage/apps/gaeru/node_modules/express ] || [ ! -f "$stamp_file" ] || [ "$(cat "$stamp_file" 2>/dev/null || true)" != "$lock_sha" ]; then
+    stage_dir=$(mktemp -d /userdata/storage/apps/.gaeru-npm-stage.XXXXXX)
+    GAERU_TMP_CLEANUP_DIRS+=("$stage_dir")
+    cp "$package_dir/userdata/storage/apps/gaeru/package.json" "$package_dir/userdata/storage/apps/gaeru/package-lock.json" "$stage_dir/"
+    chown -R 33:33 "$stage_dir"
+    local chroot_stage="${stage_dir#/userdata}"
+    say "Staging ARM64 Node.js production dependencies (npm ci --omit=dev) matching package-lock.json..."
+    env -u LD_PRELOAD chroot "$chroot_dir" runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+      bash -euo pipefail -c "cd '$chroot_stage' && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && node -e \"require('express'); require('pg');\""
+    printf '%s\n' "$lock_sha" > "$stage_dir/node_modules/.gaeru-lock-sha256"
+    chown 33:33 "$stage_dir/node_modules/.gaeru-lock-sha256"
   fi
   if initctl status node-app APP=gaeru 2>/dev/null | grep -q 'start/running'; then
     RESTART_ON_EXIT=1
   fi
   stop_gaeru_app
+  MEDIA_MUTATION_STARTED=1
+  say "Extracting validated Media, Codebase, Admin Dashboard, and Server Configs to / ..."
   tar -xzpf "$archive" -C / --numeric-owner
-  # #06: Restore production node_modules matching package-lock.json on clean hosts (archive excludes node_modules)
-  /usr/local/sbin/ubuntu-mount.sh
-  local chroot_dir lock_sha stamp_file
-  chroot_dir=$(resolve_chroot)
-  if [ -f /userdata/storage/apps/gaeru/package-lock.json ]; then
-    lock_sha=$(sha256sum /userdata/storage/apps/gaeru/package-lock.json | awk '{print $1}')
-    stamp_file="/userdata/storage/apps/gaeru/node_modules/.gaeru-lock-sha256"
-    if [ ! -d /userdata/storage/apps/gaeru/node_modules/express ] || [ ! -f "$stamp_file" ] || [ "$(cat "$stamp_file" 2>/dev/null || true)" != "$lock_sha" ]; then
-      [ -d "$chroot_dir" ] || die "Missing Ubuntu chroot to install Node.js production dependencies"
-      say "Staging ARM64 Node.js production dependencies (npm ci --omit=dev) matching package-lock.json..."
-      local stage_dir="/userdata/storage/apps/.gaeru-npm-stage.$$"
-      local old_nm="/userdata/storage/apps/gaeru/.node_modules_old.$$"
-      GAERU_TMP_CLEANUP_DIRS+=("$stage_dir" "$old_nm")
-      mkdir -p "$stage_dir"
-      cp -f /userdata/storage/apps/gaeru/package.json /userdata/storage/apps/gaeru/package-lock.json "$stage_dir/"
-      chown -R 33:33 "$stage_dir"
-      env -u LD_PRELOAD chroot "$chroot_dir" runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
-        bash -euo pipefail -c "cd '/storage/apps/.gaeru-npm-stage.$$' && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && node -e \"require('express'); require('pg');\""
-      printf '%s\n' "$lock_sha" > "$stage_dir/node_modules/.gaeru-lock-sha256"
-      chown 33:33 "$stage_dir/node_modules/.gaeru-lock-sha256"
-      if [ -d /userdata/storage/apps/gaeru/node_modules ]; then
-        mv /userdata/storage/apps/gaeru/node_modules "$old_nm"
-      fi
-      mv "$stage_dir/node_modules" /userdata/storage/apps/gaeru/node_modules
-      rm -rf "$old_nm" "$stage_dir"
-    fi
-    env -u LD_PRELOAD chroot "$chroot_dir" runuser -u www-data -- /usr/bin/env -u LANGUAGE PATH=/usr/local/bin:/usr/bin:/bin \
-      bash -euo pipefail -c "cd /storage/apps/gaeru && node -e \"require('./src/config'); require('express'); require('pg');\""
+  if [ -n "$stage_dir" ]; then
+    install_media_dependencies "$stage_dir" /userdata/storage/apps/gaeru/node_modules
   fi
+  env -u LD_PRELOAD chroot "$chroot_dir" runuser -u www-data -- /usr/bin/env -u LANGUAGE PATH=/usr/local/bin:/usr/bin:/bin \
+    bash -euo pipefail -c "cd /storage/apps/gaeru && node -e \"require('./src/config'); require('express'); require('pg');\""
   start_gaeru_app
   RESTART_ON_EXIT=0
+  NM_SWAP_PENDING=0
+  [ -z "$NM_RECOVERY" ] || rm -rf -- "$NM_RECOVERY"
   cleanup_deploy_lock
   say "Media + Codebase + System Configs restored cleanly."
 }

@@ -11,7 +11,7 @@ test('Phase 13 Wave 1 [P03-001/P11-001/P03-059]: sync-to-mi6.ps1 uses immutable 
   const syncSrc = fs.readFileSync(path.join(ROOT, 'scripts/sync-to-mi6.ps1'), 'utf8');
   const lifecycleSrc = fs.readFileSync(path.join(ROOT, 'scripts/mi6-release-lifecycle.sh'), 'utf8');
   assert.match(syncSrc, /RELEASES_ROOT="\/storage\/releases"/);
-  assert.match(syncSrc, /chown -R root:www-data "\$STAGE_DIR"/);
+  assert.match(syncSrc, /gaeru_secure_tree "\$STAGE_DIR"/);
   assert.match(syncSrc, /tar -tvzf "\$CODE_TAR" \| grep -qE '\^\[lhbcps\]/);
   assert.match(lifecycleSrc, /npm ci --omit=dev --ignore-scripts/);
   assert.match(lifecycleSrc, /trap gaeru_release_exit EXIT/);
@@ -41,7 +41,9 @@ test('Phase 13 Wave 1 [P03-002/P03-018]: backup scripts stream encrypted dumps w
   const restoreSh = fs.readFileSync(path.join(ROOT, 'scripts/mi6-backup/gaeru-full-restore.sh'), 'utf8');
   assert.equal(restoreSh.includes('\r'), false);
   assert.match(restoreSh, /verify_backup_signature/);
-  assert.match(restoreSh, /tar -tvzf "\$archive" \| grep -qE '\^\[lhbcps\]'/);
+  assert.match(restoreSh, /prepare_media_archive "\$archive" "\$safe_archive"/);
+  assert.match(restoreSh, /if not \(member\.isfile\(\) or member\.isdir\(\)\):/);
+  assert.match(restoreSh, /safe\.pax_headers = \{\}/);
 
   const gdSh = fs.readFileSync(path.join(ROOT, 'scripts/mi6-backup/gaeru-gdrive-sync.sh'), 'utf8');
   assert.equal(gdSh.includes('\r'), false);

@@ -299,7 +299,11 @@ async function earnPoints(client, { customerId, orderId, orderTotalVnd, pointsRa
       effectiveEarnBaseVnd = Math.max(0, effectiveEarnBaseVnd - refundedVnd);
     }
   }
-  const points = Math.floor(effectiveEarnBaseVnd * ratio);
+  // Policy rates are integer basis points: divide only after the exact product.
+  // Explicit legacy ratio overrides keep their existing floating-point rounding.
+  const points = pointsRatio === undefined
+    ? Number(BigInt(effectiveEarnBaseVnd) * BigInt(earnBasisPoints) / 10000n)
+    : Math.floor(effectiveEarnBaseVnd * ratio);
   if (points <= 0) return { success: true, earnedPoints: 0 };
   const newBalance = loyalty.pointsBalance + points;
   const newLifetimeEarned = loyalty.lifetimeEarned + points;
@@ -348,7 +352,7 @@ async function earnPoints(client, { customerId, orderId, orderTotalVnd, pointsRa
         clawbackDebtAfter: settlement.clawbackDebtAfter,
         tier: newTier,
         earningTier,
-        earnBasisPoints: ratio * 10000,
+        earnBasisPoints: pointsRatio === undefined ? earnBasisPoints : ratio * 10000,
         policyVersion: policy.version
       }
     });

@@ -1898,45 +1898,70 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/fs/upload' && req.method === 'PUT') {
       const f = resolveReqPath(u.searchParams.get('path'));
-      const tmp = f + `.upload.${process.pid}.${Date.now()}`;
-      const ws = fs.createWriteStream(tmp);
-      let uploaded = 0; let settled = false;
+      const tmp = f + `.upload.${crypto.randomUUID()}`;
+      const ws = fs.createWriteStream(tmp, {
+        flags: fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0),
+        mode: 0o600,
+      });
+      let uploaded = 0; let failure = null; let created = false;
+      // destroy() can run before the asynchronous open completes. Only close
+      // confirms that no pending open or write can recreate/use the temp file.
+      const closed = new Promise((resolve) => ws.once('close', resolve));
+      ws.once('open', () => { created = true; });
       const failUpload = (code, msg) => {
-        if (settled) return;
-        settled = true;
+        if (failure) return;
+        failure = Object.assign(new Error(msg), { status: code });
+        req.pause();
         ws.destroy();
-        try { fs.unlinkSync(tmp); } catch {}
-        if (!res.headersSent) json(res, code, { error: msg }, req);
-        else res.end();
       };
-      req.on('data', (chunk) => {
-        if (settled) return;
+      const onData = (chunk) => {
+        if (failure) return;
         uploaded += chunk.length;
         if (uploaded > MAX_UPLOAD_BYTES) {
-          req.destroy();
           failUpload(413, 'File tải lên vượt giới hạn 100 MB');
           return;
         }
         if (!ws.write(chunk)) req.pause();
-      });
-      ws.on('drain', () => { if (!settled) req.resume(); });
-      req.on('end', () => {
-        if (settled) return;
-        ws.end(() => {
-          if (settled) return;
-          try {
-            applyFileOpts(tmp, statPreserveOpts(f));
-            fs.renameSync(tmp, f);
-            settled = true;
-            json(res, 200, { ok: true, size: uploaded }, req);
-          } catch (e) {
-            failUpload(500, e.message);
-          }
-        });
-      });
-      req.on('aborted', () => failUpload(499, 'Upload aborted'));
-      req.on('error', (e) => failUpload(500, e.message));
-      ws.on('error', (e) => failUpload(500, e.message));
+      };
+      const onDrain = () => { if (!failure) req.resume(); };
+      const onEnd = () => { if (!failure) ws.end(); };
+      const onAbort = () => failUpload(499, 'Upload aborted');
+      const onError = (e) => failUpload(500, e.message);
+      const onResponseClose = () => { if (!res.writableFinished) onAbort(); };
+      req.on('data', onData);
+      req.once('end', onEnd);
+      req.once('aborted', onAbort);
+      req.once('error', onError);
+      res.once('close', onResponseClose);
+      ws.on('drain', onDrain);
+      ws.once('error', onError);
+      if (req.aborted || res.destroyed) onAbort();
+      try {
+        await closed;
+        if (failure) throw failure;
+        applyFileOpts(tmp, statPreserveOpts(f));
+        fs.renameSync(tmp, f);
+        created = false;
+        json(res, 200, { ok: true, size: uploaded }, req);
+      } catch (e) {
+        ws.destroy();
+        await closed;
+        if (created) { try { fs.unlinkSync(tmp); } catch {} }
+        if (!res.destroyed && !res.writableEnded) {
+          if (!req.complete) res.setHeader('Connection', 'close');
+          json(res, e.status || 500, { error: e.message }, req);
+        }
+      } finally {
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('aborted', onAbort);
+        // An error response can close an incomplete request afterwards. Keep its
+        // error listener until close so that late ECONNRESET remains handled.
+        if (req.closed) req.off('error', onError);
+        else req.once('close', () => req.off('error', onError));
+        res.off('close', onResponseClose);
+        ws.off('drain', onDrain);
+      }
       return;
     }
     if (p === '/api/pg/dump' && req.method === 'GET') {

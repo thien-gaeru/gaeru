@@ -28,7 +28,10 @@ SCENARIO=${quote(scenario)}
 TRIGGERED=0
 sleep(){ return 0; }
 chown(){ printf '%s\n' "$*" >> ${quote(root+'/chown-calls')}; return 0; }
-chmod(){ printf '%s\n' "$*" >> ${quote(root+'/chmod-calls')}; command chmod "$@"; }
+chmod(){ printf '%s\n' "$*" >> ${quote(root+'/chmod-calls')}; return 0; }
+# Host ancestry is outside this mocked fixture. These tests prove lifecycle
+# control flow only; Linux DAC and hostile-runtime proof live in the hardening tests.
+gaeru_assert_external_directory(){ return 0; }
 # Git Bash may emulate ln with a directory copy without symlink privileges. Link state is a stub here.
 ln(){ printf '%s' "\${2:-}" > "\${3:-}"; }
 flock(){ return 0; }
@@ -83,14 +86,14 @@ gaeru_verify_ready(){
  }else body=helper+'\n'+stubs+'\n'+body;
  if(scenario==='npm-failure')fs.renameSync(f.cache,f.cache+'-disabled');
  const script=`#!/bin/bash\nset -Eeuo pipefail\nexport LC_ALL=C\nAPP_DIR=${quote(posix(f.active))}\nRELEASES_ROOT=${quote(posix(f.releases))}\nRELEASE_DIR=${quote(posix(f.target))}\nEXPECTED_SHA=${quote(f.sha)}\nDEPLOY_LOCK=${quote(root+'/run/lock')}\n${body}\n`;
- const file=path.join(f.dir,'run.sh');fs.writeFileSync(file,script);const result=cp.spawnSync(BASH,[posix(file)],{encoding:'utf8',timeout:15000,windowsHide:true});return{...result,file};
+ const file=path.join(f.dir,'run.sh');fs.writeFileSync(file,script);const result=cp.spawnSync(BASH,[posix(file)],{encoding:'utf8',timeout:process.platform==='win32'?45000:15000,windowsHide:true});return{...result,file};
 }
 function consistent(f,expected){assert.equal(fs.readFileSync(path.join(f.active,'src/app.js'),'utf8'),expected);assert.equal(fs.readFileSync(path.join(f.active,'node_modules/fixture-dep/version'),'utf8'),expected);assert.equal(fs.existsSync(path.join(f.active,'src/only-new.js')),expected==='two');assert.equal(fs.existsSync(path.join(f.active,'src/only-old.js')),expected==='one');assert.equal(fs.readFileSync(path.join(f.active,'media/customer.bin'),'utf8'),'private-media');assert.equal(fs.readFileSync(path.join(f.active,'.env'),'utf8'),'private-fixture');}
 function recoveryOwnership(f){
  const calls=fs.readFileSync(path.join(f.dir,'chown-calls'),'utf8').trim().split('\n');
  // This file exists only in the old release: apply cannot produce its chown call.
  assert.ok(calls.includes('-h root:www-data '+posix(f.active)+'/src/only-old.js'),'recovery must make restored old-only files readable by www-data');
- assert.ok(calls.filter(s=>s==='-R root:www-data '+posix(f.active)+'/.git').length>=2,'Git metadata needs service ownership again after the recovery copy');
+ assert.ok(calls.filter(s=>s==='root:www-data '+posix(f.active)+'/.git').length>=2,'Git metadata needs publisher ownership again after the recovery copy');
 }
 
 test('release fixture path mapping is single-pass under Linux /tmp and nested host prefixes',()=>{

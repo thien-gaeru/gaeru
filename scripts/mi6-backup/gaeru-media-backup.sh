@@ -78,6 +78,7 @@ tar --exclude='node_modules' \
     --exclude='.local-data' \
     --exclude='.tmp-test' \
     --exclude='.git' \
+    --exclude='userdata/storage/apps/gaeru/current' \
     --exclude='scratch' \
     --exclude='backups' \
     --exclude='.gaeru-*' \

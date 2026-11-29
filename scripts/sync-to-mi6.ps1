@@ -36,6 +36,9 @@ function Invoke-Native {
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot '.git') -PathType Container)) {
+  throw "Deployment requires a full repository clone with a .git directory. Run this command from the main clone rather than a linked worktree."
+}
 
 $dirty = (& git -C $RepoRoot status --porcelain)
 if ($LASTEXITCODE -ne 0) { throw "Failed to check git status in $RepoRoot" }
@@ -109,22 +112,24 @@ if (set +o pipefail; tar -tvzf "$GIT_TAR" | grep -qE '^[lhbcps]') || (set +o pip
   echo "ERROR: Unsafe entry detected in $GIT_TAR" >&2
   exit 1
 fi
-tar --warning=no-unknown-keyword --no-same-owner -xzf "$CODE_TAR" -C "$STAGE_DIR"
-tar --warning=no-unknown-keyword --no-same-owner -xzf "$GIT_TAR" -C "$STAGE_DIR"
-git -C "$STAGE_DIR" config --replace-all core.filemode false
-git -C "$STAGE_DIR" config --replace-all core.autocrlf false
-git -C "$STAGE_DIR" config --replace-all core.ignorecase false
-git -C "$STAGE_DIR" checkout -f HEAD >/dev/null
-git -C "$STAGE_DIR" reset --mixed HEAD >/dev/null
+(umask 077; tar --warning=no-unknown-keyword --no-same-owner --no-same-permissions -xzf "$CODE_TAR" -C "$STAGE_DIR")
+(umask 077; tar --warning=no-unknown-keyword --no-same-owner --no-same-permissions -xzf "$GIT_TAR" -C "$STAGE_DIR")
+# Windows tar metadata may contain group/other write bits. Normalize all staged
+# directories and metadata before the first privileged Git command reads .git.
+gaeru_secure_tree "$STAGE_DIR"
+git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$STAGE_DIR" config --replace-all core.filemode false
+git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$STAGE_DIR" config --replace-all core.autocrlf false
+git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$STAGE_DIR" config --replace-all core.ignorecase false
+git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$STAGE_DIR" checkout -f HEAD >/dev/null
+git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$STAGE_DIR" reset --mixed HEAD >/dev/null
 
-ACTUAL_STAGE_SHA=$(git -C "$STAGE_DIR" rev-parse HEAD)
+ACTUAL_STAGE_SHA=$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$STAGE_DIR" rev-parse HEAD)
 if [ "$ACTUAL_STAGE_SHA" != "$EXPECTED_SHA" ]; then
   echo "ERROR: Staged HEAD ($ACTUAL_STAGE_SHA) != expected ($EXPECTED_SHA)" >&2
   rm -rf "$STAGE_DIR"
   exit 1
 fi
-chown -R root:www-data "$STAGE_DIR"
-chmod -R g+rX,o-rwx "$STAGE_DIR"
+gaeru_secure_tree "$STAGE_DIR"
 rm -rf "$RELEASE_DIR"
 mv "$STAGE_DIR" "$RELEASE_DIR"
 
@@ -139,8 +144,6 @@ gaeru_apply_release
 for runtime_env in .env app.env; do
   if [ -e "$APP_DIR/$runtime_env" ] || [ -L "$APP_DIR/$runtime_env" ]; then
     [ -f "$APP_DIR/$runtime_env" ] && [ ! -L "$APP_DIR/$runtime_env" ] || { echo "ERROR: Runtime environment must be a regular non-symlink file" >&2; exit 1; }
-    chown root:www-data "$APP_DIR/$runtime_env"
-    chmod 0640 "$APP_DIR/$runtime_env"
   fi
 done
 gaeru_activate_release "$RELOAD_MODE"

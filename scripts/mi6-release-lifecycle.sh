@@ -9,12 +9,139 @@ GAERU_RECOVERY_DIR=""
 GAERU_STAGE=""
 GAERU_LOCKED=0
 NODE_CONF_PATH="/etc/init/node-app.conf"
+# Mi6's device administrator owns the storage mount; it is a trusted publisher,
+# distinct from the web runtime UID 33. Do not transfer ownership of that mount.
+GAERU_STORAGE_ADMIN_UID=32011
+declare -A GAERU_SECURED_DIRECTORIES=()
 
 gaeru_child_path() {
   local parent candidate
   parent=$(realpath -m -- "$1") || return 1
   candidate=$(realpath -m -- "$2") || return 1
   case "$candidate" in "$parent"/*) [ "$candidate" != "$parent" ] ;; *) return 1 ;; esac
+}
+
+# Resolve only Mi6's known storage alias. A nested symlink is never a deployment
+# path, even when its target happens to remain inside the deployment tree.
+gaeru_deploy_path() {
+  local requested="$1" canonical expected
+  case "$requested" in /*) ;; *) return 1 ;; esac
+  case "$requested/" in *'/../'*|*'/./'*|*'//'*) return 1 ;; esac
+  canonical=$(realpath -m -- "$requested") || return 1
+  if [ "$canonical" != "$requested" ]; then
+    case "$requested" in
+      /storage|/storage/*)
+        [ "$(readlink -- /storage)" = /userdata/storage ] || return 1
+        expected="/userdata/storage${requested#/storage}"
+        [ "$canonical" = "$expected" ] || return 1
+        ;;
+      *) return 1 ;;
+    esac
+  fi
+  printf '%s\n' "$canonical"
+}
+
+gaeru_assert_external_directory() {
+  local directory="$1" identity owner mode trusted_owner=0
+  [ -d "$directory" ] && [ ! -L "$directory" ] || return 1
+  identity=$(stat -c '%u %a' -- "$directory") || return 1
+  read -r owner mode <<< "$identity"
+  case "$directory" in /storage|/userdata/storage) trusted_owner="$GAERU_STORAGE_ADMIN_UID" ;; esac
+  { [ "$owner" = 0 ] || [ "$owner" = "$trusted_owner" ]; } && (( (8#$mode & 0022) == 0 )) || {
+    echo "ERROR: Deployment ancestor must have a trusted owner and no group/other write: $directory" >&2
+    return 1
+  }
+}
+
+gaeru_initialize_deploy_paths() {
+  if [ "${GAERU_PATH_APP_INPUT:-}" = "$APP_DIR" ] && [ "${GAERU_PATH_RELEASES_INPUT:-}" = "$RELEASES_ROOT" ]; then return 0; fi
+  GAERU_PATH_APP=$(gaeru_deploy_path "$APP_DIR") || return 1
+  GAERU_PATH_RELEASES=$(gaeru_deploy_path "$RELEASES_ROOT") || return 1
+  GAERU_PATH_APP_INPUT="$APP_DIR"
+  GAERU_PATH_RELEASES_INPUT="$RELEASES_ROOT"
+  GAERU_SECURED_DIRECTORIES=()
+}
+
+# Secure from the filesystem root down. A directory's name is pinned by its
+# already-protected parent before chown/chmod or child creation can follow it.
+# Outside the two deployment roots and their application container we only assert permissions;
+# operating-system directories and other applications are never normalized.
+gaeru_secure_directory() {
+  local directory="$1" app app_parent releases current=/ part managed=0
+  local -a parts
+  gaeru_initialize_deploy_paths || return 1
+  app="$GAERU_PATH_APP"
+  app_parent="${app%/*}"
+  releases="$GAERU_PATH_RELEASES"
+  case "$directory/" in /*) ;; *) return 1 ;; esac
+  case "$directory/" in *'/../'*|*'/./'*|*'//'*) return 1 ;; esac
+  # The only substituted prefix is a root-owned alias verified above. Every
+  # following component is inspected after its parent is protected below.
+  if [ "$APP_DIR" != "$app" ] || [ "$RELEASES_ROOT" != "$releases" ]; then
+    case "$directory" in /storage|/storage/*) directory="/userdata/storage${directory#/storage}" ;; esac
+  fi
+  case "$directory/" in "$app_parent/"|"$app/"*|"$releases/"*) ;; *) return 1 ;; esac
+  [ "${GAERU_SECURED_DIRECTORIES[$directory]:-}" != 1 ] || return 0
+  gaeru_assert_external_directory / || return 1
+  IFS=/ read -r -a parts <<< "${directory#/}"
+  for part in "${parts[@]}"; do
+    current="${current%/}/$part"
+    if [ "$current" = "$app_parent" ] || [ "$current" = "$releases" ]; then managed=1; fi
+    [ "${GAERU_SECURED_DIRECTORIES[$current]:-}" != 1 ] || continue
+    if [ "$managed" -eq 0 ]; then
+      gaeru_assert_external_directory "$current" || return 1
+    else
+      [ ! -L "$current" ] || return 1
+      if [ ! -e "$current" ]; then mkdir -- "$current" || return 1; fi
+      [ -d "$current" ] || return 1
+      chown root:www-data "$current" || return 1
+      if [ "$current" = "$app_parent" ]; then
+        # Other applications still need their existing traversal access.
+        chmod u+rwx,g+rx,go-w "$current" || return 1
+      else
+        chmod u+rwx,g+rx,go-w,o-rwx "$current" || return 1
+      fi
+    fi
+    # Only this publisher removes protected directories. Source parents remain
+    # pinned for the whole locked transaction; .git is replaced, so never cache it.
+    case "$current/" in */.git/*) ;; *) GAERU_SECURED_DIRECTORIES[$current]=1 ;; esac
+  done
+}
+
+gaeru_secure_regular_files() {
+  local filename counts count
+  [ "$#" -gt 0 ] || return 0
+  for filename in "$@"; do [ -f "$filename" ] && [ ! -L "$filename" ] || return 1; done
+  # A writable runtime hardlink must not share a metadata/source inode.
+  counts=$(stat -c %h -- "$@") || return 1
+  while IFS= read -r count; do [ "$count" = 1 ] || return 1; done <<< "$counts"
+  chown root:www-data "$@" || return 1
+  chmod u+rw,g+rX,go-w,o-rwx,u-s,g-s "$@" || return 1
+}
+
+gaeru_secure_tree_children() {
+  local directory="$1" entry
+  local -a files=()
+  # The directory is already protected. Its children cannot be renamed by the
+  # runtime while each child directory is secured before it is enumerated.
+  for entry in "$directory"/* "$directory"/.[!.]* "$directory"/..?*; do
+    [ -e "$entry" ] || { [ ! -L "$entry" ] || return 1; continue; }
+    [ ! -L "$entry" ] || return 1
+    if [ -d "$entry" ]; then
+      chown root:www-data "$entry" || return 1
+      chmod u+rwx,g+rx,go-w,o-rwx "$entry" || return 1
+      gaeru_secure_tree_children "$entry" || return 1
+    else
+      files+=("$entry")
+      if [ "${#files[@]}" -ge 128 ]; then gaeru_secure_regular_files "${files[@]}" || return 1; files=(); fi
+    fi
+  done
+  [ -z "${files[*]:-}" ] || gaeru_secure_regular_files "${files[@]}" || return 1
+}
+
+gaeru_secure_tree() {
+  gaeru_secure_directory "$1" || return 1
+  gaeru_secure_tree_children "$1" || return 1
 }
 
 gaeru_remove_private_dir() {
@@ -27,6 +154,8 @@ gaeru_remove_private_dir() {
 gaeru_lock() {
   [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] || return 1
   [ -d "$RELEASES_ROOT" ] && [ ! -L "$RELEASES_ROOT" ] || return 1
+  gaeru_secure_directory "$APP_DIR" || return 1
+  gaeru_secure_directory "$RELEASES_ROOT" || return 1
   command -v flock >/dev/null 2>&1 || { echo 'ERROR: flock is required' >&2; return 1; }
   exec 9>"$DEPLOY_LOCK" || return 1
   flock -n 9 || { echo 'ERROR: Another release operation holds the deployment lock' >&2; return 1; }
@@ -39,33 +168,39 @@ gaeru_validate_file_list() {
   local name
   while IFS= read -r name; do
     case "$name" in
-      ''|/*|..|../*|*/../*|*/..|.git|.git/*|node_modules|node_modules/*|media|media/*|logs|logs/*|backups|backups/*|current|current/*|.env|app.env|.local-data|.local-data/*)
+      ''|/*|.|./*|*/./*|*/.|*//*|..|../*|*/../*|*/..|.git|.git/*|node_modules|node_modules/*|media|media/*|logs|logs/*|backups|backups/*|current|current/*|.env|app.env|.local-data|.local-data/*)
         echo "ERROR: Unsafe or runtime-owned release path: $name" >&2; return 1 ;;
     esac
   done < "$1"
 }
 
 gaeru_real_parents() {
-  local base="$1" name="$2" cur seg old_ifs
-  cur="$base"; old_ifs="$IFS"; IFS=/
-  for seg in ${name%/*}; do
-    [ "$name" != "${name%/*}" ] || break
-    cur="$cur/$seg"
-    [ ! -L "$cur" ] || { IFS="$old_ifs"; return 1; }
-  done
-  IFS="$old_ifs"
-  gaeru_child_path "$base" "$base/$name" || return 1
+  local base="$1" name="$2"
+  if [ "$name" != "${name%/*}" ]; then
+    gaeru_secure_directory "$base/${name%/*}" || return 1
+  else
+    gaeru_secure_directory "$base" || return 1
+  fi
 }
 
 gaeru_copy_files() {
   local from="$1" to="$2" list="$3" name
+  local -a files=()
   gaeru_validate_file_list "$list" || return 1
   while IFS= read -r name; do
     gaeru_real_parents "$from" "$name" && gaeru_real_parents "$to" "$name" || return 1
-    [ -f "$from/$name" ] && [ ! -L "$from/$name" ] || return 1
-    mkdir -p -- "$(dirname "$to/$name")" || return 1
+    files+=("$from/$name")
+    if [ "${#files[@]}" -ge 128 ]; then gaeru_secure_regular_files "${files[@]}" || return 1; files=(); fi
+    [ ! -L "$to/$name" ] && [ ! -d "$to/$name" ] || return 1
   done < "$list"
+  [ -z "${files[*]:-}" ] || gaeru_secure_regular_files "${files[@]}" || return 1
   (set -o pipefail; tr '\n' '\0' < "$list" | tar -C "$from" --null --no-recursion -T - -cf - | tar --no-same-owner --unlink-first -C "$to" -xf -) || return 1
+  files=()
+  while IFS= read -r name; do
+    files+=("$to/$name")
+    if [ "${#files[@]}" -ge 128 ]; then gaeru_secure_regular_files "${files[@]}" || return 1; files=(); fi
+  done < "$list"
+  [ -z "${files[*]:-}" ] || gaeru_secure_regular_files "${files[@]}" || return 1
 }
 
 gaeru_delete_difference() {
@@ -82,6 +217,7 @@ gaeru_delete_difference() {
 gaeru_git_identity() {
   local directory="$1" expected="$2" actual
   [ -d "$directory/.git" ] && [ ! -L "$directory/.git" ] || return 1
+  gaeru_secure_tree "$directory/.git" || return 1
   actual=$(git -c core.fsmonitor=false -C "$directory" rev-parse HEAD) || return 1
   [ "$actual" = "$expected" ] || return 1
   git -c core.fsmonitor=false -C "$directory" diff --quiet HEAD -- || return 1
@@ -106,6 +242,7 @@ gaeru_prepare_transaction() {
   gaeru_child_path "$RELEASES_ROOT" "$target" || return 1
   [ -d "$target" ] && [ ! -L "$RELEASE_DIR" ] || return 1
   gaeru_git_identity "$target" "$EXPECTED_SHA" || return 1
+  gaeru_secure_tree "$APP_DIR/.git" || return 1
   GAERU_PREVIOUS_SHA=$(git -c core.fsmonitor=false -C "$APP_DIR" rev-parse HEAD) || return 1
   gaeru_git_identity "$APP_DIR" "$GAERU_PREVIOUS_SHA" || return 1
   GAERU_OLD_LOCK_SHA=$(sha256sum "$APP_DIR/package-lock.json" | awk '{print $1}') || return 1
@@ -121,6 +258,7 @@ gaeru_prepare_transaction() {
   mkdir -p "$GAERU_RECOVERY_DIR/source" || return 1
   gaeru_copy_files "$APP_DIR" "$GAERU_RECOVERY_DIR/source" "$GAERU_OLD_LIST" || return 1
   cp -a "$APP_DIR/.git" "$GAERU_RECOVERY_DIR/source/.git" || return 1
+  gaeru_secure_tree "$GAERU_RECOVERY_DIR/source/.git" || return 1
   GAERU_PREVIOUS_LINK=$(readlink "$APP_DIR/current" 2>/dev/null || true)
   : > "$GAERU_RECOVERY_DIR/host-files" || return 1
   gaeru_track_host_file "$NODE_CONF_PATH" '' || return 1
@@ -187,7 +325,7 @@ gaeru_apply_release() {
   gaeru_delete_difference "$GAERU_OLD_LIST" "$GAERU_NEW_LIST" || return 1
   rm -rf -- "$APP_DIR/.git" || return 1
   cp -a "$RELEASE_DIR/.git" "$APP_DIR/.git" || return 1
-  chown -R root:www-data "$APP_DIR/.git" || return 1
+  gaeru_secure_tree "$APP_DIR/.git" || return 1
   while IFS= read -r name; do chown -h root:www-data "$APP_DIR/$name" || return 1; done < "$GAERU_NEW_LIST"
   if [ -n "$GAERU_STAGE" ]; then
     [ ! -e "$GAERU_RECOVERY_DIR/node_modules" ] || return 1
@@ -260,7 +398,7 @@ gaeru_restore_transaction() {
   cp -a "$GAERU_RECOVERY_DIR/source/.git" "$APP_DIR/.git" || return 1
   # tar --no-same-owner runs as root; restore the service-readable group too.
   # Release files can be 0640, so root:root would make a verified recovery unusable.
-  chown -R root:www-data "$APP_DIR/.git" || return 1
+  gaeru_secure_tree "$APP_DIR/.git" || return 1
   while IFS= read -r name; do chown -h root:www-data "$APP_DIR/$name" || return 1; done < "$GAERU_OLD_LIST"
   # Presence is authoritative: a signal can arrive after mv but before a shell assignment.
   if [ -d "$GAERU_RECOVERY_DIR/node_modules" ]; then
