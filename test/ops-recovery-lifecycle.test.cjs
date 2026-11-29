@@ -86,6 +86,12 @@ gaeru_verify_ready(){
  const file=path.join(f.dir,'run.sh');fs.writeFileSync(file,script);const result=cp.spawnSync(BASH,[posix(file)],{encoding:'utf8',timeout:15000,windowsHide:true});return{...result,file};
 }
 function consistent(f,expected){assert.equal(fs.readFileSync(path.join(f.active,'src/app.js'),'utf8'),expected);assert.equal(fs.readFileSync(path.join(f.active,'node_modules/fixture-dep/version'),'utf8'),expected);assert.equal(fs.existsSync(path.join(f.active,'src/only-new.js')),expected==='two');assert.equal(fs.existsSync(path.join(f.active,'src/only-old.js')),expected==='one');assert.equal(fs.readFileSync(path.join(f.active,'media/customer.bin'),'utf8'),'private-media');assert.equal(fs.readFileSync(path.join(f.active,'.env'),'utf8'),'private-fixture');}
+function recoveryOwnership(f){
+ const calls=fs.readFileSync(path.join(f.dir,'chown-calls'),'utf8').trim().split('\n');
+ // This file exists only in the old release: apply cannot produce its chown call.
+ assert.ok(calls.includes('-h root:www-data '+posix(f.active)+'/src/only-old.js'),'recovery must make restored old-only files readable by www-data');
+ assert.ok(calls.filter(s=>s==='-R root:www-data '+posix(f.active)+'/.git').length>=2,'Git metadata needs service ownership again after the recovery copy');
+}
 
 test('release fixture path mapping is single-pass under Linux /tmp and nested host prefixes',()=>{
  const root='/tmp/gaeru-ops-fixture';
@@ -96,8 +102,34 @@ test('release fixture path mapping is single-pass under Linux /tmp and nested ho
  assert.equal(mapHostPaths('/tmp/already-local /custom/storage/file /storage-suffix',root),'/tmp/already-local /custom/storage/file /storage-suffix');
 });
 
+test('host tracker permits only the trusted storage root alias and rejects nested redirection',t=>{
+ const helper=fs.readFileSync(path.join(ROOT,'scripts/mi6-release-lifecycle.sh'),'utf8');
+ const extract=name=>{const start=helper.indexOf(name+'() {');assert.notEqual(start,-1);const end=helper.indexOf('\n}\n',start);assert.ok(end>start);return helper.slice(start,end+3);};
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gaeru-host-alias-'));
+ t.after(()=>{const real=fs.realpathSync(dir),temp=fs.realpathSync(os.tmpdir());assert.ok(real.startsWith(temp+path.sep));fs.rmSync(real,{recursive:true,force:true});});
+ const cases=[
+  {name:'direct path',target:'/storage/gpu-ai-build/a.cpp',root:'/storage',canonical:'/storage/gpu-ai-build/a.cpp',pass:true},
+  {name:'trusted root alias',target:'/storage/gpu-ai-build/a.cpp',root:'/userdata/storage',canonical:'/userdata/storage/gpu-ai-build/a.cpp',pass:true},
+  {name:'wrong root alias',target:'/storage/gpu-ai-build/a.cpp',root:'/other/storage',canonical:'/other/storage/gpu-ai-build/a.cpp',pass:false},
+  {name:'additional nested symlink',target:'/storage/gpu-ai-build/a.cpp',root:'/userdata/storage',canonical:'/userdata/storage/redirected/a.cpp',pass:false},
+  {name:'alias exception never covers other roots',target:'/etc/init/node-app.conf',root:'/userdata/storage',canonical:'/userdata/storage/etc/init/node-app.conf',pass:false}
+ ];
+ for(const row of cases){
+  const ledger=path.join(dir,'host-files');fs.writeFileSync(ledger,'');
+  const script=`set -euo pipefail\nGAERU_RECOVERY_DIR=${quote(posix(dir))}\nTARGET=${quote(row.target)}\n`+
+   `realpath(){ if [ "\${!#}" = "$TARGET" ]; then printf '%s' ${quote(row.canonical)}; elif [ "\${!#}" = /storage ]; then printf '%s' ${quote(row.root)}; else return 99; fi; }\n`+
+   // Simulated host destinations are absent: this tests canonicalization, never reads host files.
+   `[(){ if [[ "$#" = 3 && "$1" = '!' && "$2" = -L && "$3" = "$TARGET" ]]; then return 0; fi; if [[ "$#" = 2 && "$1" = -e && "$2" = "$TARGET" ]]; then return 1; fi; builtin [ "$@"; }\n`+
+   `cp(){ printf 'UNEXPECTED_HOST_COPY' >&2; return 99; }\n`+
+   extract('gaeru_host_path_allowed')+'\n'+extract('gaeru_track_host_file')+'\ngaeru_track_host_file "$TARGET" ""\n';
+  const run=cp.spawnSync(BASH,['-s'],{input:script,encoding:'utf8',timeout:5000,windowsHide:true});
+  assert.equal(run.error,undefined,row.name+': '+run.stderr);assert.equal(run.status===0,row.pass,row.name+': '+run.stderr);
+  assert.doesNotMatch(run.stderr,/UNEXPECTED_HOST_COPY/);assert.equal(fs.readFileSync(ledger,'utf8').length>0,row.pass,row.name);
+ }
+});
+
 for(const scenario of ['success','cache-copy-failure','npm-failure','swap-failure','hup-failure','stale-worker','health-failure','host-after-activation-failure','interrupt-after-old-move','already-stopped']){
- test('release lifecycle: '+scenario,t=>{assert.ok(fs.existsSync(BASH),'Bash is required for operational release tests');const f=fixture(t),r=run(f,scenario);assert.equal(r.error,undefined,r.stderr);if(['success','already-stopped'].includes(scenario)){assert.equal(r.status,0,r.stderr);consistent(f,'two');}else{assert.notEqual(r.status,0,r.stdout);consistent(f,'one');if(!['cache-copy-failure','npm-failure'].includes(scenario))assert.match(r.stderr,/RECOVERY_VERIFIED=/,r.stderr);}if(scenario==='host-after-activation-failure')assert.equal(fs.readFileSync(path.join(f.dir,'etc/init/node-app.conf'),'utf8'),'config');});
+ test('release lifecycle: '+scenario,t=>{assert.ok(fs.existsSync(BASH),'Bash is required for operational release tests');const f=fixture(t),r=run(f,scenario);assert.equal(r.error,undefined,r.stderr);if(['success','already-stopped'].includes(scenario)){assert.equal(r.status,0,r.stderr);consistent(f,'two');}else{assert.notEqual(r.status,0,r.stdout);consistent(f,'one');if(!['cache-copy-failure','npm-failure'].includes(scenario)){assert.match(r.stderr,/RECOVERY_VERIFIED=/,r.stderr);recoveryOwnership(f);}}if(scenario==='host-after-activation-failure')assert.equal(fs.readFileSync(path.join(f.dir,'etc/init/node-app.conf'),'utf8'),'config');});
 }
 for(const scenario of ['recovery-move-failure','recovery-health-failure','denied-stop']){
  test('release lifecycle preserves recovery assets: '+scenario,t=>{const f=fixture(t),r=run(f,scenario);assert.notEqual(r.status,0);assert.match(r.stderr,/RECOVERY_FAILED: preserve/,r.stderr);const backups=fs.readdirSync(f.releases).filter(n=>n.startsWith('.gaeru-recovery.'));assert.equal(backups.length,1);assert.equal(fs.readFileSync(path.join(f.releases,backups[0],'source/src/app.js'),'utf8'),'one');if(scenario==='recovery-move-failure')assert.equal(fs.readFileSync(path.join(f.releases,backups[0],'node_modules/fixture-dep/version'),'utf8'),'one');});

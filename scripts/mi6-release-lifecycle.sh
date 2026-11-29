@@ -158,11 +158,22 @@ gaeru_host_path_allowed() {
 }
 
 gaeru_track_host_file() {
-  local destination="$1" service="${2:-}" index backup present=0
+  local destination="$1" service="${2:-}" index backup present=0 canonical expected
   gaeru_host_path_allowed "$destination" || return 1
   [ ! -L "$destination" ] || return 1
-  # Fixed caller paths only; reject symlink parent directories as well.
-  [ "$(realpath -m -- "$destination")" = "$destination" ] || return 1
+  # Mi6 has one trusted root alias. Keep its suffix exact so additional symlink
+  # parents cannot redirect a host write elsewhere, even inside /userdata/storage.
+  canonical=$(realpath -m -- "$destination") || return 1
+  if [ "$canonical" != "$destination" ]; then
+    case "$destination" in
+      /storage/*)
+        [ "$(realpath -m -- /storage)" = /userdata/storage ] || return 1
+        expected="/userdata/storage/${destination#/storage/}"
+        [ "$canonical" = "$expected" ] || return 1
+        ;;
+      *) return 1 ;;
+    esac
+  fi
   grep -Fq "|$destination|" "$GAERU_RECOVERY_DIR/host-files" && return 0
   index=$(wc -l < "$GAERU_RECOVERY_DIR/host-files") || return 1
   backup="$GAERU_RECOVERY_DIR/host-$index"
@@ -241,12 +252,16 @@ gaeru_activate_release() {
 }
 
 gaeru_restore_transaction() {
-  local present destination backup service services=''
+  local present destination backup service name services=''
   echo "RECOVERY: restoring $GAERU_PREVIOUS_SHA from $GAERU_RECOVERY_DIR" >&2
   gaeru_copy_files "$GAERU_RECOVERY_DIR/source" "$APP_DIR" "$GAERU_OLD_LIST" || return 1
   gaeru_delete_difference "$GAERU_NEW_LIST" "$GAERU_OLD_LIST" || return 1
   rm -rf -- "$APP_DIR/.git" || return 1
   cp -a "$GAERU_RECOVERY_DIR/source/.git" "$APP_DIR/.git" || return 1
+  # tar --no-same-owner runs as root; restore the service-readable group too.
+  # Release files can be 0640, so root:root would make a verified recovery unusable.
+  chown -R root:www-data "$APP_DIR/.git" || return 1
+  while IFS= read -r name; do chown -h root:www-data "$APP_DIR/$name" || return 1; done < "$GAERU_OLD_LIST"
   # Presence is authoritative: a signal can arrive after mv but before a shell assignment.
   if [ -d "$GAERU_RECOVERY_DIR/node_modules" ]; then
     gaeru_child_path "$RELEASES_ROOT" "$GAERU_RECOVERY_DIR/node_modules" || return 1
