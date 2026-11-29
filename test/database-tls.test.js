@@ -149,3 +149,32 @@ test('inspectDatabaseTls detects TLSv1.3 latest protocol and server SSL protocol
   assert.equal(res12.databaseTlsProtocol,'TLSv1.2');
   assert.equal(res12.databaseTlsLatest,false);
 });
+
+test('inspectDatabaseTls skips privileged ssl_* queries when role lacks pg_read_all_settings',async()=>{
+  const seen=[];
+  const leastPrivPool={
+    async connect(){
+      return {
+        connection:{stream:{encrypted:true,authorized:true,getProtocol:()=>'TLSv1.3',getCipher:()=>({name:'TLS_AES_256_GCM_SHA384',bits:256})}},
+        async query(sql){
+          seen.push(sql);
+          if(sql.includes('pg_stat_ssl'))return {rows:[{ssl:true,version:'TLSv1.3',cipher:'TLS_AES_256_GCM_SHA384',bits:256}]};
+          if(sql.includes('pg_has_role'))return {rows:[{can_read:false}]};
+          if(sql.includes("current_setting('ssl'"))return {rows:[{ssl:'on'}]};
+          if(sql.includes('ssl_min_protocol_version')||sql.includes('ssl_max_protocol_version')||sql.includes('ssl_ciphers')){
+            throw Error('permission denied to examine privileged ssl setting');
+          }
+          return {rows:[{'?column?':1}]};
+        },
+        release(){}
+      };
+    }
+  };
+  const res=await inspectDatabaseTls(leastPrivPool,{NODE_ENV:'production',DATABASE_URL:'postgres://webuser:x@127.0.0.1:5432/gaeru_store'});
+  assert.equal(res.databaseTls,true);
+  assert.equal(res.databaseServerSslSetting,'on');
+  assert.equal(res.databaseServerSslMinProtocol,null);
+  assert.equal(res.databaseServerSslMaxProtocol,null);
+  assert.equal(res.databaseServerSslCiphers,null);
+  assert.equal(seen.some(s=>s.includes('ssl_min_protocol_version')||s.includes('ssl_max_protocol_version')||s.includes('ssl_ciphers')),false);
+});

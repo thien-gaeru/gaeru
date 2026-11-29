@@ -134,18 +134,27 @@ async function inspectDatabaseTls(pool, config = {}) {
       const settingRow = (await connection.query("SELECT current_setting('ssl', true) AS ssl")).rows[0];
       if (settingRow?.ssl) databaseServerSslSetting = String(settingRow.ssl).toLowerCase();
     } catch {}
+    let canReadPrivilegedSettings = true;
     try {
-      const protoMinRow = (await connection.query("SELECT current_setting('ssl_min_protocol_version', true) AS val")).rows[0];
-      if (protoMinRow?.val) databaseServerSslMinProtocol = protoMinRow.val;
+      const roleRow = (await connection.query("SELECT pg_has_role(current_user, 'pg_read_all_settings', 'MEMBER') AS can_read")).rows[0];
+      if (roleRow && typeof roleRow.can_read === "boolean") {
+        canReadPrivilegedSettings = roleRow.can_read;
+      }
     } catch {}
-    try {
-      const protoMaxRow = (await connection.query("SELECT current_setting('ssl_max_protocol_version', true) AS val")).rows[0];
-      if (protoMaxRow?.val) databaseServerSslMaxProtocol = protoMaxRow.val;
-    } catch {}
-    try {
-      const ciphersRow = (await connection.query("SELECT current_setting('ssl_ciphers', true) AS val")).rows[0];
-      if (ciphersRow?.val) databaseServerSslCiphers = ciphersRow.val;
-    } catch {}
+    if (canReadPrivilegedSettings) {
+      try {
+        const protoMinRow = (await connection.query("SELECT current_setting('ssl_min_protocol_version', true) AS val")).rows[0];
+        if (protoMinRow?.val) databaseServerSslMinProtocol = protoMinRow.val;
+      } catch {}
+      try {
+        const protoMaxRow = (await connection.query("SELECT current_setting('ssl_max_protocol_version', true) AS val")).rows[0];
+        if (protoMaxRow?.val) databaseServerSslMaxProtocol = protoMaxRow.val;
+      } catch {}
+      try {
+        const ciphersRow = (await connection.query("SELECT current_setting('ssl_ciphers', true) AS val")).rows[0];
+        if (ciphersRow?.val) databaseServerSslCiphers = ciphersRow.val;
+      } catch {}
+    }
     // Report the observed database session separately from the application socket.
     // ssl=on describes server capability; a verified socket may terminate at a
     // pooler, so neither establishes encryption on the pooler's database leg.

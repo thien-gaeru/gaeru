@@ -413,8 +413,10 @@ test('SEC-06: IPv6 bypass representations blocked and Web Push host allowlist en
   assert.equal(isPrivateOrReservedIp('8.8.8.8'), false);
 
   assert.equal(isAllowedWebPushHost('fcm.googleapis.com'), true);
+  assert.equal(isAllowedWebPushHost('jmt17.google.com'), true);
   assert.equal(isAllowedWebPushHost('updates.push.services.mozilla.com'), true);
   assert.equal(isAllowedWebPushHost('web.push.apple.com'), true);
+  assert.equal(isAllowedWebPushHost('evil.google.com'), false);
   assert.equal(isAllowedWebPushHost('evil.attacker.example'), false);
 
   await assert.rejects(
@@ -427,6 +429,10 @@ test('SEC-06: IPv6 bypass representations blocked and Web Push host allowlist en
     lookup: async () => [{ address: '142.250.190.10', family: 4 }]
   });
   assert.deepEqual(ok.addresses, ['142.250.190.10']);
+  const okJmt = await assertSafePushEndpoint('https://jmt17.google.com/fcm/send/def', {
+    lookup: async () => [{ address: '142.250.190.14', family: 4 }]
+  });
+  assert.deepEqual(okJmt.addresses, ['142.250.190.14']);
 });
 
 // =========================================================================

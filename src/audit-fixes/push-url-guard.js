@@ -6,6 +6,7 @@ const net = require('node:net');
 const ALLOWED_PUSH_HOST_SUFFIXES = Object.freeze([
   'fcm.googleapis.com',
   'android.googleapis.com',
+  'jmt17.google.com',
   'push.services.mozilla.com',
   'push.apple.com',
   'notify.windows.com',
