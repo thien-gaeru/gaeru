@@ -480,6 +480,11 @@ test('OPS-01, PA-OPS-01 & OPS-02: rollback preserves/restores working deps on ev
   const cleanupAndRbDef = syncRemote.slice(syncRemote.indexOf('LOCK_OWNED=0'), syncRemote.indexOf('exec 9>'));
   const reloadFragment = syncRemote.slice(reloadBlockIdx, syncHostIdx);
 
+  const mapHostPaths = (s, rootDir) => {
+    const prefix = forward(rootDir);
+    return s.replace(/(?<![A-Za-z0-9_.-])\/(storage|tmp|run|etc\/init)(?=[/"'\s:]|$)/g, (_, seg) => `${prefix}/${seg}`);
+  };
+
   for (const scenario of [
     { name: 'rolling_reload_rc5', mode: 'hup', killRc: 0, verifyRc: 5, healthOk: 1, expectExit: 1 },
     { name: 'rolling_reload_rc4', mode: 'hup', killRc: 0, verifyRc: 4, healthOk: 1, expectExit: 1 },
@@ -496,10 +501,7 @@ test('OPS-01, PA-OPS-01 & OPS-02: rollback preserves/restores working deps on ev
     fs.mkdirSync(path.join(oldNmDir, 'fixture-dep'), { recursive: true });
     fs.writeFileSync(path.join(oldNmDir, 'fixture-dep/version.txt'), 'one');
 
-    const mapPaths = (s) => s
-      .replaceAll('/storage', `${forward(f.root)}/storage`)
-      .replaceAll('/etc/init', `${forward(f.root)}/etc/init`)
-      .replaceAll('/tmp', `${forward(f.root)}/tmp`)
+    const mapPaths = (s) => mapHostPaths(s, f.root)
       .replace(/sleep 2/g, 'true')
       .replace(/sleep 1/g, 'true')
       .replace(/sleep 0\.5/g, 'true')
@@ -556,10 +558,7 @@ test('OPS-01, PA-OPS-01 & OPS-02: rollback preserves/restores working deps on ev
     fs.writeFileSync(path.join(f.act, 'node_modules/fixture-dep/version.txt'), 'one');
 
     const npmPreFrag = syncRemote.slice(syncRemote.indexOf('PREV_RELEASE_LINK=$(readlink'), syncRemote.indexOf('CUTOVER_STARTED=1'));
-    const mapPaths = (s) => s
-      .replaceAll('/storage', `${forward(f.root)}/storage`)
-      .replaceAll('/etc/init', `${forward(f.root)}/etc/init`)
-      .replaceAll('/tmp', `${forward(f.root)}/tmp`)
+    const mapPaths = (s) => mapHostPaths(s, f.root)
       .replace('/usr/local/sbin/ubuntu-mount.sh', ':');
     const script = [
       '#!/usr/bin/env bash',
@@ -594,10 +593,7 @@ test('OPS-01, PA-OPS-01 & OPS-02: rollback preserves/restores working deps on ev
     fs.writeFileSync(newList, gitIn(f.act, 'ls-files').split('\n').sort().join('\n') + '\n');
     fs.writeFileSync(path.join(f.act, 'node_modules/fixture-dep/version.txt'), 'one');
     const swapFrag = syncRemote.slice(syncRemote.indexOf('# Swap pre-staged production node_modules'), syncRemote.indexOf('RELOAD_STATUS_FILE='));
-    const mapPaths = (s) => s
-      .replaceAll('/storage', `${forward(f.root)}/storage`)
-      .replaceAll('/etc/init', `${forward(f.root)}/etc/init`)
-      .replaceAll('/tmp', `${forward(f.root)}/tmp`);
+    const mapPaths = (s) => mapHostPaths(s, f.root);
     const script = [
       '#!/usr/bin/env bash',
       'set -euo pipefail',
@@ -637,11 +633,7 @@ test('OPS-01, PA-OPS-01 & OPS-02: rollback preserves/restores working deps on ev
 
   for (const name of ['manual-cache-copy-failure', 'manual-npm-swap-failure', 'manual-stale-worker', 'manual-success']) {
     const f = makeGitFixture(`ops1-${name}`);
-    let rbShell = rbShellRaw
-      .replaceAll('/storage', `${forward(f.root)}/storage`)
-      .replaceAll('/tmp', `${forward(f.root)}/tmp`)
-      .replaceAll('/run', `${forward(f.root)}/run`)
-      .replaceAll('/etc/init', `${forward(f.root)}/etc/init`)
+    let rbShell = mapHostPaths(rbShellRaw, f.root)
       .replace('/usr/local/sbin/ubuntu-mount.sh', ':')
       .replace(`RELEASE_DIR="${forward(f.root)}/storage/releases/$TARGET_SHA"`, `RELEASE_DIR=${JSON.stringify(forward(f.rel))}`)
       .replace('__TARGET_SHA__', f.shaA);
