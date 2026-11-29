@@ -1997,9 +1997,27 @@ const server = http.createServer(async (req, res) => {
           'Content-Disposition': `attachment; filename="${db}-${new Date().toISOString().slice(0, 10)}.sql"`,
         }));
         const rs = fs.createReadStream(tmpDump);
-        rs.on('close', cleanupDump);
-        rs.on('error', () => { cleanupDump(); if (!res.writableEnded) res.end(); });
-        res.on('close', cleanupDump);
+        let streamClosed = false;
+        const onResAbort = () => {
+          if (!res.writableEnded) {
+            try { rs.unpipe(res); } catch {}
+            if (!rs.destroyed) rs.destroy();
+          }
+        };
+        const finalizeDumpStream = () => {
+          if (streamClosed) return;
+          streamClosed = true;
+          res.off('close', onResAbort);
+          res.off('error', onResAbort);
+          cleanupDump();
+        };
+        rs.once('close', finalizeDumpStream);
+        rs.once('error', () => {
+          if (!res.writableEnded && !res.destroyed) res.destroy();
+          if (!rs.destroyed) rs.destroy();
+        });
+        res.once('close', onResAbort);
+        res.once('error', onResAbort);
         rs.pipe(res);
         return;
       } catch (err) {

@@ -150,7 +150,7 @@ test('inspectDatabaseTls detects TLSv1.3 latest protocol and server SSL protocol
   assert.equal(res12.databaseTlsLatest,false);
 });
 
-test('inspectDatabaseTls skips privileged ssl_* queries when role lacks pg_read_all_settings',async()=>{
+test('inspectDatabaseTls checks effective USAGE privilege and skips privileged ssl_* queries for non-privileged or NOINHERIT roles',async()=>{
   const seen=[];
   const leastPrivPool={
     async connect(){
@@ -159,7 +159,8 @@ test('inspectDatabaseTls skips privileged ssl_* queries when role lacks pg_read_
         async query(sql){
           seen.push(sql);
           if(sql.includes('pg_stat_ssl'))return {rows:[{ssl:true,version:'TLSv1.3',cipher:'TLS_AES_256_GCM_SHA384',bits:256}]};
-          if(sql.includes('pg_has_role'))return {rows:[{can_read:false}]};
+          if(sql.includes("pg_has_role(current_user, 'pg_read_all_settings', 'USAGE')"))return {rows:[{can_read:false}]};
+          if(sql.includes("pg_has_role(current_user, 'pg_read_all_settings', 'MEMBER')"))return {rows:[{can_read:true}]};
           if(sql.includes("current_setting('ssl'"))return {rows:[{ssl:'on'}]};
           if(sql.includes('ssl_min_protocol_version')||sql.includes('ssl_max_protocol_version')||sql.includes('ssl_ciphers')){
             throw Error('permission denied to examine privileged ssl setting');
@@ -176,5 +177,6 @@ test('inspectDatabaseTls skips privileged ssl_* queries when role lacks pg_read_
   assert.equal(res.databaseServerSslMinProtocol,null);
   assert.equal(res.databaseServerSslMaxProtocol,null);
   assert.equal(res.databaseServerSslCiphers,null);
+  assert.equal(seen.some(s=>s.includes("'USAGE'")),true,'Must check effective USAGE privilege rather than MEMBER');
   assert.equal(seen.some(s=>s.includes('ssl_min_protocol_version')||s.includes('ssl_max_protocol_version')||s.includes('ssl_ciphers')),false);
 });

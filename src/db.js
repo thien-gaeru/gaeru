@@ -136,7 +136,7 @@ async function inspectDatabaseTls(pool, config = {}) {
     } catch {}
     let canReadPrivilegedSettings = true;
     try {
-      const roleRow = (await connection.query("SELECT pg_has_role(current_user, 'pg_read_all_settings', 'MEMBER') AS can_read")).rows[0];
+      const roleRow = (await connection.query("SELECT pg_has_role(current_user, 'pg_read_all_settings', 'USAGE') AS can_read")).rows[0];
       if (roleRow && typeof roleRow.can_read === "boolean") {
         canReadPrivilegedSettings = roleRow.can_read;
       }

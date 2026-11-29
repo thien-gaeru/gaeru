@@ -28,14 +28,34 @@ RELEASE_DIR="/storage/releases/$TARGET_SHA"
 DEPLOY_LOCK="/run/gaeru-deploy.lock"
 OLD_LIST="/tmp/.gaeru-rb-old-files.$$"
 NEW_LIST="/tmp/.gaeru-rb-new-files.$$"
+NPM_STAGE="/storage/apps/.gaeru-rb-npm-stage.$$"
+CACHE_STAGE="/storage/apps/.gaeru-rb-cache-stage.$$"
+OLD_NM=""
+ROLLBACK_SUCCEEDED=0
 LOCK_OWNED=0
 
 cleanup() {
+  local exit_rc=$?
   rm -f -- "$OLD_LIST" "$NEW_LIST"
-  rm -rf -- "/storage/apps/.gaeru-rb-npm-stage.$$" "/storage/apps/.gaeru-rb-nm-old.$$" 2>/dev/null || true
+  rm -rf -- "$NPM_STAGE" "$CACHE_STAGE" 2>/dev/null || true
+  if [ "$ROLLBACK_SUCCEEDED" -eq 1 ]; then
+    [ -n "${OLD_NM:-}" ] && rm -rf -- "$OLD_NM" 2>/dev/null || true
+  elif [ -n "${OLD_NM:-}" ] && [ -d "$OLD_NM" ]; then
+    # Preserve or restore last-known-working node_modules on ANY failure (PA-OPS-01)
+    if [ ! -e "$APP_DIR/node_modules" ]; then
+      if mv "$OLD_NM" "$APP_DIR/node_modules"; then
+        echo "RECOVERY: Restored previous working node_modules from $OLD_NM" >&2
+      else
+        echo "WARNING: Failed to restore node_modules; preserved backup at $OLD_NM for manual recovery" >&2
+      fi
+    else
+      echo "WARNING: Rollback did not complete; preserved previous working node_modules backup at $OLD_NM" >&2
+    fi
+  fi
   if [ "$LOCK_OWNED" -eq 1 ]; then
     rm -f -- "$DEPLOY_LOCK" 2>/dev/null || true
   fi
+  return "$exit_rc"
 }
 trap cleanup EXIT INT TERM
 
@@ -124,24 +144,28 @@ NEW_MASTER_SHA=$(sha256sum "$APP_DIR/src/cluster-master.js" 2>/dev/null | awk '{
 NEW_CLUSTER_SHA=$(sha256sum "$APP_DIR/src/cluster.js" 2>/dev/null | awk '{print $1}' || true)
 NEW_LOCK_SHA=$(sha256sum "$APP_DIR/package-lock.json" 2>/dev/null | awk '{print $1}' || true)
 
-# Reconcile production node_modules strictly with target package-lock.json (OPS-01)
+# Reconcile production node_modules strictly with target package-lock.json (OPS-01 / PA-OPS-01)
 LOCK_STAMP="$APP_DIR/node_modules/.gaeru-lock-sha256"
 INSTALLED_LOCK_SHA=$(cat "$LOCK_STAMP" 2>/dev/null || true)
 if [ -n "$NEW_LOCK_SHA" ] && { [ "$OLD_LOCK_SHA" != "$NEW_LOCK_SHA" ] || [ "$INSTALLED_LOCK_SHA" != "$NEW_LOCK_SHA" ]; }; then
   echo "Reconciling node_modules for target lock SHA $NEW_LOCK_SHA..."
   NM_CACHE="/storage/releases/.node_modules_cache/$NEW_LOCK_SHA"
   if [ -d "$NM_CACHE" ] && [ ! -L "$NM_CACHE" ]; then
+    # Stage & verify cache copy BEFORE touching active node_modules (PA-OPS-01)
+    rm -rf "$CACHE_STAGE"
+    cp -a "$NM_CACHE" "$CACHE_STAGE"
+    if [ "$(cat "$CACHE_STAGE/.gaeru-lock-sha256" 2>/dev/null || true)" != "$NEW_LOCK_SHA" ]; then
+      echo "ERROR: Cached node_modules stamp does not match target package-lock.json ($NEW_LOCK_SHA)" >&2
+      exit 1
+    fi
     OLD_NM="/storage/apps/.gaeru-rb-nm-old.$$"
     rm -rf "$OLD_NM"
     [ -d "$APP_DIR/node_modules" ] && mv "$APP_DIR/node_modules" "$OLD_NM"
-    cp -a "$NM_CACHE" "$APP_DIR/node_modules"
-    rm -rf "$OLD_NM"
+    mv "$CACHE_STAGE" "$APP_DIR/node_modules"
   else
     [ -f "$APP_DIR/package.json" ] || { echo "ERROR: Cannot reconcile dependencies without package.json matching lock SHA $NEW_LOCK_SHA" >&2; exit 1; }
     /usr/local/sbin/ubuntu-mount.sh 2>/dev/null || true
-    NPM_STAGE="/storage/apps/.gaeru-rb-npm-stage.$$"
-    OLD_NM="/storage/apps/.gaeru-rb-nm-old.$$"
-    rm -rf "$NPM_STAGE" "$OLD_NM"
+    rm -rf "$NPM_STAGE"
     mkdir -p "$NPM_STAGE"
     cp -f "$APP_DIR/package.json" "$APP_DIR/package-lock.json" "$NPM_STAGE/"
     chown -R www-data:www-data "$NPM_STAGE" 2>/dev/null || true
@@ -149,9 +173,11 @@ if [ -n "$NEW_LOCK_SHA" ] && { [ "$OLD_LOCK_SHA" != "$NEW_LOCK_SHA" ] || [ "$INS
       bash -euo pipefail -c "cd '$NPM_STAGE' && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && node -e \"require('express'); require('pg');\""
     printf '%s\n' "$NEW_LOCK_SHA" > "$NPM_STAGE/node_modules/.gaeru-lock-sha256"
     chown www-data:www-data "$NPM_STAGE/node_modules/.gaeru-lock-sha256" 2>/dev/null || true
+    OLD_NM="/storage/apps/.gaeru-rb-nm-old.$$"
+    rm -rf "$OLD_NM"
     [ -d "$APP_DIR/node_modules" ] && mv "$APP_DIR/node_modules" "$OLD_NM"
     mv "$NPM_STAGE/node_modules" "$APP_DIR/node_modules"
-    rm -rf "$OLD_NM" "$NPM_STAGE"
+    rm -rf "$NPM_STAGE"
   fi
   if [ "$(cat "$LOCK_STAMP" 2>/dev/null || true)" != "$NEW_LOCK_SHA" ]; then
     echo "ERROR: node_modules lock stamp does not match target package-lock.json ($NEW_LOCK_SHA)" >&2
@@ -239,6 +265,7 @@ for i in $(seq 1 20); do
   BODY=$(curl -fsS --max-time 3 http://127.0.0.1:3000/api/health 2>/dev/null || true)
   CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:3000/readyz 2>/dev/null || echo 000)
   if [ "$CODE" = "200" ] && [ -n "$BODY" ] && printf '%s' "$BODY" | run_mi6_node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); process.exit(d && d.status === "ok" ? 0 : 1);' 2>/dev/null; then
+    ROLLBACK_SUCCEEDED=1
     echo "ROLLBACK_VERIFIED=$TARGET_SHA readyz=200"
     exit 0
   fi

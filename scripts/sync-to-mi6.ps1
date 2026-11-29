@@ -86,12 +86,88 @@ NEW_LIST="/tmp/.gaeru-new-files.$$"
 DEPLOY_LOCK="/run/gaeru-deploy.lock"
 
 LOCK_OWNED=0
+CUTOVER_STARTED=0
+DEPLOY_SUCCEEDED=0
+ROLLBACK_DONE=0
+OLD_NM=""
+NPM_STAGE="/storage/apps/.gaeru-npm-stage.$$"
+PREV_BACKUP_TAR=""
+PREV_NODE_CONF=""
+PREV_RELEASE_LINK=""
+
+rollback_release() {
+  if [ "${ROLLBACK_DONE:-0}" -eq 1 ]; then
+    return 0
+  fi
+  ROLLBACK_DONE=1
+  echo "ROLLBACK: Reverting release after failed cutover/dependency/reload/readiness..." >&2
+  set +e
+  local rb_failed=0
+  if [ -s "${OLD_LIST:-}" ] && [ -s "${NEW_LIST:-}" ]; then
+    comm -23 "$NEW_LIST" "$OLD_LIST" | while IFS= read -r added; do
+      [ -n "$added" ] || continue
+      [ ! -L "$APP_DIR/$added" ] && rm -f -- "$APP_DIR/$added"
+    done
+  fi
+  if [ -n "${PREV_RELEASE_LINK:-}" ] && [ -d "$PREV_RELEASE_LINK" ] && [ ! -L "$PREV_RELEASE_LINK" ]; then
+    ln -sfn "$PREV_RELEASE_LINK" "$APP_DIR/current" || rb_failed=1
+    rm -rf "$APP_DIR/.git" || rb_failed=1
+    tar -C "$PREV_RELEASE_LINK" -cf - .git | tar --no-same-owner -C "$APP_DIR" -xf - || rb_failed=1
+    git -C "$PREV_RELEASE_LINK" ls-files -z | tar -C "$PREV_RELEASE_LINK" --null --no-recursion -T - -cf - | tar --no-same-owner --unlink-first -C "$APP_DIR" -xf - || rb_failed=1
+  elif [ -f "${PREV_BACKUP_TAR:-}" ]; then
+    tar --no-same-owner -xzf "$PREV_BACKUP_TAR" -C "$APP_DIR" || rb_failed=1
+  fi
+  if [ -n "${OLD_NM:-}" ] && [ -d "$OLD_NM" ]; then
+    rm -rf "$APP_DIR/node_modules"
+    if ! mv "$OLD_NM" "$APP_DIR/node_modules"; then
+      echo "ERROR: Rollback could not restore $OLD_NM to $APP_DIR/node_modules; backup preserved at $OLD_NM" >&2
+      rb_failed=1
+    fi
+  fi
+  if [ -n "${PREV_NODE_CONF:-}" ] && [ -f "$PREV_NODE_CONF" ]; then
+    cp -f "$PREV_NODE_CONF" /etc/init/node-app.conf || rb_failed=1
+    chown root:root /etc/init/node-app.conf 2>/dev/null || true
+    chmod 0644 /etc/init/node-app.conf 2>/dev/null || true
+  fi
+  local cur_master
+  cur_master=$(pgrep -f 'node src/cluster(-master)?\.js' | head -n 1 || true)
+  if [ -z "$cur_master" ] || \
+     [ "${OLD_NODE_CONF_SHA:-}" != "${NEW_NODE_CONF_SHA:-}" ] || \
+     [ "${OLD_MASTER_SHA:-}" != "${NEW_MASTER_SHA:-}" ] || \
+     [ "${OLD_CLUSTER_SHA:-}" != "${NEW_CLUSTER_SHA:-}" ]; then
+    initctl stop node-app APP=gaeru 2>/dev/null || true
+    pkill -f '/storage/apps/gaeru/src/' 2>/dev/null || true
+    sleep 1
+    initctl start node-app APP=gaeru 2>/dev/null || rb_failed=1
+  else
+    kill -HUP "$cur_master" 2>/dev/null || true
+  fi
+  if [ "$rb_failed" -ne 0 ]; then
+    echo "ERROR: Automatic rollback completed with warnings; manual verification required." >&2
+  fi
+  return "$rb_failed"
+}
+
 cleanup() {
+  local exit_rc=$?
+  if [ "$exit_rc" -ne 0 ] && [ "${CUTOVER_STARTED:-0}" -eq 1 ] && [ "${DEPLOY_SUCCEEDED:-0}" -ne 1 ]; then
+    rollback_release || true
+  fi
   rm -f -- "$CODE_TAR" "$GIT_TAR" "$OLD_LIST" "$NEW_LIST" "${PREV_NODE_CONF:-}"
-  rm -rf -- "/storage/apps/.gaeru-npm-stage.$$" "/storage/apps/.gaeru-node-modules-old.$$" "$APP_DIR/.node_modules_old.$$" 2>/dev/null || true
+  rm -rf -- "$NPM_STAGE" "$APP_DIR/.node_modules_old.$$" 2>/dev/null || true
+  if [ "${DEPLOY_SUCCEEDED:-0}" -eq 1 ]; then
+    rm -rf -- "${PREV_BACKUP_TAR:-}" "${OLD_NM:-}" "/storage/apps/.gaeru-node-modules-old.$$" 2>/dev/null || true
+  elif [ -n "${OLD_NM:-}" ] && [ -d "$OLD_NM" ]; then
+    if [ ! -e "$APP_DIR/node_modules" ]; then
+      mv "$OLD_NM" "$APP_DIR/node_modules" 2>/dev/null || echo "WARNING: Preserved previous node_modules backup at $OLD_NM" >&2
+    else
+      echo "WARNING: Preserved previous node_modules backup at $OLD_NM" >&2
+    fi
+  fi
   if [ "$LOCK_OWNED" -eq 1 ]; then
     rm -f -- "$DEPLOY_LOCK"
   fi
+  return "$exit_rc"
 }
 trap cleanup EXIT INT TERM
 exec 9>"$DEPLOY_LOCK"
@@ -154,8 +230,37 @@ if [ -n "$PREV_RELEASE_LINK" ] && [ -d "$PREV_RELEASE_LINK/.git" ] && [ "${PREV_
 else
   : > "$OLD_LIST"
 fi
+git -C "$RELEASE_DIR" ls-files | sort > "$NEW_LIST"
+
+# #06: Stage production node_modules strictly against target package-lock.json BEFORE mutating live APP_DIR (OPS-02)
+NEW_LOCK_SHA=$(sha256sum "$RELEASE_DIR/package-lock.json" 2>/dev/null | awk '{print $1}' || true)
+LOCK_STAMP="$APP_DIR/node_modules/.gaeru-lock-sha256"
+NEED_NPM_CI=0
+if [ ! -d "$APP_DIR/node_modules/express" ] || [ "$OLD_LOCK_SHA" != "$NEW_LOCK_SHA" ]; then
+  NEED_NPM_CI=1
+elif [ -f "$LOCK_STAMP" ] && [ "$(cat "$LOCK_STAMP" 2>/dev/null || true)" != "$NEW_LOCK_SHA" ]; then
+  NEED_NPM_CI=1
+fi
+if [ "$NEED_NPM_CI" -eq 1 ]; then
+  echo "Staging production node_modules (npm ci --omit=dev) in sibling directory BEFORE live cutover for lock SHA $NEW_LOCK_SHA..."
+  /usr/local/sbin/ubuntu-mount.sh 2>/dev/null || true
+  NPM_STAGE="/storage/apps/.gaeru-npm-stage.$$"
+  rm -rf "$NPM_STAGE"
+  mkdir -p "$NPM_STAGE"
+  cp -f "$RELEASE_DIR/package.json" "$RELEASE_DIR/package-lock.json" "$NPM_STAGE/"
+  chown -R www-data:www-data "$NPM_STAGE"
+  env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+    bash -euo pipefail -c "cd '$NPM_STAGE' && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && node -e \"require('express'); require('pg');\""
+  printf '%s\n' "$NEW_LOCK_SHA" > "$NPM_STAGE/node_modules/.gaeru-lock-sha256"
+  chown www-data:www-data "$NPM_STAGE/node_modules/.gaeru-lock-sha256" 2>/dev/null || true
+fi
+
 if [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ]; then
   tar --exclude='node_modules' --exclude='media' --exclude='logs' --exclude='.env' --exclude='app.env' -czf "$PREV_BACKUP_TAR" -C "$APP_DIR" . 2>/dev/null || true
+fi
+PREV_NODE_CONF="/tmp/.gaeru-prev-node-app.conf.$$"
+if [ -f /etc/init/node-app.conf ]; then
+  cp -f /etc/init/node-app.conf "$PREV_NODE_CONF"
 fi
 
 # Sync verified root-owned release contents into APP_DIR without running root git inside www-data dir or following symlinks
@@ -163,6 +268,7 @@ if [ -L "$APP_DIR" ]; then
   echo "ERROR: $APP_DIR must not be an unverified symlink" >&2
   exit 1
 fi
+CUTOVER_STARTED=1
 ln -sfn "$RELEASE_DIR" "$APP_DIR/current"
 rm -rf "$APP_DIR/.git"
 tar -C "$RELEASE_DIR" -cf - .git | tar --no-same-owner -C "$APP_DIR" -xf -
@@ -183,7 +289,6 @@ git -C "$RELEASE_DIR" ls-files | sed -n 's|/[^/]*$||p' | sort -u | while IFS= re
 done
 git -C "$RELEASE_DIR" ls-files -z | tar -C "$RELEASE_DIR" --null --no-recursion -T - -cf - | tar --no-same-owner --unlink-first -C "$APP_DIR" -xf -
 
-git -C "$RELEASE_DIR" ls-files | sort > "$NEW_LIST"
 comm -23 "$OLD_LIST" "$NEW_LIST" | while IFS= read -r obsolete; do
   [ -n "$obsolete" ] || continue
   [ ! -L "$APP_DIR/$obsolete" ] && rm -f -- "$APP_DIR/$obsolete"
@@ -231,10 +336,6 @@ for s in "$RELEASE_DIR"/scripts/mi6-backup/gaeru-*.sh; do
   bash -n "/usr/local/sbin/$base"
 done
 
-PREV_NODE_CONF="/tmp/.gaeru-prev-node-app.conf.$$"
-if [ -f /etc/init/node-app.conf ]; then
-  cp -f /etc/init/node-app.conf "$PREV_NODE_CONF"
-fi
 tr -d '\r' < "$RELEASE_DIR/scripts/node-app.conf" > /etc/init/node-app.conf
 chown root:root /etc/init/node-app.conf
 chmod 0644 /etc/init/node-app.conf
@@ -271,28 +372,10 @@ NEW_MASTER_SHA=$(sha256sum "$APP_DIR/src/cluster-master.js" 2>/dev/null | awk '{
 NEW_CLUSTER_SHA=$(sha256sum "$APP_DIR/src/cluster.js" 2>/dev/null | awk '{print $1}' || true)
 NEW_LOCK_SHA=$(sha256sum "$APP_DIR/package-lock.json" 2>/dev/null | awk '{print $1}' || true)
 
-# #06: Keep production node_modules strictly synchronized with package-lock.json on ARM64 Mi 6
-LOCK_STAMP="$APP_DIR/node_modules/.gaeru-lock-sha256"
-NEED_NPM_CI=0
-if [ ! -d "$APP_DIR/node_modules/express" ] || [ "$OLD_LOCK_SHA" != "$NEW_LOCK_SHA" ]; then
-  NEED_NPM_CI=1
-elif [ -f "$LOCK_STAMP" ] && [ "$(cat "$LOCK_STAMP" 2>/dev/null || true)" != "$NEW_LOCK_SHA" ]; then
-  NEED_NPM_CI=1
-fi
-OLD_NM=""
+# Swap pre-staged production node_modules atomically after live cutover (preserving OLD_NM until healthcheck passes)
 if [ "$NEED_NPM_CI" -eq 1 ]; then
-  echo "Staging production node_modules (npm ci --omit=dev) in sibling directory for lock SHA $NEW_LOCK_SHA..."
-  /usr/local/sbin/ubuntu-mount.sh 2>/dev/null || true
-  NPM_STAGE="/storage/apps/.gaeru-npm-stage.$$"
   OLD_NM="/storage/apps/.gaeru-node-modules-old.$$"
-  rm -rf "$NPM_STAGE" "$OLD_NM"
-  mkdir -p "$NPM_STAGE"
-  cp -f "$APP_DIR/package.json" "$APP_DIR/package-lock.json" "$NPM_STAGE/"
-  chown -R www-data:www-data "$NPM_STAGE"
-  env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
-    bash -euo pipefail -c "cd '$NPM_STAGE' && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && node -e \"require('express'); require('pg');\""
-  printf '%s\n' "$NEW_LOCK_SHA" > "$NPM_STAGE/node_modules/.gaeru-lock-sha256"
-  chown www-data:www-data "$NPM_STAGE/node_modules/.gaeru-lock-sha256" 2>/dev/null || true
+  rm -rf "$OLD_NM"
   if [ -d "$APP_DIR/node_modules" ]; then
     mv "$APP_DIR/node_modules" "$OLD_NM"
   fi
@@ -348,46 +431,6 @@ verify_workers_on_release() {
   ' "$RELOAD_STATUS_FILE" "$expected" "$min_seq" "$require_succeeded"
 }
 
-rollback_release() {
-  echo "ROLLBACK: Reverting release after failed reload/readiness..." >&2
-  if [ -s "${OLD_LIST:-}" ] && [ -s "${NEW_LIST:-}" ]; then
-    comm -23 "$NEW_LIST" "$OLD_LIST" | while IFS= read -r added; do
-      [ -n "$added" ] || continue
-      [ ! -L "$APP_DIR/$added" ] && rm -f -- "$APP_DIR/$added"
-    done
-  fi
-  if [ -n "${PREV_RELEASE_LINK:-}" ] && [ -d "$PREV_RELEASE_LINK" ] && [ ! -L "$PREV_RELEASE_LINK" ]; then
-    ln -sfn "$PREV_RELEASE_LINK" "$APP_DIR/current"
-    rm -rf "$APP_DIR/.git"
-    tar -C "$PREV_RELEASE_LINK" -cf - .git | tar --no-same-owner -C "$APP_DIR" -xf -
-    git -C "$PREV_RELEASE_LINK" ls-files -z | tar -C "$PREV_RELEASE_LINK" --null --no-recursion -T - -cf - | tar --no-same-owner --unlink-first -C "$APP_DIR" -xf -
-  elif [ -f "${PREV_BACKUP_TAR:-}" ]; then
-    tar --no-same-owner -xzf "$PREV_BACKUP_TAR" -C "$APP_DIR"
-  fi
-  if [ -n "${OLD_NM:-}" ] && [ -d "$OLD_NM" ]; then
-    rm -rf "$APP_DIR/node_modules"
-    mv "$OLD_NM" "$APP_DIR/node_modules"
-  fi
-  if [ -n "${PREV_NODE_CONF:-}" ] && [ -f "$PREV_NODE_CONF" ]; then
-    cp -f "$PREV_NODE_CONF" /etc/init/node-app.conf
-    chown root:root /etc/init/node-app.conf 2>/dev/null || true
-    chmod 0644 /etc/init/node-app.conf 2>/dev/null || true
-  fi
-  local cur_master
-  cur_master=$(pgrep -f 'node src/cluster(-master)?\.js' | head -n 1 || true)
-  if [ -z "$cur_master" ] || \
-     [ "${OLD_NODE_CONF_SHA:-}" != "${NEW_NODE_CONF_SHA:-}" ] || \
-     [ "${OLD_MASTER_SHA:-}" != "${NEW_MASTER_SHA:-}" ] || \
-     [ "${OLD_CLUSTER_SHA:-}" != "${NEW_CLUSTER_SHA:-}" ]; then
-    initctl stop node-app APP=gaeru 2>/dev/null || true
-    pkill -f '/storage/apps/gaeru/src/' 2>/dev/null || true
-    sleep 1
-    initctl start node-app APP=gaeru 2>/dev/null || true
-  else
-    kill -HUP "$cur_master" 2>/dev/null || true
-  fi
-}
-
 if [ "$RELOAD_MODE" != "skip" ]; then
   MASTER_PID=$(pgrep -f 'node src/cluster(-master)?\.js' | head -n 1 || true)
   if [ "$RELOAD_MODE" = "restart" ] || [ -z "$MASTER_PID" ] || \
@@ -411,7 +454,7 @@ if [ "$RELOAD_MODE" != "skip" ]; then
     initctl start node-app APP=gaeru 2>/dev/null || true
     if ! initctl status node-app APP=gaeru | grep -q 'start/running'; then
       echo "ERROR: node-app (gaeru) failed to enter start/running state" >&2
-      rollback_release
+      rollback_release || true
       exit 1
     fi
     VERIFIED=0
@@ -425,14 +468,22 @@ if [ "$RELOAD_MODE" != "skip" ]; then
     if [ "$VERIFIED" -ne 1 ]; then
       echo "ERROR: Not all restarted workers reported ready on $EXPECTED_SHA" >&2
       [ -f "$RELOAD_STATUS_FILE" ] && cat "$RELOAD_STATUS_FILE" >&2
-      rollback_release
+      rollback_release || true
       exit 1
     fi
   else
     # #07: Track reload sequence and fail deploy if rolling reload rolls back or leaves any stale worker
     PREV_SEQ=$(run_mi6_node -e 'const fs=require("fs"); try{const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); console.log(Number(d.reloadSeq)||0);}catch(_){console.log(0);}' "$RELOAD_STATUS_FILE")
     echo "Triggering zero-downtime rolling reload (SIGHUP -> PID $MASTER_PID, prevSeq=$PREV_SEQ)..."
+    set +e
     kill -HUP "$MASTER_PID"
+    hup_rc=$?
+    set -e
+    if [ "$hup_rc" -ne 0 ]; then
+      echo "ERROR: Failed to send SIGHUP to cluster master PID $MASTER_PID (rc=$hup_rc)" >&2
+      rollback_release || true
+      exit "$hup_rc"
+    fi
     VERIFIED=0
     for attempt in $(seq 1 75); do
       set +e
@@ -445,7 +496,7 @@ if [ "$RELOAD_MODE" != "skip" ]; then
       elif [ "$rc" -eq 4 ] || [ "$rc" -eq 5 ]; then
         echo "ERROR: Rolling reload did not cleanly upgrade all workers to $EXPECTED_SHA (rc=$rc)" >&2
         [ -f "$RELOAD_STATUS_FILE" ] && cat "$RELOAD_STATUS_FILE" >&2
-        rollback_release
+        rollback_release || true
         exit 1
       fi
       sleep 2
@@ -453,7 +504,7 @@ if [ "$RELOAD_MODE" != "skip" ]; then
     if [ "$VERIFIED" -ne 1 ]; then
       echo "ERROR: Timed out waiting for all workers to finish rolling reload onto $EXPECTED_SHA" >&2
       [ -f "$RELOAD_STATUS_FILE" ] && cat "$RELOAD_STATUS_FILE" >&2
-      rollback_release
+      rollback_release || true
       exit 1
     fi
   fi
@@ -471,11 +522,12 @@ if [ "$RELOAD_MODE" != "skip" ]; then
   done
   if [ "$HEALTH_OK" -ne 1 ]; then
     echo "ERROR: http://127.0.0.1:3000/api/health or /readyz failed after reload" >&2
-    rollback_release
+    rollback_release || true
     exit 1
   fi
-  rm -rf -- "${PREV_BACKUP_TAR:-}" "${OLD_NM:-}" "${PREV_NODE_CONF:-}" 2>/dev/null || true
 fi
+DEPLOY_SUCCEEDED=1
+rm -rf -- "${PREV_BACKUP_TAR:-}" "${OLD_NM:-}" "${PREV_NODE_CONF:-}" 2>/dev/null || true
 
 sync_host_file() {
   local src="$1" dst="$2" mode="$3" svc="${4:-}"
