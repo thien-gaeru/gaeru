@@ -15,7 +15,7 @@ REMOTE_NAME="gdrive"
 REMOTE_ROOT="${REMOTE_NAME}:GAERU_Backups"
 LOG_FILE="/var/log/gaeru-gdrive-sync.log"
 STATUS_FILE="/var/lib/gaeru-gdrive-sync-status.json"
-REMOTE_RETENTION_AGE="60d"
+REMOTE_RETENTION_AGE="${REMOTE_RETENTION_AGE:-48h}"
 
 log() {
   local msg="[$(date -Is)] [GDRIVE-SYNC] $*"
@@ -212,7 +212,17 @@ sync_pg() {
 prune_remote_subdir() {
   local subdir="$1"
   shift || true
-  run_rclone delete "${REMOTE_ROOT}/${subdir}" --min-age "$REMOTE_RETENTION_AGE" "$@" || true
+  run_rclone delete "${REMOTE_ROOT}/${subdir}" \
+    --min-age "$REMOTE_RETENTION_AGE" \
+    --drive-use-trash=false \
+    "${COMMON_FLAGS[@]}" \
+    "$@" || true
+  # Permanently purge any previously trashed expired backups strictly inside GAERU_Backups/<subdir>
+  run_rclone delete "${REMOTE_ROOT}/${subdir}" \
+    --drive-trashed-only \
+    --drive-use-trash=false \
+    --min-age "$REMOTE_RETENTION_AGE" \
+    "${COMMON_FLAGS[@]}" || true
 }
 
 sync_media() {
@@ -278,6 +288,8 @@ cat > "$STATUS_TMP" <<EOF
   "last_sync_utc": "$STAMP_UTC",
   "mode": "$MODE",
   "remote": "$REMOTE_ROOT",
+  "remote_retention_age": "$REMOTE_RETENTION_AGE",
+  "permanent_delete": true,
   "encrypted_only": true,
   "status": "$SYNC_STATUS",
   "warnings": $WARNINGS_JSON

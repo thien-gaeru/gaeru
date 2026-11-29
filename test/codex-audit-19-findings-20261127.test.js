@@ -737,6 +737,9 @@ test('#03, #06, #08, #17, #19: Backup/restore/deploy scripts & .gitattributes ha
   // #03: gdrive-sync checks content integrity via rclone check before pruning and preserves remote backups on empty source
   const gdriveSync = fs.readFileSync(path.join(ROOT, 'scripts/mi6-backup/gaeru-gdrive-sync.sh'), 'utf8');
   assert.ok(!gdriveSync.includes('\r'), 'gaeru-gdrive-sync.sh must stay pure LF');
+  assert.match(gdriveSync, /REMOTE_RETENTION_AGE="\$\{REMOTE_RETENTION_AGE:-48h\}"/);
+  assert.match(gdriveSync, /--drive-use-trash=false/);
+  assert.match(gdriveSync, /--drive-trashed-only/);
   assert.match(gdriveSync, /run_rclone check "\$src_chroot" "\$\{REMOTE_ROOT\}\/\$\{subdir\}"/);
   assert.match(gdriveSync, /SYNC_STATUS="missing_backup"/);
   assert.match(gdriveSync, /prune_remote_subdir "media" --filter "- \$\{newest_base\}" --filter "- \$\{newest_base\}\.sha256"/);

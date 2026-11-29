@@ -1655,7 +1655,8 @@ on('GET', '/api/backups/status', async () => {
     retention: {
       mi6Hours: 48,
       pcDays: 30,
-      gdriveDays: 60,
+      gdriveHours: 48,
+      gdriveDays: 2,
       pgCount: pgStats.count,
       pgBytes: pgStats.bytes,
       mediaCount: mediaStats.count,

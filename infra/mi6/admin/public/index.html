@@ -202,7 +202,7 @@ canvas{width:100%;height:60px}
       <button class="btn" data-backup="prune">🧹 Dọn bản cũ (&gt;48h)</button>
       <button class="btn" data-backup="verify">🛡 Kiểm tra toàn vẹn GPG</button>
     </div>
-    <div id="bk-policy" class="sm mut" style="margin-bottom:10px">Chính sách lưu trữ: Mi 6 tự xoá bản cũ sau <b>48 giờ</b> (luôn giữ bản mới nhất) · PC giữ <b>30 ngày</b> · Google Drive giữ <b>60 ngày</b>.</div>
+    <div id="bk-policy" class="sm mut" style="margin-bottom:10px">Chính sách lưu trữ: Mi 6 tự xoá bản cũ sau <b>48 giờ</b> (luôn giữ bản mới nhất) · PC giữ <b>30 ngày</b> · Google Drive tự xoá sạch bản cũ sau <b>48 giờ</b> (luôn giữ bản mới nhất).</div>
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
       <div class="card" style="background:#0e1626;padding:12px"><h3>PostgreSQL (.dump.gpg)</h3><div id="bk-pg" class="sm mut">Đang tải…</div></div>
       <div class="card" style="background:#0e1626;padding:12px"><h3>Media &amp; Config (.tar.gz.gpg)</h3><div id="bk-media" class="sm mut">Đang tải…</div></div>
@@ -628,7 +628,7 @@ async function loadBackups() {
   const rt = b.retention || {};
   const lp = rt.lastPrune || {};
   const pruneTxt = lp.lastRunUtc ? ` • Dọn gần nhất: <b>${new Date(lp.lastRunUtc).toLocaleString('vi-VN')}</b> (đã xoá PG=${Number(lp.lastRemovedPg || 0)}, Media=${Number(lp.lastRemovedMedia || 0)})` : '';
-  $('#bk-policy').innerHTML = `Chính sách lưu trữ: Mi 6 tự xoá sau <b>${Number(rt.mi6Hours || 48)} giờ</b> (đang giữ ${fmtB(rt.pgBytes || 0)} PG + ${fmtB(rt.mediaBytes || 0)} Media) • PC giữ <b>${Number(rt.pcDays || 30)} ngày</b> • Google Drive giữ <b>${Number(rt.gdriveDays || 60)} ngày</b>${pruneTxt}`;
+  $('#bk-policy').innerHTML = `Chính sách lưu trữ: Mi 6 tự xoá sau <b>${Number(rt.mi6Hours || 48)} giờ</b> (đang giữ ${fmtB(rt.pgBytes || 0)} PG + ${fmtB(rt.mediaBytes || 0)} Media) • PC giữ <b>${Number(rt.pcDays || 30)} ngày</b> • Google Drive tự xoá sạch sau <b>${Number(rt.gdriveHours || 48)} giờ</b>${pruneTxt}`;
 }
 async function runBackup(mode) {
   const out = $('#bk-out');
