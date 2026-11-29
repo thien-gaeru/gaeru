@@ -16,7 +16,7 @@ test('admin upload owns its temporary file until the writer closes on success an
   const target = path.join(fixture, 'target.txt');
   const previousEnv = process.env.ADMIN_DATA_DIR;
   process.env.ADMIN_DATA_DIR = fixture;
-  const original = Object.fromEntries(['open', 'write', 'writev', 'createWriteStream', 'unlinkSync', 'renameSync'].map(key => [key, fs[key]]));
+  const original = Object.fromEntries(['open', 'write', 'writev', 'createWriteStream', 'unlinkSync', 'renameSync', 'chmodSync', 'chownSync'].map(key => [key, fs[key]]));
   const originalRandomUUID = crypto.randomUUID;
   const processListeners = Object.fromEntries(['unhandledRejection', 'uncaughtException'].map(event => [event, process.listeners(event)]));
   const writers = [], opens = [], unlinkChecks = [], renameChecks = [], subprocessCalls = [];
@@ -94,7 +94,7 @@ test('admin upload owns its temporary file until the writer closes on success an
   fs.createWriteStream = function(file, options) {
     const stream = original.createWriteStream.call(fs, file, options);
     if (!isUpload(file)) return stream;
-    const record = { file, stream, fd: null, fdClosed: false, backpressure: 0 };
+    const record = { file, stream, fd: null, fdClosed: false, tempMode: null, backpressure: 0 };
     writers.push(record);
     const write = stream.write;
     stream.write = function(...args) {
@@ -102,7 +102,7 @@ test('admin upload owns its temporary file until the writer closes on success an
       if (!accepted) record.backpressure += 1;
       return accepted;
     };
-    stream.once('open', fd => { record.fd = fd; });
+    stream.once('open', fd => { record.fd = fd; record.tempMode = fs.fstatSync(fd).mode & 0o777; });
     stream.once('close', () => {
       if (record.fd !== null) {
         try { fs.fstatSync(record.fd); } catch (error) { record.fdClosed = error.code === 'EBADF'; }
@@ -115,8 +115,15 @@ test('admin upload owns its temporary file until the writer closes on success an
     if (isUpload(file)) unlinkChecks.push({ file, closed: writers.filter(record => record.file === file).every(record => record.stream.closed) });
     return original.unlinkSync.call(fs, file);
   };
+  for (const [key, failureBehavior] of [['chmodSync', 'mode_error'], ['chownSync', 'ownership_error']]) {
+    fs[key] = function(file, ...args) {
+      if (isUpload(file) && behavior === failureBehavior) throw Object.assign(new Error(`fixture ${key} failure`), { code: 'EPERM' });
+      return original[key].call(fs, file, ...args);
+    };
+  }
   fs.renameSync = function(from, to) {
     if (isUpload(from)) renameChecks.push({ file: from, closed: writers.filter(record => record.file === from).every(record => record.stream.closed) });
+    if (isUpload(from) && behavior === 'rename_error') throw Object.assign(new Error('fixture rename failure'), { code: 'EACCES' });
     return original.renameSync.call(fs, from, to);
   };
 
@@ -242,6 +249,7 @@ test('admin upload owns its temporary file until the writer closes on success an
   });
 
   await t.test('successful replacement preserves the existing mode and publishes exact bytes after close', async () => {
+    behavior = 'success';
     seedTarget();
     fs.chmodSync(target, 0o640);
     const before = fs.statSync(target);
@@ -255,8 +263,30 @@ test('admin upload owns its temporary file until the writer closes on success an
     assert.equal(after.gid, before.gid);
   });
 
+  for (const [caseBehavior, operation] of [['mode_error', 'chmodSync'], ['ownership_error', 'chownSync'], ['rename_error', 'rename']]) {
+    await t.test(`a ${operation} failure cleans the temporary file and preserves the existing target`, async () => {
+      behavior = caseBehavior;
+      seedTarget();
+      const before = fs.statSync(target);
+      const result = await upload(4096);
+      assert.equal(result.status, 500);
+      assert.match(result.body.error, new RegExp(`fixture ${operation} failure`));
+      await assertClean();
+      assert.deepEqual(fs.readFileSync(target), preserved);
+      const after = fs.statSync(target);
+      assert.equal(after.mode, before.mode);
+      assert.equal(after.uid, before.uid);
+      assert.equal(after.gid, before.gid);
+    });
+  }
+
   await t.test('successful creation uses a private exclusive temporary file', async () => {
+    behavior = 'success';
     original.unlinkSync.call(fs, target);
+    const legacy = path.join(fixture, 'legacy-new.txt');
+    fs.writeFileSync(legacy, 'legacy default creation permissions');
+    const legacyMode = fs.statSync(legacy).mode & 0o777;
+    original.unlinkSync.call(fs, legacy);
     const result = await upload(1234, 0x62);
     assert.deepEqual(result, { status: 200, body: { ok: true, size: 1234 } });
     await assertClean();
@@ -267,7 +297,11 @@ test('admin upload owns its temporary file until the writer closes on success an
       assert.equal(open.mode, 0o600);
       assert.match(path.basename(open.file), /^target\.txt\.upload\.[0-9a-f-]{36}$/);
     }
-    if (process.platform !== 'win32') assert.equal(fs.statSync(target).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(target).mode & 0o777, legacyMode, 'Promotion must preserve legacy default new-file permissions');
+    if (process.platform !== 'win32') {
+      assert.equal(legacyMode, 0o666 & ~process.umask());
+      assert.equal(writers.at(-1).tempMode, 0o600, 'The unfinished temporary upload must remain private');
+    }
   });
 
   await t.test('an exclusive-create collision never deletes a temporary file owned by somebody else', async () => {

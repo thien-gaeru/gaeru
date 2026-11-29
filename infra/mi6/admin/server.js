@@ -1939,7 +1939,9 @@ const server = http.createServer(async (req, res) => {
       try {
         await closed;
         if (failure) throw failure;
-        applyFileOpts(tmp, statPreserveOpts(f));
+        const fileOpts = { mode: 0o666 & ~process.umask(), ...statPreserveOpts(f) };
+        if (fileOpts.uid !== undefined && fileOpts.gid !== undefined) fs.chownSync(tmp, fileOpts.uid, fileOpts.gid);
+        fs.chmodSync(tmp, fileOpts.mode);
         fs.renameSync(tmp, f);
         created = false;
         json(res, 200, { ok: true, size: uploaded }, req);
