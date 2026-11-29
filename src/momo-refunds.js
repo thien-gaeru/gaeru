@@ -72,7 +72,7 @@ const UNSETTLED_MOMO_REFUND_STATUSES = Object.freeze(['pending_provider', 'pendi
 async function getOrderRefundLedger(client, order, { lock = false, receivedVnd = null } = {}) {
   const existingRefunds = (await client.query(
     `SELECT id, status, amount_vnd, COALESCE(loyalty_clawback_vnd, 0)::bigint AS loyalty_clawback_vnd
-     FROM momo_refunds WHERE order_id = $1${lock ? ' FOR UPDATE' : ''}`,
+     FROM momo_refunds WHERE order_id = $1 ORDER BY id ASC${lock ? ' FOR UPDATE' : ''}`,
     [order.id]
   )).rows;
   const succeededMomoVnd = existingRefunds
@@ -367,6 +367,9 @@ async function initiateMomoRefund(pool, config, {
 
   // Phase 3: Persist authoritative outcome without clobbering concurrent query/reconciliation finalization
   const finalRefund = await withTransaction(pool, async (client) => {
+    // Enforce canonical global lock order (orders -> momo_refunds) to prevent 40P01 deadlocks with RMA/order workflows.
+    await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [phase1.orderId]);
+
     const nextStatus = providerOutcome ? providerOutcome.state : 'ambiguous';
     const nextResultCode = providerOutcome ? String(providerOutcome.resultCode) : (transportError?.code || 'PAYMENT_NETWORK_ERROR');
     const nextMessage = providerOutcome ? providerOutcome.message : 'Chưa nhận được phản hồi dứt khoát từ MoMo.';
@@ -466,6 +469,8 @@ async function queryMomoRefundStatus(pool, config, refundId, { actor = null, fet
     if (!sameMerchant(current.data, record.data)) {
       throw fail('Cấu hình merchant MoMo vừa thay đổi trong lúc tra cứu hoàn tiền.', 409, { code: 'PAYMENT_CONFIGURATION_CHANGED' });
     }
+    // Enforce canonical global lock order (orders -> momo_refunds) to prevent 40P01 deadlocks with RMA/order workflows.
+    await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [existing.order_id]);
     const locked = (await client.query('SELECT * FROM momo_refunds WHERE id = $1 FOR UPDATE', [refundId])).rows[0];
     if (!locked) throw fail('Không tìm thấy lệnh hoàn tiền MoMo.', 404);
     if (locked.status === 'succeeded') return formatRefundRow(locked);

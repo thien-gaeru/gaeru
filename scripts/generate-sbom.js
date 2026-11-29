@@ -35,6 +35,18 @@ function buildPurl(name, version) {
   return `pkg:npm/${encoded}@${encodeURIComponent(version)}`;
 }
 
+function formatCycloneDxLicense(rawLicense) {
+  const val = String(rawLicense || '').trim();
+  if (!val) return null;
+  if (/[()]/.test(val) || /\s+(?:AND|OR|WITH)\s+/i.test(val)) {
+    return { expression: val };
+  }
+  if (/^SEE LICENSE\b/i.test(val) || /^UNLICENSED$/i.test(val) || /^CUSTOM$/i.test(val) || /\s/.test(val)) {
+    return { license: { name: val } };
+  }
+  return { license: { id: val } };
+}
+
 function collectLockfileComponents(lockRel, scopeTag) {
   const full = path.join(ROOT, lockRel);
   if (!fs.existsSync(full)) return [];
@@ -61,7 +73,8 @@ function collectLockfileComponents(lockRel, scopeTag) {
       ]
     };
     if (meta.license) {
-      comp.licenses = [{ license: { id: String(meta.license) } }];
+      const lic = formatCycloneDxLicense(meta.license);
+      if (lic) comp.licenses = [lic];
     }
     if (hashes.length) comp.hashes = hashes;
     list.push(comp);
@@ -124,4 +137,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { generateSbom };
+module.exports = { generateSbom, formatCycloneDxLicense };

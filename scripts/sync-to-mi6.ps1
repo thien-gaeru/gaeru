@@ -87,8 +87,8 @@ DEPLOY_LOCK="/run/gaeru-deploy.lock"
 
 LOCK_OWNED=0
 cleanup() {
-  rm -f -- "$CODE_TAR" "$GIT_TAR" "$OLD_LIST" "$NEW_LIST"
-  rm -rf -- "/storage/apps/.gaeru-npm-stage.$$" "$APP_DIR/.node_modules_old.$$" 2>/dev/null || true
+  rm -f -- "$CODE_TAR" "$GIT_TAR" "$OLD_LIST" "$NEW_LIST" "${PREV_NODE_CONF:-}"
+  rm -rf -- "/storage/apps/.gaeru-npm-stage.$$" "/storage/apps/.gaeru-node-modules-old.$$" "$APP_DIR/.node_modules_old.$$" 2>/dev/null || true
   if [ "$LOCK_OWNED" -eq 1 ]; then
     rm -f -- "$DEPLOY_LOCK"
   fi
@@ -231,6 +231,10 @@ for s in "$RELEASE_DIR"/scripts/mi6-backup/gaeru-*.sh; do
   bash -n "/usr/local/sbin/$base"
 done
 
+PREV_NODE_CONF="/tmp/.gaeru-prev-node-app.conf.$$"
+if [ -f /etc/init/node-app.conf ]; then
+  cp -f /etc/init/node-app.conf "$PREV_NODE_CONF"
+fi
 tr -d '\r' < "$RELEASE_DIR/scripts/node-app.conf" > /etc/init/node-app.conf
 chown root:root /etc/init/node-app.conf
 chmod 0644 /etc/init/node-app.conf
@@ -275,11 +279,12 @@ if [ ! -d "$APP_DIR/node_modules/express" ] || [ "$OLD_LOCK_SHA" != "$NEW_LOCK_S
 elif [ -f "$LOCK_STAMP" ] && [ "$(cat "$LOCK_STAMP" 2>/dev/null || true)" != "$NEW_LOCK_SHA" ]; then
   NEED_NPM_CI=1
 fi
+OLD_NM=""
 if [ "$NEED_NPM_CI" -eq 1 ]; then
   echo "Staging production node_modules (npm ci --omit=dev) in sibling directory for lock SHA $NEW_LOCK_SHA..."
   /usr/local/sbin/ubuntu-mount.sh 2>/dev/null || true
   NPM_STAGE="/storage/apps/.gaeru-npm-stage.$$"
-  OLD_NM="$APP_DIR/.node_modules_old.$$"
+  OLD_NM="/storage/apps/.gaeru-node-modules-old.$$"
   rm -rf "$NPM_STAGE" "$OLD_NM"
   mkdir -p "$NPM_STAGE"
   cp -f "$APP_DIR/package.json" "$APP_DIR/package-lock.json" "$NPM_STAGE/"
@@ -292,7 +297,7 @@ if [ "$NEED_NPM_CI" -eq 1 ]; then
     mv "$APP_DIR/node_modules" "$OLD_NM"
   fi
   mv "$NPM_STAGE/node_modules" "$APP_DIR/node_modules"
-  rm -rf "$OLD_NM" "$NPM_STAGE"
+  rm -rf "$NPM_STAGE"
 fi
 if [ -d "$APP_DIR/node_modules" ] && [ -n "$NEW_LOCK_SHA" ]; then
   printf '%s\n' "$NEW_LOCK_SHA" > "$LOCK_STAMP"
@@ -343,6 +348,46 @@ verify_workers_on_release() {
   ' "$RELOAD_STATUS_FILE" "$expected" "$min_seq" "$require_succeeded"
 }
 
+rollback_release() {
+  echo "ROLLBACK: Reverting release after failed reload/readiness..." >&2
+  if [ -s "${OLD_LIST:-}" ] && [ -s "${NEW_LIST:-}" ]; then
+    comm -23 "$NEW_LIST" "$OLD_LIST" | while IFS= read -r added; do
+      [ -n "$added" ] || continue
+      [ ! -L "$APP_DIR/$added" ] && rm -f -- "$APP_DIR/$added"
+    done
+  fi
+  if [ -n "${PREV_RELEASE_LINK:-}" ] && [ -d "$PREV_RELEASE_LINK" ] && [ ! -L "$PREV_RELEASE_LINK" ]; then
+    ln -sfn "$PREV_RELEASE_LINK" "$APP_DIR/current"
+    rm -rf "$APP_DIR/.git"
+    tar -C "$PREV_RELEASE_LINK" -cf - .git | tar --no-same-owner -C "$APP_DIR" -xf -
+    git -C "$PREV_RELEASE_LINK" ls-files -z | tar -C "$PREV_RELEASE_LINK" --null --no-recursion -T - -cf - | tar --no-same-owner --unlink-first -C "$APP_DIR" -xf -
+  elif [ -f "${PREV_BACKUP_TAR:-}" ]; then
+    tar --no-same-owner -xzf "$PREV_BACKUP_TAR" -C "$APP_DIR"
+  fi
+  if [ -n "${OLD_NM:-}" ] && [ -d "$OLD_NM" ]; then
+    rm -rf "$APP_DIR/node_modules"
+    mv "$OLD_NM" "$APP_DIR/node_modules"
+  fi
+  if [ -n "${PREV_NODE_CONF:-}" ] && [ -f "$PREV_NODE_CONF" ]; then
+    cp -f "$PREV_NODE_CONF" /etc/init/node-app.conf
+    chown root:root /etc/init/node-app.conf 2>/dev/null || true
+    chmod 0644 /etc/init/node-app.conf 2>/dev/null || true
+  fi
+  local cur_master
+  cur_master=$(pgrep -f 'node src/cluster(-master)?\.js' | head -n 1 || true)
+  if [ -z "$cur_master" ] || \
+     [ "${OLD_NODE_CONF_SHA:-}" != "${NEW_NODE_CONF_SHA:-}" ] || \
+     [ "${OLD_MASTER_SHA:-}" != "${NEW_MASTER_SHA:-}" ] || \
+     [ "${OLD_CLUSTER_SHA:-}" != "${NEW_CLUSTER_SHA:-}" ]; then
+    initctl stop node-app APP=gaeru 2>/dev/null || true
+    pkill -f '/storage/apps/gaeru/src/' 2>/dev/null || true
+    sleep 1
+    initctl start node-app APP=gaeru 2>/dev/null || true
+  else
+    kill -HUP "$cur_master" 2>/dev/null || true
+  fi
+}
+
 if [ "$RELOAD_MODE" != "skip" ]; then
   MASTER_PID=$(pgrep -f 'node src/cluster(-master)?\.js' | head -n 1 || true)
   if [ "$RELOAD_MODE" = "restart" ] || [ -z "$MASTER_PID" ] || \
@@ -364,7 +409,11 @@ if [ "$RELOAD_MODE" != "skip" ]; then
     pkill -f '/storage/apps/gaeru/src/' 2>/dev/null || true
     sleep 1
     initctl start node-app APP=gaeru 2>/dev/null || true
-    initctl status node-app APP=gaeru | grep -q 'start/running'
+    if ! initctl status node-app APP=gaeru | grep -q 'start/running'; then
+      echo "ERROR: node-app (gaeru) failed to enter start/running state" >&2
+      rollback_release
+      exit 1
+    fi
     VERIFIED=0
     for attempt in $(seq 1 30); do
       if verify_workers_on_release "$EXPECTED_SHA" 0 0; then
@@ -376,6 +425,7 @@ if [ "$RELOAD_MODE" != "skip" ]; then
     if [ "$VERIFIED" -ne 1 ]; then
       echo "ERROR: Not all restarted workers reported ready on $EXPECTED_SHA" >&2
       [ -f "$RELOAD_STATUS_FILE" ] && cat "$RELOAD_STATUS_FILE" >&2
+      rollback_release
       exit 1
     fi
   else
@@ -395,6 +445,7 @@ if [ "$RELOAD_MODE" != "skip" ]; then
       elif [ "$rc" -eq 4 ] || [ "$rc" -eq 5 ]; then
         echo "ERROR: Rolling reload did not cleanly upgrade all workers to $EXPECTED_SHA (rc=$rc)" >&2
         [ -f "$RELOAD_STATUS_FILE" ] && cat "$RELOAD_STATUS_FILE" >&2
+        rollback_release
         exit 1
       fi
       sleep 2
@@ -402,22 +453,10 @@ if [ "$RELOAD_MODE" != "skip" ]; then
     if [ "$VERIFIED" -ne 1 ]; then
       echo "ERROR: Timed out waiting for all workers to finish rolling reload onto $EXPECTED_SHA" >&2
       [ -f "$RELOAD_STATUS_FILE" ] && cat "$RELOAD_STATUS_FILE" >&2
+      rollback_release
       exit 1
     fi
   fi
-
-  rollback_release() {
-    echo "ROLLBACK: Reverting release after failed reload/readiness..." >&2
-    if [ -n "${PREV_RELEASE_LINK:-}" ] && [ -d "$PREV_RELEASE_LINK" ]; then
-      ln -sfn "$PREV_RELEASE_LINK" "$APP_DIR/current"
-      cp -a "$PREV_RELEASE_LINK/." "$APP_DIR/"
-    elif [ -f "${PREV_BACKUP_TAR:-}" ]; then
-      tar --no-same-owner -xzf "$PREV_BACKUP_TAR" -C "$APP_DIR"
-    fi
-    local cur_master
-    cur_master=$(pgrep -f 'node src/cluster(-master)?\.js' | head -n 1 || true)
-    if [ -n "$cur_master" ]; then kill -HUP "$cur_master" 2>/dev/null || true; else initctl start node-app APP=gaeru 2>/dev/null || true; fi
-  }
 
   HEALTH_OK=0
   for attempt in $(seq 1 20); do
@@ -435,7 +474,7 @@ if [ "$RELOAD_MODE" != "skip" ]; then
     rollback_release
     exit 1
   fi
-  rm -f -- "${PREV_BACKUP_TAR:-}" 2>/dev/null || true
+  rm -rf -- "${PREV_BACKUP_TAR:-}" "${OLD_NM:-}" "${PREV_NODE_CONF:-}" 2>/dev/null || true
 fi
 
 sync_host_file() {

@@ -90,7 +90,7 @@
    makeControl(node,form);
   }}
  }
- function setAddress(form,values){const address=form.querySelector('[name="address"]'),city=form.querySelector('[name="city"]');if(address&&values.address!==undefined)address.value=values.address||'';if(city){setValue(city,values.city||'',false);controls.get(city)?.restore(address?.value||'',values.city||'',true);}}
+ function setAddress(form,values){const address=form.querySelector('[name="address"]'),city=form.querySelector('[name="city"]');if(address&&values.address!==undefined)address.value=values.address||'';if(city){const nextCity=values.city!==undefined?(values.city||''):city.value;setValue(city,nextCity,false);controls.get(city)?.restore(address?.value||'',nextCity,Boolean(nextCity));}}
  function getAddress(form,{validate=true}={}){const city=form.querySelector('[name="city"]');return controls.get(city)?.getAddress(validate)??String(form.querySelector('[name="address"]')?.value||'').trim();}
  return {provinces,canonical,setValue,enhance,setData,loadData,setAddress,getAddress};
 });

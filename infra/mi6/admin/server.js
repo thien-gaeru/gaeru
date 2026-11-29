@@ -1705,8 +1705,13 @@ const PASSIVE_POLL_PATHS = new Set(['/api/stats', '/api/processes', '/api/logs']
 
 const server = http.createServer(async (req, res) => {
   if (requiresSecureProxy(req)) return json(res, 403, { error: 'Yêu cầu kết nối HTTPS.' }, req);
-  const u = new URL(req.url, 'http://x');
-  const p = u.pathname;
+  let u, p;
+  try {
+    u = new URL(req.url || '/', 'http://x');
+    p = u.pathname;
+  } catch {
+    return json(res, 400, { error: 'URL không hợp lệ' }, req);
+  }
   try {
     if ((req.method === 'GET' || req.method === 'HEAD') && STATIC[p]) {
       const f = STATIC[p];
@@ -1927,16 +1932,72 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/pg/dump' && req.method === 'GET') {
       const db = u.searchParams.get('db'); if (!NAME_RE.test(db || '')) throw new Error('Tên DB không hợp lệ');
       await pgMount();
-      res.writeHead(200, secHeaders(req, {
-        'Content-Type': 'application/sql',
-        'Cache-Control': 'no-store',
-        'Content-Disposition': `attachment; filename="${db}-${new Date().toISOString().slice(0, 10)}.sql"`,
-      }));
-      const d = cp.spawn('chroot', [DEB, 'su', 'postgres', '-c', `pg_dump --clean --if-exists ${shq(db)}`], { env: ENV });
-      d.stderr.on('data', () => {});
-      d.on('error', () => { if (!res.writableEnded) res.end(); });
-      req.on('close', () => { if (!res.writableEnded && !d.killed) d.kill('SIGTERM'); });
-      d.stdout.pipe(res); return;
+      const tmpDump = path.join(os.tmpdir(), `gaeru-pg-dump-${crypto.randomUUID()}.sql`);
+      const cleanupDump = () => { try { fs.unlinkSync(tmpDump); } catch {} };
+      let dumpFd = null;
+      let dumpWs = null;
+      try {
+        dumpFd = fs.openSync(tmpDump, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
+        dumpWs = fs.createWriteStream(null, { fd: dumpFd, autoClose: true });
+        dumpFd = null;
+        await new Promise((resolve, reject) => {
+          let settled = false;
+          let stderrBuf = '';
+          const d = cp.spawn('chroot', [DEB, 'su', 'postgres', '-c', `pg_dump --clean --if-exists ${shq(db)}`], { env: ENV });
+          const finishErr = (err) => {
+            if (settled) return;
+            settled = true;
+            try { if (!d.killed) d.kill('SIGTERM'); } catch {}
+            try { dumpWs.destroy(); } catch {}
+            reject(err);
+          };
+          const onClientAbort = () => finishErr(Object.assign(new Error('Kết nối tải xuống đã bị hủy'), { status: 499 }));
+          req.once('aborted', onClientAbort);
+          res.once('close', () => { if (!res.writableEnded) onClientAbort(); });
+          d.stderr.on('data', (chunk) => {
+            if (stderrBuf.length < 4096) stderrBuf += String(chunk).slice(0, 4096 - stderrBuf.length);
+          });
+          d.stdout.pipe(dumpWs);
+          dumpWs.on('error', (err) => finishErr(Object.assign(new Error('Không thể ghi tệp sao lưu tạm: ' + err.message), { status: 500 })));
+          d.on('error', (err) => finishErr(Object.assign(new Error('Không thể khởi chạy pg_dump: ' + err.message), { status: 500 })));
+          let exitState = null;
+          let wsFinished = false;
+          const tryFinalize = () => {
+            if (settled || !exitState || !wsFinished) return;
+            req.off('aborted', onClientAbort);
+            if (exitState.code !== 0 || exitState.signal) {
+              settled = true;
+              const detail = stderrBuf.trim().split('\n').slice(-1)[0] || `exit=${exitState.code} signal=${exitState.signal || 'none'}`;
+              return reject(Object.assign(new Error(`pg_dump thất bại (${detail})`), { status: 500 }));
+            }
+            settled = true;
+            resolve();
+          };
+          d.on('close', (code, signal) => { exitState = { code, signal }; tryFinalize(); });
+          dumpWs.on('finish', () => { wsFinished = true; tryFinalize(); });
+        });
+        const st = fs.statSync(tmpDump);
+        if (!st.isFile() || st.size <= 0) {
+          throw Object.assign(new Error('pg_dump không tạo ra dữ liệu SQL hợp lệ'), { status: 500 });
+        }
+        if (req.aborted || res.destroyed) { cleanupDump(); return; }
+        res.writeHead(200, secHeaders(req, {
+          'Content-Type': 'application/sql',
+          'Content-Length': st.size,
+          'Cache-Control': 'no-store',
+          'Content-Disposition': `attachment; filename="${db}-${new Date().toISOString().slice(0, 10)}.sql"`,
+        }));
+        const rs = fs.createReadStream(tmpDump);
+        rs.on('close', cleanupDump);
+        rs.on('error', () => { cleanupDump(); if (!res.writableEnded) res.end(); });
+        res.on('close', cleanupDump);
+        rs.pipe(res);
+        return;
+      } catch (err) {
+        if (dumpFd !== null) { try { fs.closeSync(dumpFd); } catch {} }
+        cleanupDump();
+        throw err;
+      }
     }
 
     const fn = routes[req.method + ' ' + p];
