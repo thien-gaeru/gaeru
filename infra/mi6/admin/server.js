@@ -899,7 +899,16 @@ async function getUpstartMap() {
 }
 
 async function jobStatus(name, inst, opts = {}) {
-  if (name === 'cloudflared') {
+  let jobName = String(name || '').trim();
+  let jobInst = String(inst || '').trim();
+  if (!jobInst && jobName.includes(' ')) {
+    const parts = jobName.split(/\s+/);
+    if (parts.length !== 2) {
+      return { state: 'invalid', running: false, pid: null };
+    }
+    [jobName, jobInst] = parts;
+  }
+  if (jobName === 'cloudflared') {
     const pid = rd('/var/run/cloudflared.pid');
     if (pid && /^\d+$/.test(pid) && fs.existsSync(`/proc/${pid}`)) {
       return { state: 'start/running', running: true, pid: +pid };
@@ -910,22 +919,22 @@ async function jobStatus(name, inst, opts = {}) {
   }
   const safeJobRe = /^[A-Za-z0-9._-]+$/;
   const safeInstRe = /^[A-Za-z0-9._=-]{1,96}$/;
-  if (!safeJobRe.test(String(name || '')) || (inst && !safeInstRe.test(String(inst)))) {
+  if (!safeJobRe.test(jobName) || (jobInst && !safeInstRe.test(jobInst))) {
     return { state: 'invalid', running: false, pid: null };
   }
-  const fullKey = inst ? `${name} ${inst}` : name;
+  const fullKey = jobInst ? `${jobName} ${jobInst}` : jobName;
   const map = await getUpstartMap();
   let m = map && map.get(fullKey);
   let fallbackOut = '';
   if (!m) {
-    const args = inst ? ['status', name, inst] : ['status', name];
+    const args = jobInst ? ['status', jobName, jobInst] : ['status', jobName];
     const r = await run('initctl', args, { timeout: 8000 });
     fallbackOut = r.out;
     const rx = r.out.match(/(start|stop)\/(\w+)(?:, process (\d+))?/);
     if (rx) m = [rx[1], rx[2], rx[3] || null];
   }
   if (opts?.oneShot && m && m[0] === 'stop' && m[1] === 'waiting') {
-    const manual = isManual(name);
+    const manual = isManual(jobName);
     return {
       state: manual ? 'stop/waiting (disabled)' : 'task/applied (boot)',
       running: !manual,
@@ -2068,6 +2077,8 @@ if (require.main === module) {
       revokeSession,
       revokeAllSessions,
       isValidClusterMasterPid,
+      jobStatus,
+      invalidateUpstartCache,
       failures,
       loginChallenges,
       setupChallenges,

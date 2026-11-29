@@ -113,9 +113,26 @@ test('BE-01 & BE-02: Mi 6 admin server returns 400 on malformed raw URL without 
     if (String(file).includes('ubuntu-mount') || (Array.isArray(args) && args.some(a => String(a).includes('ubuntu-mount')))) {
       return process.nextTick(() => callback(null, '', ''));
     }
+    if (String(file).endsWith('initctl') && Array.isArray(args) && args[0] === 'list') {
+      return process.nextTick(() => callback(null, 'node-app (gaeru) start/running, process 29221\npostgresql-chroot start/running, process 26886\n', ''));
+    }
     return origExecFile.apply(cp, arguments);
   };
   cp.spawn = function mockedSpawn(cmd, args, opts) {
+    if (String(cmd).endsWith('initctl') && Array.isArray(args) && args[0] === 'list') {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => {};
+      process.nextTick(() => {
+        child.stdout.write('node-app (gaeru) start/running, process 29221\npostgresql-chroot start/running, process 26886\n');
+        child.stdout.end();
+        child.stderr.end();
+        child.emit('close', 0, null);
+      });
+      return child;
+    }
     if (cmd === 'chroot' && Array.isArray(args) && args.some(a => String(a).includes('pg_dump'))) {
       const child = new EventEmitter();
       child.stdout = new PassThrough();
@@ -215,6 +232,17 @@ test('BE-01 & BE-02: Mi 6 admin server returns 400 on malformed raw URL without 
   assert.equal(Number(okRes.headers.get('content-length')), Buffer.byteLength(sqlBody));
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(countTmpDumps(), beforeTmp, 'Completed download must clean up temp dump file');
+
+  // Instanced Upstart jobStatus regression: SERVICES passes 'node-app APP=gaeru' with empty inst
+  _test.invalidateUpstartCache();
+  const svcNode = await _test.jobStatus('node-app APP=gaeru', '');
+  assert.deepEqual(svcNode, { state: 'start/running', running: true, pid: 29221 });
+  const appNode = await _test.jobStatus('node-app', 'APP=gaeru');
+  assert.deepEqual(appNode, { state: 'start/running', running: true, pid: 29221 });
+  const badInjected = await _test.jobStatus('node-app APP=gaeru; id', '');
+  assert.deepEqual(badInjected, { state: 'invalid', running: false, pid: null });
+  const badSemi = await _test.jobStatus('node-app;id', '');
+  assert.deepEqual(badSemi, { state: 'invalid', running: false, pid: null });
 });
 
 test('UI-01: checkout-flow gaeru:customer-updated resets vietnam-address controller, combobox & saved options', async () => {
