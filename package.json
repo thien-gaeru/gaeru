@@ -16,6 +16,7 @@
     "db:seed": "node src/seed.js",
     "admin:hash-password": "node src/hash-password.js",
     "test": "node --test test/*.test.js test/*.test.cjs",
+    "test:quality": "node --test scripts/strict-gates/*.test.cjs scripts/strict-inventory/*.test.cjs",
     "lint": "node scripts/ci-static-check.js",
     "typecheck": "node scripts/ci-static-check.js --typecheck",
     "sbom": "node scripts/generate-sbom.js",

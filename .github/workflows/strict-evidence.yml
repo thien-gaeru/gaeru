@@ -1,0 +1,107 @@
+name: Strict supporting evidence (not release approval)
+on:
+  pull_request:
+    branches: [gaeru]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  quality-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0, runner >=2.327.1
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/strict-inventory
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run verify:assets
+      - name: Quality tool regressions (includes real synthetic GPG envelope)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/strict-tools"
+          node --test --test-reporter=tap scripts/strict-gates/*.test.cjs scripts/strict-inventory/*.test.cjs | tee "$RUNNER_TEMP/strict-tools/tests.tap"
+          node scripts/strict-inventory/inventory.cjs --root . --out "$RUNNER_TEMP/strict-tools/inventory"
+          node scripts/generate-sbom.js "$RUNNER_TEMP/strict-tools/locked.cdx.json"
+          git rev-parse HEAD > "$RUNNER_TEMP/strict-tools/commit.txt"
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 resolved 2026-11-30
+        if: always()
+        with:
+          name: strict-tools-${{ github.run_id }}
+          path: ${{ runner.temp }}/strict-tools
+          retention-days: 14
+          if-no-files-found: error
+  native-locking-and-linux-dac:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PG_IMAGE: postgres:19.0-bookworm@sha256:c5cd2e9e92b375f6d9742e496e2755579681c00921081cd701cf74e82e8d67ac
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Isolated root-owned Linux DAC fixture (no production paths)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/strict-native"
+          sudo "$(command -v node)" --test --test-reporter=tap test/ops-deployment-permissions.test.cjs | tee "$RUNNER_TEMP/strict-native/linux-dac.tap"
+      - name: Native PostgreSQL 19, 100 observed lock races per family
+        run: |
+          set -euo pipefail
+          docker pull "$PG_IMAGE"
+          docker image inspect "$PG_IMAGE" > "$RUNNER_TEMP/strict-native/image.json"
+          pg_uid=$(docker run --rm --entrypoint id "$PG_IMAGE" -u postgres)
+          pg_gid=$(docker run --rm --entrypoint id "$PG_IMAGE" -g postgres)
+          [[ "$pg_uid" =~ ^[0-9]+$ && "$pg_gid" =~ ^[0-9]+$ ]]
+          mkdir -p "$RUNNER_TEMP/strict-native/db-parent"
+          sudo chown "$pg_uid:$pg_gid" "$RUNNER_TEMP/strict-native/db-parent"
+          sudo chmod 0700 "$RUNNER_TEMP/strict-native/db-parent"
+          node_dir=$(dirname "$(dirname "$(command -v node)")")
+          git rev-parse HEAD > "$RUNNER_TEMP/strict-native/outer-commit.txt"
+          sha256sum scripts/strict-validation/*.cjs src/{store-api,customer-auth,inventory,finance-api,db,migrate,vnpay,audit}.js > "$RUNNER_TEMP/strict-native/outer-source-sha256.txt"
+          docker run --rm --network none --user postgres --workdir /repo \
+            --entrypoint /opt/node26/bin/node \
+            --mount "type=bind,src=$PWD,dst=/repo,readonly" \
+            --mount "type=bind,src=$node_dir,dst=/opt/node26,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/strict-native/db-parent,dst=/evidence" \
+            --env NODE_PATH=/repo/node_modules \
+            "$PG_IMAGE" /repo/scripts/strict-validation/run-native-interleavings.cjs \
+            --iterations=100 --output=/evidence/native --pg-bin=/usr/lib/postgresql/19/bin --port=55481 \
+            | tee "$RUNNER_TEMP/strict-native/native.log"
+      - name: Export only reports, excluding database files
+        if: always()
+        run: |
+          set -euo pipefail
+          report_dir="$RUNNER_TEMP/strict-native/db-parent/native"
+          if sudo test -d "$report_dir"; then
+            for name in native-interleavings.json postgres-control.log postgres-server.log; do
+              if sudo test -f "$report_dir/$name"; then
+                sudo cat "$report_dir/$name" > "$RUNNER_TEMP/strict-native/$name"
+              fi
+            done
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 resolved 2026-11-30
+        if: always()
+        with:
+          name: strict-native-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/strict-native/*.json
+            ${{ runner.temp }}/strict-native/*.log
+            ${{ runner.temp }}/strict-native/*.tap
+            ${{ runner.temp }}/strict-native/*.txt
+          retention-days: 14
+          if-no-files-found: error
+# Supporting tests only. No deploy, production secrets, owner signing keys,
+# inferred provider acceptance, or automatic whole-project STRICT_PASS.

@@ -4,6 +4,7 @@ const { rateLimit } = require('express-rate-limit');
 const { LRUCache } = require('lru-cache');
 const { withTransaction, onTransactionCommit } = require('./db');
 const { requireCsrf } = require('./security');
+const { parseBearerToken } = require('./lib/bearer-token');
 const { requirePermission } = require('./staff-access');
 const { readRecord } = require('./admin-configuration');
 const { appendAudit } = require('./audit');
@@ -2240,8 +2241,7 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
         res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
         const orderNumber = String(req.params.orderNumber).trim();
         const customerId = req.session?.customer?.id || null;
-        const authHeader = String(req.headers.authorization || '').trim();
-        const bearerToken = /^Bearer\s+(.+)$/i.test(authHeader) ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+        const bearerToken = parseBearerToken(req.headers.authorization);
         const guestToken = String((req.method === 'POST' ? req.body?.token : req.query?.token) || req.headers['x-tracking-token'] || bearerToken || '').trim();
         if (req.method === 'GET' && req.query?.token) {
           res.set('X-GAERU-Deprecation', 'Use X-Tracking-Token header or POST /api/shipping/tracking/:orderNumber');

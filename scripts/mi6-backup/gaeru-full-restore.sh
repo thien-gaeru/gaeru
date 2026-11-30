@@ -148,16 +148,15 @@ verify_gpg_envelope() {
   local gpg_file="$1"
   [ -s "$gpg_file" ] || die "Empty or missing GPG archive: $gpg_file"
   assert_sha256_companion "$gpg_file"
-  if command -v gpg >/dev/null 2>&1; then
-    (
-      set +o pipefail
-      if gpg --batch --no-tty --help 2>/dev/null | grep -q -- '--pinentry-mode'; then
-        gpg --batch --no-tty --pinentry-mode cancel --list-only --list-packets "$gpg_file" 2>/dev/null
-      else
-        gpg --batch --no-tty --list-only --list-packets "$gpg_file" 2>/dev/null
-      fi | grep -qE 'pubkey enc packet|encrypted data packet'
-    ) || die "File is not a valid OpenPGP encrypted archive: $gpg_file"
-  fi
+  command -v gpg >/dev/null 2>&1 || die "gpg is required to verify OpenPGP envelope: $gpg_file"
+  (
+    set +o pipefail
+    if gpg --batch --no-tty --help 2>/dev/null | grep -q -- '--pinentry-mode'; then
+      gpg --batch --no-tty --pinentry-mode cancel --list-only --list-packets "$gpg_file" 2>/dev/null
+    else
+      gpg --batch --no-tty --list-only --list-packets "$gpg_file" 2>/dev/null
+    fi | grep -qE 'pubkey enc packet|encrypted data packet'
+  ) || die "File is not a valid OpenPGP encrypted archive: $gpg_file"
 }
 
 verify_backup_signature() {

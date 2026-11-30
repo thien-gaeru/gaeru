@@ -1,0 +1,31 @@
+# Strict evidence decision
+
+`evaluate.cjs` validates evidence identity and authorized signoff for Q01–Q26. It does **not** create test results, approve scope, judge whether a reviewer actually read all code, or deploy anything. A unit fixture passing this evaluator is not GAERU passing the master plan.
+
+```sh
+node --test scripts/strict-gates/evaluate.test.cjs
+node scripts/strict-gates/evaluate.cjs --repo=/checkout --manifest=/evidence/manifest.json --profile=/checkout/docs/quality/acceptance-profile.json --evidence-root=/evidence --trust-store=/protected/gaeru-policy.json --approvals=/evidence/approvals.json --output=/evidence/decision.json
+```
+
+Exit 0 means the supplied signed release decision meets this integrity contract; exit 1 is NO_GO (confirmed failures/open findings); exit 2 is BLOCKED (missing or invalid evidence/approval). **The current proposed profile has no owner approval, no protected policy, and no release signatures. It must remain blocked.**
+
+The external trust store is an operator-managed trust root, outside the candidate checkout, configured independently of untrusted pull requests. It pins the approved profile SHA-256 and master-plan SHA-256. Existing verified owner/reviewer approvals can be enrolled as `verifiedSignoffs` below; the optional Ed25519 adapter also supports existing signing identities. Users are **not required to create signing keys or repeat an already granted approval**. No production key generation, secret input or self-approval helper is provided. OS access control, real reviewer independence, protected CI and real identity enrollment remain administrative requirements, not claims made by this script. Never run candidate-supplied code with private signing keys or production secrets. This gate-approval adapter does not satisfy artifact provenance Q18 by itself.
+
+Manifest schema 1 has `producer`, `candidate.commit`, `candidate.artifact.{path,sha256}`, `masterPlanSha256`, `profileSha256`, `evidence[]`, exactly 26 `gates[]`, and explicit arrays `openConfirmedFindings`, `untriagedFindings`, `counterexamples`. Each gate has `id`, `status`, `reason`; PASS requires nonempty `evidenceIds` referencing PASS reports. N/A also requires an exact `approvalReference` in the protected policy's `approvedNotApplicable` map. FAIL, BLOCKED and NOT_RUN remain visible. A signed risk acceptance does not erase an open defect from STRICT.
+
+Each evidence item has unique `id`, relative `path`, exact `sha256`. Linked JSON reports require `schemaVersion:1`, `candidateCommit`, `status`, nonempty `scope`, `tool.{name,version}` and nonempty `results`. `results.execution`, when used, requires positive integer `total`, `passed===total`, `failed:0`, `unresolvedSkips:0`, `flaky:0`. Global `results.coverage`, when used, requires covered/total counts for lines/statements/branches/functions meeting 95/95/90/95 with positive denominators. These common checks supplement the independent gate-specific review; they do not replace Q03/Q04/Q09/Q11–Q26 semantic verifiers. Supplementary raw logs should be linked from a report, not masquerade as a PASS report.
+
+All report bytes and artifact bytes must remain beneath the evidence root; traversal, symlink escape, stale SHA, foreign candidate, duplicate/unknown/missing gate, empty result, mandatory skip, lowered fixed threshold, and dirty candidate block acceptance. This version conservatively requires exact RC reports; reuse of earlier unchanged component evidence requires an independently reviewed adapter and is not silently accepted.
+
+An enrolled approval has `verifiedSignoffs.owner` and `verifiedSignoffs.reviewer`, each `{subject,reference,manifestSha256,profileSha256,candidateCommit}`. The trusted operator must verify the actual chat/review/environment source and exact approval scope before enrolling it. A reference fabricated by candidate code is not a verified receipt. Criteria approval is not release signoff. These records are protected policy inputs, never accepted from the candidate manifest.
+
+The optional signing trust store schema is `{schemaVersion:1, policyId, masterPlanSha256, approvedProfileSha256, authorities:{owner:{KEY_ID:{subject,publicKeyPem}},reviewer:{KEY_ID:{subject,publicKeyPem}}}, approvedNotApplicable:{}}`. Approval JSON is `{schemaVersion:1, approvals:[{role,keyId,manifestSha256,signatureBase64},...]}` with exactly one owner and reviewer signature. Each signs these UTF-8 bytes (including the final newline):
+
+```text
+GAERU_STRICT_GATE_APPROVAL_V1
+<sha256 of exact manifest bytes>
+<sha256 of exact approved profile bytes>
+<master plan sha256>
+```
+
+Every semantic gate decision and evidence hash is consequently bound to the exact manifest and candidate artifact. The authorized reviewer must validate the actual reports and complete mandatory denominator before signing; a list of self-reported PASS strings is insufficient evidence.

@@ -8,6 +8,7 @@ const { requirePermission } = require('./staff-access');
 const { withTransaction } = require('./db');
 const { appendAudit } = require('./audit');
 const { getCarrierTrackingUrl } = require('./tracking-api');
+const { parseBearerToken } = require('./lib/bearer-token');
 
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 
@@ -264,8 +265,7 @@ function createRmaApi(pool, config = {}) {
   const handleRmaLookup = async (req, res, next) => {
     try {
       const rmaNumber = String(req.params.rmaNumber).trim().toUpperCase();
-      const authHeader = String(req.headers.authorization || '').trim();
-      const bearerToken = /^Bearer\s+(.+)$/i.test(authHeader) ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+      const bearerToken = parseBearerToken(req.headers.authorization);
       const isPost = req.method === 'POST';
       const token = String((isPost ? req.body?.token : req.query.token) || req.headers['x-rma-token'] || bearerToken || '').trim();
       const phone = String((isPost ? req.body?.phone : req.query.phone) || '').trim();
