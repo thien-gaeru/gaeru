@@ -8,7 +8,7 @@ const types={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp'
 const valid=relative=>typeof relative==='string'&&/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)+$/.test(relative)&&!relative.split('/').some(p=>p==='.'||p==='..')&&Object.hasOwn(types,path.posix.extname(relative).toLowerCase());
 const ASSETS_ROOT=path.resolve(__dirname,'..','assets');
 function resolveSafeAssetPath(relPath){
- if(typeof relPath!=='string'||!relPath||relPath.includes('\0')||path.isAbsolute(relPath))return null;
+ if(typeof relPath!=='string'||!relPath||relPath.includes('\0')||relPath.includes('\\')||path.isAbsolute(relPath))return null;
  const resolved=path.resolve(ASSETS_ROOT,relPath);
  if(!resolved.startsWith(ASSETS_ROOT+path.sep))return null;
  return resolved;
