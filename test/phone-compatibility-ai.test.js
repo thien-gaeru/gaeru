@@ -534,8 +534,9 @@ test('GAERU AI uses live store settings (shipping, loyalty 1%-2%, bundles, Shope
     question: 'Cho mình xin link Shopee và TikTok Shop của GAERU M3',
     catalog: liveCatalog
   });
-  assert.ok(marketRes.answer.includes('https://vn.shp.ee/hgiewft2'));
-  assert.ok(marketRes.answer.includes('https://vt.tiktok.com/ZMkBgU1pQ/?page=TikTokShop'));
+  const marketUrls = new Set(marketRes.answer.match(/https:\/\/[^\s)\]"']+/g) || []);
+  assert.ok(marketUrls.has('https://vn.shp.ee/hgiewft2'));
+  assert.ok(marketUrls.has('https://vt.tiktok.com/ZMkBgU1pQ/?page=TikTokShop'));
   assert.ok(!marketRes.answer.includes('CapCut'), 'Marketplace link request must not prepend recording-app compat blurb');
 
   const bundleRes = await generateGaeruAiResponse({

@@ -25,7 +25,8 @@ test('P1.1 & P1.5: CSP connect-src authorizes VietQR downloads and error pages i
   const appSource = fs.readFileSync(path.join(ROOT, 'src/app.js'), 'utf8');
   const connectSrcLine = appSource.split('\n').find(line => line.includes('connectSrc:'));
   assert.ok(connectSrcLine, 'connectSrc directive must exist in src/app.js');
-  assert.ok(connectSrcLine.includes('https://img.vietqr.io'), 'connectSrc must allow https://img.vietqr.io for QR blob downloads');
+  const connectSrcTokens = new Set([...connectSrcLine.matchAll(/"([^"]+)"/g)].map(m => m[1]));
+  assert.ok(connectSrcTokens.has('https://img.vietqr.io'), 'connectSrc must allow https://img.vietqr.io for QR blob downloads');
 
   const html404 = renderStorefrontErrorHtml({ status: 404, title: 'Không tìm thấy sản phẩm' });
   assert.match(html404, /\/action-feedback\.js/);

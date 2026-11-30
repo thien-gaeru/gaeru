@@ -6,6 +6,13 @@ const {createObjectCache}=require('./lib/object-cache');
 const {qualifiesForSelectiveAvif,encodeAvif,SAVINGS_RATIO}=require('./lib/selective-avif');
 const types={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.avif':'image/avif','.ico':'image/x-icon','.mp4':'video/mp4','.vtt':'text/vtt; charset=utf-8'};
 const valid=relative=>typeof relative==='string'&&/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)+$/.test(relative)&&!relative.split('/').some(p=>p==='.'||p==='..')&&Object.hasOwn(types,path.posix.extname(relative).toLowerCase());
+const ASSETS_ROOT=path.resolve(__dirname,'..','assets');
+function resolveSafeAssetPath(relPath){
+ if(typeof relPath!=='string'||!relPath||relPath.includes('\0')||path.isAbsolute(relPath))return null;
+ const resolved=path.resolve(ASSETS_ROOT,relPath);
+ if(!resolved.startsWith(ASSETS_ROOT+path.sep))return null;
+ return resolved;
+}
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const widths=[480,800,1200,1600];
 const snapshotCaches=new WeakMap();
@@ -121,14 +128,14 @@ async function getPreGeneratedWebp(relative, width = null) {
   const match = variants?.find(v => v.width === width || v.url.includes('-display-' + width + '-'));
   if (match?.url) {
     try {
-      const diskFile = path.join(__dirname, '..', match.url.replace(/^\//, ''));
-      buffer = await fs.readFile(diskFile);
+      const diskFile = resolveSafeAssetPath(match.url.replace(/^\/assets\//, ''));
+      if (diskFile) buffer = await fs.readFile(diskFile);
     } catch (_) {}
   }
   if (!buffer && relative && relative.endsWith('.webp')) {
     try {
-      const directWebp = path.join(__dirname, '..', 'assets', relative.replace(/\.webp$/, '-w' + width + '.webp'));
-      buffer = await fs.readFile(directWebp);
+      const directWebp = resolveSafeAssetPath(relative.replace(/\.webp$/, '-w' + width + '.webp'));
+      if (directWebp) buffer = await fs.readFile(directWebp);
     } catch (_) {}
   }
   if (buffer) {
@@ -154,21 +161,21 @@ async function getPreGeneratedAvif(relative, width = null) {
     const match = variants?.find(v => v.width === width || v.url.includes('-display-' + width + '-'));
     if (match?.avifUrl) {
       try {
-        const diskFile = path.join(__dirname, '..', match.avifUrl.replace(/^\//, ''));
-        buffer = await fs.readFile(diskFile);
+        const diskFile = resolveSafeAssetPath(match.avifUrl.replace(/^\/assets\//, ''));
+        if (diskFile) buffer = await fs.readFile(diskFile);
       } catch (_) {}
     }
     if (!buffer && relative && relative.endsWith('.webp')) {
       try {
-        const directSizedAvif = path.join(__dirname, '..', 'assets', relative.replace(/\.webp$/, '-w' + width + '.avif'));
-        buffer = await fs.readFile(directSizedAvif);
+        const directSizedAvif = resolveSafeAssetPath(relative.replace(/\.webp$/, '-w' + width + '.avif'));
+        if (directSizedAvif) buffer = await fs.readFile(directSizedAvif);
       } catch (_) {}
     }
     if (!buffer) return null;
   } else if (relative && relative.endsWith('.webp')) {
     try {
-      const directAvif = path.join(__dirname, '..', 'assets', relative.replace(/\.webp$/, '.avif'));
-      buffer = await fs.readFile(directAvif);
+      const directAvif = resolveSafeAssetPath(relative.replace(/\.webp$/, '.avif'));
+      if (directAvif) buffer = await fs.readFile(directAvif);
     } catch (_) {}
   }
   if (buffer) {
@@ -319,7 +326,8 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
       if(req.fresh)return res.status(304).end();
       return res.send(cachedWebp);
      }
-     const localFile=path.join(__dirname,'..','assets',relative);
+     const localFile=resolveSafeAssetPath(relative);
+     if(!localFile)return next();
      const raw=await fs.readFile(localFile);
      const etag='"'+hash(raw)+'"';
      res.type(mime||'application/octet-stream').set({'Cache-Control':cacheControl,'ETag':etag,'X-Content-Type-Options':'nosniff'});
@@ -330,7 +338,8 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
    }catch{return next();}
   }
   const serveLocalFallback=async()=>{
-    const localFile=path.join(__dirname,'..','assets',relative);
+    const localFile=resolveSafeAssetPath(relative);
+    if(!localFile)throw Object.assign(Error('SITE_ASSET_PATH'),{code:'ENOENT'});
     const raw=await fs.readFile(localFile);
     if(width&&isImage){
       const preWebp = await getPreGeneratedWebp(relative, width);
@@ -372,7 +381,9 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
         opened = await disk.openRead(row.storage_key);
       } catch (err) {
         if (err.code === 'ENOENT') {
-          const localHandle = await fs.open(path.join(__dirname, '..', 'assets', relative), constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+          const localVideo = resolveSafeAssetPath(relative);
+          if (!localVideo) throw err;
+          const localHandle = await fs.open(localVideo, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
           opened = { handle: localHandle, stat: await localHandle.stat() };
         } else {
           throw err;
@@ -442,7 +453,9 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
         return value;
       }catch(err){
         if(err.code==='ENOENT'){
-          const fallbackBytes = await fs.readFile(path.join(__dirname,'..','assets',relative));
+          const fallbackPath = resolveSafeAssetPath(relative);
+          if(!fallbackPath)throw err;
+          const fallbackBytes = await fs.readFile(fallbackPath);
           if(fallbackBytes.length!==Number(row.byte_size)||hash(fallbackBytes)!==row.sha256){
             throw Error('SITE_ASSET_FALLBACK_INTEGRITY');
           }
@@ -502,4 +515,4 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
    next(e);
  }
 };}
-module.exports={syncAssets,serveAssets,valid,clearAssetSnapshotCache,warmStaticAssets,status:()=>last};
+module.exports={syncAssets,serveAssets,valid,resolveSafeAssetPath,clearAssetSnapshotCache,warmStaticAssets,status:()=>last};

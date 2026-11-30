@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const sharp = require('sharp');
 const { clientSupportsAvif, qualifiesForSelectiveAvif, encodeAvif, encodeWebp, SAVINGS_RATIO } = require('../src/lib/selective-avif');
 const { createProductWorkspace } = require('../src/product-workspace');
@@ -114,7 +115,7 @@ test('HTTP Content Negotiation serves AVIF when accepted and falls back to WebP 
 test('persistent assets serve selective AVIF on /assets/ when accepted and preserve WebP for small or legacy assets', async (t) => {
   const app = express();
   // Using null pool operates in local filesystem mode (!filesystem.configured())
-  app.use('/assets', serveAssets(null));
+  app.use('/assets', rateLimit({ windowMs: 60_000, limit: 1000 }), serveAssets(null));
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -147,7 +148,7 @@ test('persistent assets serve selective AVIF on /assets/ when accepted and prese
 
 test('persistent assets serve pre-generated AVIF Ultra with X-GAERU-AVIF-Source: avif-ultra-pregen without runtime encoding', async (t) => {
   const app = express();
-  app.use('/assets', serveAssets(null));
+  app.use('/assets', rateLimit({ windowMs: 60_000, limit: 1000 }), serveAssets(null));
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));

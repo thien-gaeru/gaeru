@@ -193,7 +193,14 @@ function secHeaders(req, extra = {}) {
   return h;
 }
 function json(res, code, obj, req = null) {
-  const b = Buffer.from(JSON.stringify(obj));
+  const safeJson = JSON.stringify(obj)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  const b = Buffer.from(safeJson, 'utf8');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.writeHead(code, secHeaders(req, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': b.length,
@@ -1728,7 +1735,7 @@ const server = http.createServer(async (req, res) => {
       const f = STATIC[p];
       if (p === '/') {
         const nonce = crypto.randomBytes(16).toString('base64');
-        const html = fs.readFileSync(f, 'utf8').replace(/<script>/g, `<script nonce="${nonce}">`);
+        const html = fs.readFileSync(f, 'utf8').replaceAll('__CSP_NONCE__', nonce);
         const buf = Buffer.from(html, 'utf8');
         res.writeHead(200, secHeaders(req, {
           'Content-Type': 'text/html; charset=utf-8',

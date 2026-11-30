@@ -78,23 +78,26 @@ test("Google Analytics: Content Security Policy includes Google Analytics and Ta
   // Script-src checks
   const scriptMatch = csp.match(/script-src\s+([^;]+)/);
   assert.ok(scriptMatch, "script-src directive must exist");
-  assert.ok(scriptMatch[1].includes("https://www.googletagmanager.com"), "script-src must include www.googletagmanager.com");
-  assert.ok(scriptMatch[1].includes("https://*.googletagmanager.com"), "script-src must include *.googletagmanager.com");
-  assert.ok(!scriptMatch[1].includes("'unsafe-inline'"), "script-src must not allow unsafe-inline");
+  const scriptTokens = new Set(scriptMatch[1].trim().split(/\s+/));
+  assert.ok(scriptTokens.has("https://www.googletagmanager.com"), "script-src must include www.googletagmanager.com");
+  assert.ok(scriptTokens.has("https://*.googletagmanager.com"), "script-src must include *.googletagmanager.com");
+  assert.ok(!scriptTokens.has("'unsafe-inline'"), "script-src must not allow unsafe-inline");
 
   // Connect-src checks
   const connectMatch = csp.match(/connect-src\s+([^;]+)/);
   assert.ok(connectMatch, "connect-src directive must exist");
-  assert.ok(connectMatch[1].includes("https://*.google-analytics.com"), "connect-src must include *.google-analytics.com");
-  assert.ok(connectMatch[1].includes("https://google-analytics.com"), "connect-src must include apex google-analytics.com");
-  assert.ok(connectMatch[1].includes("https://*.analytics.google.com"), "connect-src must include *.analytics.google.com");
-  assert.ok(connectMatch[1].includes("https://*.googletagmanager.com"), "connect-src must include *.googletagmanager.com");
+  const connectTokens = new Set(connectMatch[1].trim().split(/\s+/));
+  assert.ok(connectTokens.has("https://*.google-analytics.com"), "connect-src must include *.google-analytics.com");
+  assert.ok(connectTokens.has("https://google-analytics.com"), "connect-src must include apex google-analytics.com");
+  assert.ok(connectTokens.has("https://*.analytics.google.com"), "connect-src must include *.analytics.google.com");
+  assert.ok(connectTokens.has("https://*.googletagmanager.com"), "connect-src must include *.googletagmanager.com");
 
   // Img-src checks
   const imgMatch = csp.match(/img-src\s+([^;]+)/);
   assert.ok(imgMatch, "img-src directive must exist");
-  assert.ok(imgMatch[1].includes("https://*.google-analytics.com"), "img-src must include *.google-analytics.com");
-  assert.ok(imgMatch[1].includes("https://*.googletagmanager.com"), "img-src must include *.googletagmanager.com");
+  const imgTokens = new Set(imgMatch[1].trim().split(/\s+/));
+  assert.ok(imgTokens.has("https://*.google-analytics.com"), "img-src must include *.google-analytics.com");
+  assert.ok(imgTokens.has("https://*.googletagmanager.com"), "img-src must include *.googletagmanager.com");
 });
 
 test("Google Analytics: /api/settings/public returns gaMeasurementId", async (context) => {

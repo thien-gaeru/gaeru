@@ -6,6 +6,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { randomUUID } = require('node:crypto');
 const { PGlite } = require('@electric-sql/pglite');
+const { parseHTML } = require('linkedom');
 const { migrateDatabase } = require('../src/migrate');
 const { loadConfig } = require('../src/config');
 const {
@@ -314,7 +315,8 @@ test('outbound mail deliverability helpers always generate FQDN EHLO, branded HT
   assert.match(prepared.messageId, /^<order-[0-9a-f-]+@gaeru\.com>$/);
   assert.match(prepared.html, /^<!doctype html><html lang="vi">/);
   assert.match(prepared.html, /https:\/\/gaeru\.com\/assets\/brand\/gaeru-email-logo\.png/);
-  assert.doesNotMatch(prepared.html, /<script>/);
+  assert.equal(parseHTML(prepared.html).document.querySelector('script'), null);
+  assert.match(prepared.html, /&lt;script&gt;/);
   assert.match(prepared.html, /https:\/\/gaeru\.com\/tai-khoan/);
   assert.match(renderGaeruEmailHtml({ heading: 'Test', bodyText: 'Hello' }), /assets\/brand\/gaeru-email-logo\.png/);
   assert.match(buildMessageId('sec', { smtp: { from: 'noreply@gaeru.com' } }), /^<sec-[0-9a-f-]+@gaeru\.com>$/);
@@ -392,8 +394,9 @@ test('flagship email template renders rich structured blocks safely without XSS 
   assert.match(html, /082 919 1080/);
   assert.match(html, /MST: 8836293843-002/);
   assert.doesNotMatch(html, /Hộ kinh doanh/i);
-  assert.doesNotMatch(html, /<script>/);
-  assert.doesNotMatch(html, /<svg>/);
+  const { document: emailDoc } = parseHTML(html);
+  assert.equal(emailDoc.querySelector('script'), null);
+  assert.equal(emailDoc.querySelector('svg'), null);
   assert.doesNotMatch(html, /<img onerror=1>/);
   assert.doesNotMatch(html, /<b onclick=1>/);
   assert.doesNotMatch(html, /javascript:alert/);

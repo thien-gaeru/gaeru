@@ -324,7 +324,7 @@ canvas{width:100%;height:60px}
 <div id="toast" role="status" aria-live="polite" aria-atomic="false"></div>
 
 <script src="/vendor/xterm.js"></script><script src="/vendor/addon-fit.js"></script>
-<script>
+<script nonce="__CSP_NONCE__">
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtB = (b) => { if (b == null) return '–'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return b.toFixed(i ? 1 : 0) + ' ' + u[i]; };
@@ -455,7 +455,16 @@ function show(t) {
   if (!TABS.some(([id]) => id === t)) t = 'overview';
   cur = t; location.hash = t;
   TABS.forEach(([id]) => { $('#t-' + id).classList.toggle('hide', id !== t); $(`[data-t=${id}]`).classList.toggle('on', id === t); });
-  ({ overview: loadStats, services: () => { loadSvc(); loadBackups(); loadStats(); window.__loadIcloudMail?.(); }, procs: loadProcs, term: termConnect, files: () => fsGo(fsCwd), pg: loadPg, logs: loadLogSrc, system: loadSys })[t]();
+  switch (t) {
+    case 'services': loadSvc(); loadBackups(); loadStats(); window.__loadIcloudMail?.(); break;
+    case 'procs': loadProcs(); break;
+    case 'term': termConnect(); break;
+    case 'files': fsGo(fsCwd); break;
+    case 'pg': loadPg(); break;
+    case 'logs': loadLogSrc(); break;
+    case 'system': loadSys(); break;
+    default: loadStats(); break;
+  }
 }
 setInterval(() => { if (document.hidden || !$('#login').classList.contains('hide')) return;
   if (cur === 'overview') loadStats(); if (cur === 'procs' && $('#pauto').checked) loadProcs(); if (cur === 'logs' && $('#lauto').checked) loadLog(); }, 2500);
@@ -924,7 +933,7 @@ document.addEventListener('click', (e) => {
 </script>
 
 <!-- ICLOUD_MAIL_UI -->
-<script>
+<script nonce="__CSP_NONCE__">
 (function() {
   'use strict';
   const tbody = document.getElementById('im-acc-rows');

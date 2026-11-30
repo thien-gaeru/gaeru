@@ -1628,8 +1628,10 @@ function bindGlobalControls() {
 
   const qcSafeImg = (value) => {
     if (typeof safeProductImage === "function") return safeProductImage(value);
-    const img = String(value || "").trim();
-    return img || "/assets/products/k9.webp";
+    const img = String(value || "").trim().replace(/^https?:\/\/(?:www\.)?gaeru\.com(?=\/)/i, "").replace(/^assets\//, "/assets/");
+    return /^\/(?:assets\/products\/|api\/catalog-images\/|media\/products\/)[a-zA-Z0-9/_.?=&%+-]+$/.test(img)
+      ? img
+      : "/assets/products/k9.webp";
   };
 
   const qcResolveVariantImage = (product, variant) => {
@@ -2195,7 +2197,7 @@ function bindGlobalControls() {
         if (!stageImg) return;
         const url = btn.dataset.qcThumb;
         if (!url) return;
-        stageImg.src = url;
+        stageImg.src = qcSafeImg(url);
         dialog.querySelectorAll("[data-qc-thumb]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
       });
     });

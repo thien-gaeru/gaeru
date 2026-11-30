@@ -172,8 +172,10 @@ test('Product marketplace purchase links (Shopee & TikTok Shop) lifecycle and re
   assert.ok(ssrBoth.includes('#25F4EE') && ssrBoth.includes('#FE2C55'), 'TikTok icon should have authentic chromatic colors');
   assert.ok(ssrBoth.includes('Mua ở Shopee'), 'Should contain Shopee button');
   assert.ok(ssrBoth.includes('Mua ở TikTok Shop'), 'Should contain TikTok Shop button');
-  assert.ok(ssrBoth.includes('https://shopee.vn/gaeru-m3-pro-official'), 'Shopee URL should be in href');
-  assert.ok(ssrBoth.includes('https://vn.tiktok.com/@gaerustore/live-m3'), 'TikTok URL should be in href');
+  const extractHrefs = (html) => new Set([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]));
+  const bothHrefs = extractHrefs(ssrBoth);
+  assert.ok(bothHrefs.has('https://shopee.vn/gaeru-m3-pro-official'), 'Shopee URL should be in href');
+  assert.ok(bothHrefs.has('https://vn.tiktok.com/@gaerustore/live-m3'), 'TikTok URL should be in href');
   assert.ok(ssrBoth.includes('target="_blank"'), 'Must open in new tab');
   assert.ok(ssrBoth.includes('rel="noopener noreferrer"'), 'Must have safe rel attribute');
 
@@ -215,8 +217,9 @@ test('Product marketplace purchase links (Shopee & TikTok Shop) lifecycle and re
 
   // Verify SSR renders the vn.shp.ee link properly
   const ssrShort = productBody({ ...publicProduct, shopeeUrl: 'https://vn.shp.ee/hgiewft2', tiktokShopUrl: 'https://vt.tiktok.com/ZSj123abc/' });
-  assert.ok(ssrShort.includes('https://vn.shp.ee/hgiewft2'), 'SSR must include official vn.shp.ee Shopee link');
-  assert.ok(ssrShort.includes('https://vt.tiktok.com/ZSj123abc/'), 'SSR must include vt.tiktok.com TikTok link');
+  const shortHrefs = extractHrefs(ssrShort);
+  assert.ok(shortHrefs.has('https://vn.shp.ee/hgiewft2'), 'SSR must include official vn.shp.ee Shopee link');
+  assert.ok(shortHrefs.has('https://vt.tiktok.com/ZSj123abc/'), 'SSR must include vt.tiktok.com TikTok link');
 
   // Verify normalization: inputting without https:// prefix auto-normalizes
   const updateNoPrefixPayload = {
@@ -313,13 +316,15 @@ test('commerce.js storefront client-side rendering for Shopee & TikTok Shop butt
   assert.ok(htmlBoth.includes('marketplace-divider'));
   assert.ok(htmlBoth.includes('button-shopee'));
   assert.ok(htmlBoth.includes('shopee-icon'));
+  const extractClientHrefs = (html) => new Set([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]));
+  const clientBothHrefs = extractClientHrefs(htmlBoth);
   assert.ok(htmlBoth.includes('Mua ở Shopee'));
-  assert.ok(htmlBoth.includes('https://shopee.vn/test-item'));
+  assert.ok(clientBothHrefs.has('https://shopee.vn/test-item'));
   assert.ok(htmlBoth.includes('button-tiktok'));
   assert.ok(htmlBoth.includes('tiktok-icon'));
   assert.ok(htmlBoth.includes('#25F4EE') && htmlBoth.includes('#FE2C55'));
   assert.ok(htmlBoth.includes('Mua ở TikTok Shop'));
-  assert.ok(htmlBoth.includes('https://vn.tiktok.com/@shop/item'));
+  assert.ok(clientBothHrefs.has('https://vn.tiktok.com/@shop/item'));
 
   // 2. Shopee only
   const htmlShopee = runRender({
@@ -332,7 +337,7 @@ test('commerce.js storefront client-side rendering for Shopee & TikTok Shop butt
   });
   assert.ok(htmlShopee.includes('product-marketplace-actions'));
   assert.ok(htmlShopee.includes('button-shopee'));
-  assert.ok(htmlShopee.includes('https://shopee.vn/normalized'));
+  assert.ok(extractClientHrefs(htmlShopee).has('https://shopee.vn/normalized'));
   assert.ok(!htmlShopee.includes('button-tiktok'));
 
   // 3. Neither

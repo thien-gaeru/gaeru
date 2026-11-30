@@ -164,7 +164,18 @@ const postCardFields='slug,title,excerpt,cover_id AS "coverId",image_alt AS "ima
 const postFields=postCardFields+',body';
 function createSeoPages(pool,base='https://gaeru.com'){
  const origin=new URL(normalizePublicBase(base||'https://gaeru.com')).origin,router=Router({caseSensitive:true,strict:true}),limit=rateLimit({windowMs:60000,limit:120,standardHeaders:'draft-8',legacyHeaders:false});
- router.get('/index.html',(_req,res)=>res.redirect(301,'/'+(_req.originalUrl.includes('?')?_req.originalUrl.slice(_req.originalUrl.indexOf('?')):'')));
+ router.get('/index.html',(req,res)=>{
+  const qs=new URLSearchParams();
+  for(const [k,v] of Object.entries(req.query||{})){
+   if(Array.isArray(v)){
+    for(const item of v){if(typeof item==='string')qs.append(k,item);}
+   }else if(typeof v==='string'){
+    qs.append(k,v);
+   }
+  }
+  const search=qs.toString();
+  return res.redirect(301,search?'/?'+search:'/');
+ });
  router.get(['/','/shop.html','/product.html','/news.html','/news-article.html','/story.html','/support.html'],limit,async(req,res,next)=>{
   res.set('Cache-Control','no-cache');
   try{

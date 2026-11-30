@@ -162,7 +162,8 @@ test('P0-2: Screenshot bugs fixed (guide on M3, meta-complaints, thanks false-po
 
   const storeRes = await generateGaeruAiResponse({ question: 'shop ở đâu có cửa hàng mua trực tiếp không', catalog: FULL_CATALOG });
   assert.ok(storeRes.answer.includes('Ninh Bình'));
-  assert.ok(storeRes.answer.includes('gaeru.com'));
+  const storeDomains = new Set((storeRes.answer.match(/\b[a-z0-9.-]+\.[a-z]{2,}\b/gi) || []).map((d) => d.toLowerCase()));
+  assert.ok(storeDomains.has('gaeru.com'));
 });
 
 test('P0-3: Hardware guides, policy alignment (7-day 1:1, COD inspection, regional shipping), internal K9 compare, P01 alias & quick chips', async () => {

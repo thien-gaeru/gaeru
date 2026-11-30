@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const esbuild = require('esbuild');
+const { parseHTML } = require('linkedom');
 
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -148,9 +149,10 @@ test('Admin Portal & Mi6 Server Console display audit remediation (AD-01..AD-20,
   assert.match(mi6Html, /visualViewport/);
   assert.match(mi6Html, /min\(420px,\s*calc\(100vw\s*-\s*32px\)\)/);
   assert.match(mi6Html, /\.card\s+h3\{[^}]*flex-wrap:\s*wrap/);
-  const scriptMatch = mi6Html.match(/<script>\n([\s\S]*?)<\/script>/);
-  assert.ok(scriptMatch, 'Mi6 inline script must be present');
-  assert.doesNotThrow(() => new vm.Script(scriptMatch[1]), 'Mi6 inline script must parse cleanly');
+  const { document: mi6Doc } = parseHTML(mi6Html);
+  const inlineScript = mi6Doc.querySelector('script:not([src])');
+  assert.ok(inlineScript && inlineScript.textContent.trim(), 'Mi6 inline script must be present');
+  assert.doesNotThrow(() => new vm.Script(inlineScript.textContent), 'Mi6 inline script must parse cleanly');
 });
 
 test('All modified CSS and JS assets minify cleanly under production esbuild', () => {

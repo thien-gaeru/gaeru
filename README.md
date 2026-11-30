@@ -28,7 +28,7 @@ Mở `/gaeru_ceo` và đăng nhập bằng tài khoản đã cấu hình trên m
 ## Yêu cầu
 
 - Node.js **26 LTS** (`26.x`), khai báo trong `package.json` với `engines.node >=26.0.0 <27`.
-- PostgreSQL 13 trở lên.
+- PostgreSQL **19.0** (đích triển khai production ARM64 và CI native đã kiểm chứng; các phiên bản cũ hơn 13–18 chưa có ma trận kiểm thử tương thích tự động đầy đủ).
 - Lưu trữ bền vững cho thư mục `assets/products/` và kế hoạch sao lưu cơ sở dữ liệu/ảnh.
 
 ## Cài đặt phát triển (PowerShell)

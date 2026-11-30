@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const express = require("express");
+const rateLimit = require("express-rate-limit");
 const { PGlite } = require("@electric-sql/pglite");
 
 const { loadConfig } = require("../src/config");
@@ -231,7 +232,8 @@ test("smartPageCache canonicalizes query strings by allowlist and ignores tracki
   app.use(smartPageCache(60_000));
   app.get("/san-pham", (req, res) => {
     renderCount++;
-    res.type("html").send(`<html><body>id=${String(req.query.id || "")} count=${renderCount}</body></html>`);
+    const safeId = String(req.query.id || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    res.type("html").send(`<html><body>id=${safeId} count=${renderCount}</body></html>`);
   });
 
   const server = app.listen(0, "127.0.0.1");
@@ -593,7 +595,7 @@ test("attachTransactionalCacheInvalidation on priority proxy never recurses or l
     await syncAssets(syncPool, { source: tmpAssets });
 
     const app = express();
-    app.use("/assets", serveAssets(requestPool));
+    app.use("/assets", rateLimit({ windowMs: 60_000, limit: 1000 }), serveAssets(requestPool));
     const server = app.listen(0, "127.0.0.1");
     await new Promise((r) => server.once("listening", r));
     t.after(() => new Promise((r) => server.close(r)));
@@ -966,7 +968,7 @@ test("attachTransactionalCacheInvalidation on priority proxy never recurses or l
     await purgeSvc.purgeProduct("gaeru-k9");
     assert.ok(Array.isArray(sentBodies[0].files));
     assert.equal(sentBodies[0].tags, undefined);
-    assert.ok(sentBodies[0].files.includes("https://gaeru.com/san-pham/gaeru-k9"));
+    assert.ok(new Set(sentBodies[0].files).has("https://gaeru.com/san-pham/gaeru-k9"));
   });
 
   test("audit fixes: commerce.js, shopping-chat-client, customer profile securityVersion, and AI voucher guards", async () => {

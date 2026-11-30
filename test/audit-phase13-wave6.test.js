@@ -61,7 +61,10 @@ test('Phase 13 Wave 6: Query-param poisoning guard, getFreshData tag purge & sto
   // 2. ?q= flood does not evict hot catalog HTML from ramCache
   const app = express();
   app.use(smartPageCache(60000));
-  app.get('/cua-hang', (req, res) => res.type('html').send(`<html><body>Q=${req.query.q || 'all'}</body></html>`));
+  app.get('/cua-hang', (req, res) => {
+    const safeQ = String(req.query.q || 'all').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    res.type('html').send(`<html><body>Q=${safeQ}</body></html>`);
+  });
   const server = http.createServer(app);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;

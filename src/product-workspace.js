@@ -143,12 +143,20 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
  }).fields([{ name: 'image', maxCount: 10 }, { name: 'images', maxCount: 10 }]);
 
  async function handleBatchUpload(req, res, next) {
-   const files = [...(req.files?.images || []), ...(req.files?.image || []), ...(req.file ? [req.file] : [])];
+   const MAX_BATCH_UPLOAD_FILES = 20;
+   const rawImages = Array.isArray(req.files?.images) ? req.files.images : [];
+   const rawImage = Array.isArray(req.files?.image) ? req.files.image : [];
+   const files = [...rawImages, ...rawImage, ...(req.file ? [req.file] : [])];
    if (!files.length) {
      return res.status(400).json({ error: 'Vui lòng chọn ít nhất một file ảnh.' });
    }
+   if (files.length > MAX_BATCH_UPLOAD_FILES) {
+     return res.status(400).json({ error: `Tối đa ${MAX_BATCH_UPLOAD_FILES} file ảnh mỗi lần tải lên.` });
+   }
 
-   for (const f of files) {
+   const totalFiles = Math.min(files.length, MAX_BATCH_UPLOAD_FILES);
+   for (let idx = 0; idx < totalFiles; idx++) {
+     const f = files[idx];
      const b = f.buffer;
      const valid = Boolean(b && (
        (f.mimetype === 'image/png' && b.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) ||
@@ -182,12 +190,12 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
      // No local public/uploads directory write.
 
      // Concurrency bounded runner: sequential on ARM64 to protect RAM/CPU during sharp decoding
-     const results = new Array(files.length);
+     const results = new Array(totalFiles);
      const storedMediaRefs = [];
      let cursor = 0;
-     const concurrency = process.arch === 'arm64' ? 1 : Math.min(3, files.length);
+     const concurrency = process.arch === 'arm64' ? 1 : Math.min(3, totalFiles);
      const workers = Array.from({ length: concurrency }, async () => {
-       while (cursor < files.length) {
+       while (cursor < totalFiles) {
          const i = cursor++;
          const f = files[i];
          const b = f.buffer;
