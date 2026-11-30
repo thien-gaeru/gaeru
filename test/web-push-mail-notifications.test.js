@@ -19,6 +19,19 @@ const {
 } = require('../src/web-push');
 const { notices, dispatchAdminWebPush } = require('../src/admin-notifications');
 
+function mockPushProviderDns(t) {
+  const dns = require('node:dns').promises;
+  const lookup = t.mock.method(dns, 'lookup', async (hostname, options) => {
+    assert.equal(hostname, 'fcm.googleapis.com', 'Only the synthetic push-provider hostname may be resolved');
+    assert.deepEqual(options, { all: true });
+    // A public address exercises the real SSRF validator. All delivery calls
+    // already use explicit mock fetchers; this address is never contacted.
+    return [{ address: '142.250.190.74', family: 4 }];
+  });
+  t.after(() => assert.ok(lookup.mock.callCount() > 0, 'The real endpoint guard must invoke the DNS fixture'));
+  // Context mocks are restored by node:test after this test and its hooks.
+}
+
 function generateTestVapidKeys() {
   const ecdh = crypto.createECDH('prime256v1');
   ecdh.generateKeys();
@@ -29,7 +42,8 @@ function generateTestVapidKeys() {
   };
 }
 
-test('RFC 8292 VAPID JWT & RFC 8291 aes128gcm encryption roundtrip', async () => {
+test('RFC 8292 VAPID JWT & RFC 8291 aes128gcm encryption roundtrip', async t => {
+  mockPushProviderDns(t);
   const vapid = generateTestVapidKeys();
   const jwt = createVapidJwt('https://fcm.googleapis.com', vapid.subject, vapid.publicKey, vapid.privateKey);
   const parts = jwt.split('.');
@@ -198,6 +212,7 @@ function createHttpClient(baseUrl) {
 }
 
 test('admin push-subscribe accepts browser expirationTime:null, rejects invalid ECDH keys, and push-test sends GAERU CEO payload', { timeout: 60000 }, async t => {
+  mockPushProviderDns(t);
   const pool = await createTestPool(t);
   const vapid = generateTestVapidKeys();
   const captured = [];
@@ -281,6 +296,7 @@ test('admin push-subscribe accepts browser expirationTime:null, rejects invalid 
 });
 
 test('dispatchAdminWebPush filters by staff permissions/active flag and prunes 410 gone endpoints', { timeout: 60000 }, async t => {
+  mockPushProviderDns(t);
   const pool = await createTestPool(t);
   const vapid = generateTestVapidKeys();
   const ownerPassword = 'Dispatch-owner-password-2026';
@@ -359,6 +375,7 @@ test('dispatchAdminWebPush filters by staff permissions/active flag and prunes 4
 });
 
 test('automatic background Web Push triggers fire for warranty requests, human-mode chat replies, and MISA 3rd-attempt failure', { timeout: 60000 }, async t => {
+  mockPushProviderDns(t);
   const pool = await createTestPool(t);
   const vapid = generateTestVapidKeys();
   const ownerPassword = 'Trigger-owner-password-2026';
