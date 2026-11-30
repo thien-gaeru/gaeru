@@ -15,9 +15,14 @@ function reference(value) {
 test('Bearer field boundaries preserve valid tokens and reject line-broken/missing schemes', () => {
   for (const [input, expected] of [
     [null, ''], ['', ''], ['Bearer', ''], ['Bearer   ', ''], ['Basic abc', ''], ['Bearerabc', ''],
+    ['prefix Bearer abc', ''], ['Basic Bearer abc', ''], ['xBearer abc', ''],
     [' Bearer abc.def-_~+/=  ', 'abc.def-_~+/='], ['bEaReR\t abc', 'abc'],
     ['Bearer ab cd', 'ab cd'], ['Bearer a\nb', ''], ['Bearer a\rb', ''], ['Bearer a\u2028b', ''], ['Bearer a\u2029b', ''], ['Bearer abc\n', ''], ['\rBearer abc', '']
-  ]) assert.equal(parseBearerToken(input), expected, JSON.stringify(input));
+  ]) {
+    let actual;
+    assert.doesNotThrow(() => { actual = parseBearerToken(input); }, JSON.stringify(input));
+    assert.equal(actual, expected, JSON.stringify(input));
+  }
 });
 test('10000 deterministic parser cases match an independent model without malformed-field backtracking', t => {
   const counts = { valid: 0, missingScheme: 0, empty: 0, malformed: 0 };
