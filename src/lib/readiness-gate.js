@@ -7,6 +7,7 @@ let globalDbProbeCacheMs = 2000;
 let globalDbProbeTimeoutMs = 2500;
 let globalDbCache = null;
 let globalDbInflight = null;
+let globalDbProbeGeneration = 0;
 
 function isDirectLoopback(req) {
   const remoteAddr = String(req?.socket?.remoteAddress || '');
@@ -33,10 +34,12 @@ function setStartupError(err) {
 }
 
 function setDbProbe(probeFn, options = {}) {
+  globalDbProbeGeneration++;
   globalDbProbe = typeof probeFn === 'function' ? probeFn : null;
   if (Number.isFinite(options.cacheMs)) globalDbProbeCacheMs = Math.max(0, options.cacheMs);
   if (Number.isFinite(options.timeoutMs)) globalDbProbeTimeoutMs = Math.max(200, options.timeoutMs);
   globalDbCache = null;
+  globalDbInflight = null;
 }
 
 function isAppReady() {
@@ -48,6 +51,7 @@ function getReadiness() {
 }
 
 function resetReadinessForTesting() {
+  globalDbProbeGeneration++;
   isReady = true;
   startupError = null;
   globalDbProbe = null;
@@ -118,6 +122,7 @@ function createReadinessMiddleware(options = {}) {
         return res.status(503).json({ status: 'initializing', isReady: false });
       }
       const activeProbe = instanceProbe || globalDbProbe;
+      const probeGeneration = globalDbProbeGeneration;
       if (!activeProbe) {
         return res.status(200).json({ status: 'ready', isReady: true });
       }
@@ -138,7 +143,7 @@ function createReadinessMiddleware(options = {}) {
         inflightRef = runTimedProbe(activeProbe, effectiveTimeoutMs).then((ok) => {
           const entry = { ok, checkedAt: Date.now() };
           if (instanceProbe) localCache = entry;
-          else globalDbCache = entry;
+          else if (probeGeneration === globalDbProbeGeneration) globalDbCache = entry;
           return ok;
         }).finally(() => {
           if (instanceProbe) {
@@ -151,6 +156,17 @@ function createReadinessMiddleware(options = {}) {
         else globalDbInflight = inflightRef;
       }
       return inflightRef.then((ok) => {
+        // Startup/shutdown and probe replacement may happen while DB I/O waits.
+        // Do not publish a healthy response from a revoked or obsolete probe.
+        if (startupError) {
+          return res.status(503).json({ status: 'failed', error: 'STARTUP_FAILED', isReady: false });
+        }
+        if (!isReady) {
+          return res.status(503).json({ status: 'initializing', isReady: false });
+        }
+        if (!instanceProbe && probeGeneration !== globalDbProbeGeneration) {
+          return res.status(503).json({ status: 'degraded', error: 'DB_UNAVAILABLE', isReady: false });
+        }
         if (ok) {
           return res.status(200).json({ status: 'ready', isReady: true, db: 'ok' });
         }
