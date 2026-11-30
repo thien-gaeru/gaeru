@@ -12,7 +12,8 @@ function createPglitePool(pg) {
     query: (text, params) => pg.query(text, params),
     connect: async () => ({
       query: async (text, params) => {
-        if (/pg_advisory_xact_lock/i.test(text)) return { rows: [] };
+        // Execute real locks too: a migration can contain advisory-lock calls
+        // inside a trigger body, and dropping that entire script hides changes.
         return !params ? pg.exec(text) : pg.query(text, params);
       },
       release: () => {}
@@ -142,6 +143,10 @@ test('Hostinger legacy production schema reconciles cleanly without 42703 undefi
     const pool = createPglitePool(pg);
     await migrateDatabase(pool);
     await migrateDatabase(pool);
+
+    const validated = (await pg.query("SELECT conname, convalidated FROM pg_constraint WHERE conname IN ('order_items_line_total_consistent', 'shopping_chat_files_bytea_cap')")).rows;
+    assert.equal(validated.length, 2);
+    assert.ok(validated.every(row => row.convalidated), 'The complete historical migration and both CHECK validations must actually execute');
 
     // 5. Verify migrated data & new inserts succeed without 42703 / 23502 / 23514
     const loyalty = (await pg.query(
