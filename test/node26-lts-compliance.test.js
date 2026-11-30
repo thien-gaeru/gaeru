@@ -4,10 +4,36 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const semver = require('semver');
 
 const ROOT = path.resolve(__dirname, '..');
+
+function* projectJavaScriptFiles(directory) {
+  const stack = [directory];
+  while (stack.length) {
+    const current = stack.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      // Installed third-party packages have their own upstream style policy.
+      // Keep every project source directory, including isolated tool sources.
+      if (entry.isDirectory() && entry.name === 'node_modules') continue;
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.isFile() && /\.(?:js|cjs|mjs)$/.test(entry.name)) yield full;
+    }
+  }
+}
+
+test('first-party source walker includes nested tooling but excludes installed third-party dependencies', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gaeru-node-hygiene-'));
+  t.after(() => { assert.equal(path.dirname(root), os.tmpdir()); assert.ok(path.basename(root).startsWith('gaeru-node-hygiene-')); fs.rmSync(root, { recursive: true, force: true }); });
+  const files = ['app.js', 'tool/check.cjs', 'tool/deep/check.mjs', 'not_node_modules/owned.js', 'tool/node_modules/vendor/index.js', 'node_modules/vendor/lib.js'];
+  for (const file of files) { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), 'fixture'); }
+  const actual = [...projectJavaScriptFiles(root)].map(file => path.relative(root, file).split(path.sep).join('/')).sort();
+  assert.deepEqual(actual, files.filter(file => !file.split('/').includes('node_modules')).sort());
+  assert.equal(actual.length, 4);
+});
 
 test('Node 26 LTS alignment: package engines, version files, CI workflows, Render and setup-mi6 match Node 26 LTS', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -50,18 +76,9 @@ test('Node 26 LTS code hygiene: src/ and scripts/ use node: protocol specifiers 
   const bareRe = new RegExp(`require\\(\\s*['"](?:${bareBuiltins.join('|')})(?:/promises|/strict)?['"]\\s*\\)`);
 
   for (const dir of ['src', 'scripts']) {
-    const stack = [path.join(ROOT, dir)];
-    while (stack.length) {
-      const current = stack.pop();
-      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-        const full = path.join(current, entry.name);
-        if (entry.isDirectory()) {
-          stack.push(full);
-        } else if (/\.(?:js|cjs|mjs)$/.test(entry.name)) {
-          const content = fs.readFileSync(full, 'utf8');
-          assert.equal(bareRe.test(content), false, `${path.relative(ROOT, full)} should use node: prefix for Node built-in modules`);
-        }
-      }
+    for (const full of projectJavaScriptFiles(path.join(ROOT, dir))) {
+      const content = fs.readFileSync(full, 'utf8');
+      assert.equal(bareRe.test(content), false, `${path.relative(ROOT, full)} should use node: prefix for Node built-in modules`);
     }
   }
 
