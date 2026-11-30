@@ -6,6 +6,20 @@ const {createObjectCache}=require('./lib/object-cache');
 const {qualifiesForSelectiveAvif,encodeAvif,SAVINGS_RATIO}=require('./lib/selective-avif');
 const types={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.gif':'image/gif','.avif':'image/avif','.ico':'image/x-icon','.mp4':'video/mp4','.vtt':'text/vtt; charset=utf-8'};
 const valid=relative=>typeof relative==='string'&&/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)+$/.test(relative)&&!relative.split('/').some(p=>p==='.'||p==='..')&&Object.hasOwn(types,path.posix.extname(relative).toLowerCase());
+// These extra public files are served from the release tree, but are not part
+// of the persistent snapshot/image-conversion allowlist in valid().
+const publicLocalTypes=Object.freeze({...types,'.svg':'image/svg+xml','.woff':'font/woff','.woff2':'font/woff2','.ttf':'font/ttf','.pdf':'application/pdf','.webm':'video/webm'});
+function publicLocalType(relative){
+ if(relative==='data/vietnam-addresses.json')return 'application/json; charset=utf-8';
+ return publicLocalTypes[path.posix.extname(relative).toLowerCase()]||null;
+}
+function publicLocalPathAllowed(relative){
+ return !relative.includes('\0')&&!relative.includes('\\')&&!path.isAbsolute(relative)&&!relative.split('/').some(part=>!part||part.startsWith('.'));
+}
+function localStaticCacheControl(relative){
+ return /-[0-9a-f]{8,32}\.(?:webp|png|jpe?g|woff2?|avif)$/i.test(relative)&&process.env.MEDIA_CACHE_ENABLED!=='false'?'public, max-age=31536000, immutable':'public, max-age=0, must-revalidate';
+}
+
 const ASSETS_ROOT=path.resolve(__dirname,'..','assets');
 function resolveSafeAssetPath(relPath){
  if(typeof relPath!=='string'||!relPath||relPath.includes('\0')||relPath.includes('\\')||path.isAbsolute(relPath))return null;
@@ -383,7 +397,18 @@ async function syncAssets(pool,{source=path.join(__dirname,'..','assets')}={}){
 function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASSET_CACHE_MAX_BYTES||'',10);const assetCacheMaxBytes=Number.isFinite(configuredBytes)&&configuredBytes>=4*1024*1024?configuredBytes:(IS_ARM64?48*1024*1024:96*1024*1024);const cache=createObjectCache({maxBytes:assetCacheMaxBytes,maxEntryBytes:IS_ARM64?6*1024*1024:12*1024*1024,ttl:3600000,maxPending:64});if(pool&&typeof pool==='object')assetCaches.set(pool,cache);return async(req,res,next)=>{
  if(!['GET','HEAD'].includes(req.method))return next();
  let relative;try{relative=decodeURIComponent(req.path).replace(/^\//,'');}catch{return res.sendStatus(400);}
- if(!valid(relative))return next();
+ if(!publicLocalPathAllowed(relative))return res.set('Cache-Control','no-store').sendStatus(404);
+ if(!valid(relative)){
+  const supplementalMime=publicLocalType(relative);
+  if(!supplementalMime){
+   if(path.posix.extname(relative).toLowerCase()==='.json')return res.set('Cache-Control','no-store').sendStatus(404);
+   return next();
+  }
+  // Never fall through to generic static delivery after classifying a public
+  // asset; it could otherwise follow the same blocked parent/leaf link again.
+  try{return await streamLocalAsset(req,res,relative,supplementalMime,localStaticCacheControl(relative));}
+  catch{return res.set('Cache-Control','no-store').sendStatus(404);}
+ }
  const requestedWidth=req.query?.w;
  const width=requestedWidth===undefined?null:widths.find(v=>String(v)===requestedWidth);
  if(requestedWidth!==undefined&&!width)return res.status(400).json({error:'Kích thước ảnh không được hỗ trợ.'});
@@ -426,8 +451,7 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
      if(req.fresh)return res.status(304).end();
      return res.send(raw);
     }
-    const localCacheControl=/-[0-9a-f]{8,32}\.(?:webp|png|jpe?g|avif)$/i.test(relative)&&process.env.MEDIA_CACHE_ENABLED!=='false'?'public, max-age=31536000, immutable':'public, max-age=0, must-revalidate';
-    return await streamLocalAsset(req,res,relative,mime,localCacheControl);
+    return await streamLocalAsset(req,res,relative,mime,localStaticCacheControl(relative));
    }catch{return res.set('Cache-Control','no-store').sendStatus(404);}
   }
   const serveLocalFallback=async()=>{
@@ -477,6 +501,12 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
         } else {
           throw err;
         }
+      }
+      // The request can disconnect while the snapshot query or file open is
+      // pending, before a stream close listener exists. Close that late handle.
+      if (res.destroyed || res.writableEnded) {
+        await opened.handle.close().catch(() => {});
+        return res;
       }
       const totalSize = opened.stat.size;
       if (totalSize !== Number(row.byte_size)) {
