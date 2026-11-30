@@ -133,10 +133,12 @@ async function family(name, fn) {
   report.postgresVersion = command('postgres', ['--version']).trim();
   assert.match(report.postgresVersion, /PostgreSQL\) 19\./);
   command('initdb', ['-D', data, '-U', 'strict_validation', '--auth-local=trust', '--auth-host=trust', '--no-locale', '-E', 'UTF8']);
-  fs.appendFileSync(path.join(data, 'postgresql.conf'), `\nlisten_addresses='127.0.0.1'\nport=${port}\nmax_connections=24\nshared_buffers='32MB'\nfsync=on\nsynchronous_commit=on\n`);
+  fs.appendFileSync(path.join(data, 'postgresql.conf'), `\nlisten_addresses='127.0.0.1'\nunix_socket_directories=''\nport=${port}\nmax_connections=24\nshared_buffers='32MB'\nfsync=on\nsynchronous_commit=on\n`);
   command('pg_ctl', ['-D', data, '-l', path.join(output, 'postgres-server.log'), '-w', 'start']); started = true;
   pool = new Pool({ host: '127.0.0.1', port, user: 'strict_validation', database: 'postgres', ssl: false, max: 12, options: '-c lock_timeout=10000 -c statement_timeout=20000' });
-  report.database = (await pool.query("SELECT version(),current_database(),current_user,current_setting('fsync') AS fsync,current_setting('synchronous_commit') AS synchronous_commit")).rows[0];
+  report.database = (await pool.query("SELECT version(),current_database(),current_user,current_setting('fsync') AS fsync,current_setting('synchronous_commit') AS synchronous_commit,current_setting('listen_addresses') AS listen_addresses,current_setting('unix_socket_directories') AS unix_socket_directories")).rows[0];
+  assert.equal(report.database.listen_addresses, '127.0.0.1');
+  assert.equal(report.database.unix_socket_directories, '');
   await migrateDatabase(pool); report.migrations = MIGRATION_FILES;
   await pool.query("UPDATE store_settings SET setting_value=$1 WHERE setting_key='shipping_rates'", [JSON.stringify({ 'Toàn quốc': 20000 })]);
   await family('stock-last-unit', async i => {

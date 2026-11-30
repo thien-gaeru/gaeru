@@ -13,10 +13,11 @@ const { PassThrough } = require('node:stream');
 test('admin dump closes real file handles before removing temp files on success, disconnect and write failure', async (t) => {
   const tempParent = fs.realpathSync(os.tmpdir());
   const fixture = fs.mkdtempSync(path.join(tempParent, 'gaeru-dump-lifecycle-'));
-  const previousEnv = Object.fromEntries(['ADMIN_DATA_DIR', 'TEMP', 'TMP'].map(key => [key, process.env[key]]));
+  const previousEnv = Object.fromEntries(['ADMIN_DATA_DIR', 'TEMP', 'TMP', 'TMPDIR'].map(key => [key, process.env[key]]));
   process.env.ADMIN_DATA_DIR = fixture;
   process.env.TEMP = fixture;
   process.env.TMP = fixture;
+  process.env.TMPDIR = fixture;
   const original = {
     spawn: cp.spawn,
     openSync: fs.openSync,
