@@ -14,6 +14,10 @@ function fixture(t) {
   // TEST ONLY: fabricated approvals/keys never leave this disposable fixture.
   profile.state = 'APPROVED'; profile.masterPlanSha256 = plan;
   const report = { schemaVersion: 1, candidateCommit: candidate, status: 'PASS', scope: 'UNIT FIXTURE ONLY - not GAERU acceptance', tool: { name: 'test-fixture', version: '1' }, results: { execution: { total: 2, passed: 2, failed: 0, unresolvedSkips: 0, flaky: 0 } } };
+  // Synthetic counts exercise the decision contract, never project coverage.
+  report.results.coverage = Object.fromEntries(['lines', 'statements', 'branches', 'functions'].map(name => [name, { total: 100, covered: name === 'branches' ? 90 : 95 }]));
+  report.results.tierACoverage = Object.fromEntries(['lines', 'branches', 'functions'].map(name => [name, { total: 100, covered: 100 }]));
+  report.results.changedCoverage = Object.fromEntries(['lines', 'branches'].map(name => [name, { total: 100, covered: name === 'branches' ? 90 : 95 }]));
   fs.writeFileSync(path.join(root, 'artifact'), 'UNIT FIXTURE NOT A RELEASE');
   const manifest = { schemaVersion: 1, producer: 'unit-test-author', candidate: { commit: candidate, artifact: { path: 'artifact', sha256: sha256(fs.readFileSync(path.join(root, 'artifact'))) } }, masterPlanSha256: plan, profileSha256: null, evidence: [{ id: 'unit-report', path: 'report.json', sha256: null }], gates: GATES.map(id => ({ id, status: 'PASS', reason: 'signed synthetic unit fixture', evidenceIds: ['unit-report'] })), openConfirmedFindings: [], untriagedFindings: [], counterexamples: [] };
   const privateKeys = {}, trust = { schemaVersion: 1, policyId: 'SYNTHETIC-UNIT-TEST-ONLY', approvedProfileSha256: null, masterPlanSha256: plan, authorities: {} };
@@ -124,4 +128,70 @@ test('existing verified external approvals can satisfy signoff without creating 
   assert.equal(evaluate(input).decision, 'STRICT_PASS');
   input.trust.verifiedSignoffs.owner.manifestSha256 = '0'.repeat(64);
   assert.equal(evaluate(input).decision, 'BLOCKED');
+});
+
+test('coverage gates cannot substitute execution-only or unrelated report kinds', async t => {
+  for (const [gate, key] of [['Q08', 'coverage'], ['Q09', 'tierACoverage'], ['Q10', 'changedCoverage']]) await t.test(gate, t => {
+    const f = fixture(t); delete f.report.results[key];
+    const result = evaluate(f.input());
+    assert.equal(result.decision, 'BLOCKED');
+    assert.ok(result.problems.some(message => message.startsWith(gate + ':') && message.includes(key)));
+  });
+});
+
+test('coverage checks apply the actual approved thresholds, including stricter profiles', async t => {
+  for (const [group, metric, threshold] of [['coverage', 'lines', 96], ['coverage', 'branches', 91], ['changedCoverage', 'lines', 96], ['changedCoverage', 'branches', 91]]) await t.test(group + '.' + metric, t => {
+    const f = fixture(t); f.profile.thresholds[group][metric] = threshold;
+    const result = evaluate(f.input());
+    assert.equal(result.decision, 'BLOCKED');
+    assert.ok(result.problems.some(message => message.includes(group) && message.includes(metric)));
+    f.report.results[group][metric].covered = threshold;
+    assert.equal(evaluate(f.input()).decision, 'STRICT_PASS');
+  });
+});
+
+test('typed coverage evidence rejects malformed groups, partial Tier A, and changed-code undercoverage', async t => {
+  for (const kind of ['null', 'false', 'array', 'tier-a-partial', 'changed-below', 'fractional-count', 'missing-metric']) await t.test(kind, t => {
+    const f = fixture(t);
+    if (kind === 'null') f.report.results.coverage = null;
+    if (kind === 'false') f.report.results.tierACoverage = false;
+    if (kind === 'array') f.report.results.changedCoverage = [];
+    if (kind === 'tier-a-partial') f.report.results.tierACoverage.branches.covered = 99;
+    if (kind === 'changed-below') f.report.results.changedCoverage.branches.covered = 89;
+    if (kind === 'fractional-count') f.report.results.tierACoverage.lines.total = 100.5;
+    if (kind === 'missing-metric') delete f.report.results.tierACoverage.functions;
+    const result = evaluate(f.input());
+    assert.equal(result.decision, 'BLOCKED');
+  });
+});
+
+test('impossible percentage policies and fractional property-case counts fail closed', async t => {
+  for (const kind of ['coverage-over-100', 'mutation-over-100', 'inventory-over-100', 'fractional-cases']) await t.test(kind, t => {
+    const f = fixture(t);
+    if (kind === 'coverage-over-100') f.profile.thresholds.coverage.lines = 101;
+    if (kind === 'mutation-over-100') f.profile.thresholds.mutation.tierAPercent = 101;
+    if (kind === 'inventory-over-100') f.profile.thresholds.inventoryClassifiedPercent = 101;
+    if (kind === 'fractional-cases') f.profile.thresholds.criticalPropertyCases = 1000.5;
+    assert.equal(evaluate(f.input()).decision, 'BLOCKED');
+  });
+});
+
+test('malformed coverage-gate evidence ID lists are blocked without throwing', async t => {
+  for (const value of [null, 'unit-report', { id: 'unit-report' }]) await t.test(JSON.stringify(value), t => {
+    const f = fixture(t); f.manifest.gates.find(gate => gate.id === 'Q08').evidenceIds = value;
+    assert.equal(evaluate(f.input()).decision, 'BLOCKED');
+  });
+});
+
+test('Q07 cannot substitute absent or malformed execution counts with coverage-only evidence', async t => {
+  for (const kind of ['absent', 'null', 'false', 'array']) await t.test(kind, t => {
+    const f = fixture(t);
+    if (kind === 'absent') delete f.report.results.execution;
+    if (kind === 'null') f.report.results.execution = null;
+    if (kind === 'false') f.report.results.execution = false;
+    if (kind === 'array') f.report.results.execution = [];
+    const result = evaluate(f.input());
+    assert.equal(result.decision, 'BLOCKED');
+    assert.ok(result.problems.some(message => message.startsWith('Q07:') && message.includes('execution')));
+  });
 });

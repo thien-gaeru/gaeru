@@ -13,7 +13,19 @@ The external trust store is an operator-managed trust root, outside the candidat
 
 Manifest schema 1 has `producer`, `candidate.commit`, `candidate.artifact.{path,sha256}`, `masterPlanSha256`, `profileSha256`, `evidence[]`, exactly 26 `gates[]`, and explicit arrays `openConfirmedFindings`, `untriagedFindings`, `counterexamples`. Each gate has `id`, `status`, `reason`; PASS requires nonempty `evidenceIds` referencing PASS reports. N/A also requires an exact `approvalReference` in the protected policy's `approvedNotApplicable` map. FAIL, BLOCKED and NOT_RUN remain visible. A signed risk acceptance does not erase an open defect from STRICT.
 
-Each evidence item has unique `id`, relative `path`, exact `sha256`. Linked JSON reports require `schemaVersion:1`, `candidateCommit`, `status`, nonempty `scope`, `tool.{name,version}` and nonempty `results`. `results.execution`, when used, requires positive integer `total`, `passed===total`, `failed:0`, `unresolvedSkips:0`, `flaky:0`. Global `results.coverage`, when used, requires covered/total counts for lines/statements/branches/functions meeting 95/95/90/95 with positive denominators. These common checks supplement the independent gate-specific review; they do not replace Q03/Q04/Q09/Q11–Q26 semantic verifiers. Supplementary raw logs should be linked from a report, not masquerade as a PASS report.
+Each evidence item has unique `id`, relative `path`, exact `sha256`. Linked JSON reports require `schemaVersion:1`, `candidateCommit`, `status`, nonempty `scope`, `tool.{name,version}` and nonempty `results`. **Q07 PASS requires a linked PASS report with `results.execution` counts.** A present execution group must be an object with positive integer `total`, `passed===total`, `failed:0`, `unresolvedSkips:0`, `flaky:0`; `null`, `false`, arrays or absence cannot substitute coverage-only evidence for Q07. These counters do not establish that the complete mandatory test inventory was executed; independent scope review still applies. Supplementary raw logs should be linked from a report, not masquerade as a PASS report.
+
+Coverage gates require their own linked PASS report kind; an execution-only report cannot satisfy them. Each metric below is `{covered, total}` with safe integer counts, a positive denominator and `0 <= covered <= total`:
+
+| Gate | Required report field | Required metrics and minimum percentages |
+|---|---|---|
+| Q08 | `results.coverage` | lines/statements/functions 95%, branches 90% |
+| Q09 | `results.tierACoverage` | reachable Tier A lines/branches/functions 100% |
+| Q10 | `results.changedCoverage` | changed lines 95%, changed branches 90% |
+
+These are fixed minima: the evaluator applies the **higher actual approved profile threshold** when the approved policy requires more. Percentage thresholds above 100 and noninteger property/concurrency case budgets are invalid. A present coverage group must be an object with every required metric; `null`, `false`, arrays or omitted metrics cannot bypass checks. Zero denominators do not become 100%; applicability still needs explicit authorized handling.
+
+The typed counts check does **not** prove that the denominator covers every maintained/testable file, every reachable Tier A path, or the complete change set. It does not prove test-oracle correctness, exclusion approval, per-module mutation completion or reviewer independence in the real world. The independent reviewer must verify those scope bindings, source mappings and raw reports before approving; Q03/Q04/Q09/Q11–Q26 still need their semantic verifiers. Synthetic unit fixtures declare fabricated counts only to test this contract and are never GAERU coverage or release acceptance.
 
 All report bytes and artifact bytes must remain beneath the evidence root; traversal, symlink escape, stale SHA, foreign candidate, duplicate/unknown/missing gate, empty result, mandatory skip, lowered fixed threshold, and dirty candidate block acceptance. This version conservatively requires exact RC reports; reuse of earlier unchanged component evidence requires an independently reviewed adapter and is not silently accepted.
 

@@ -38,9 +38,12 @@ function evaluate({ manifestBytes, profileBytes, trust, approvals, evidenceRoot,
   if (sha256(profileBytes) !== trust?.approvedProfileSha256 || manifest.profileSha256 !== trust?.approvedProfileSha256) block('profile bytes are not pinned by trusted approval policy');
   if (!Array.isArray(profile.mandatoryGates) || profile.mandatoryGates.length !== 26 || GATES.some(id => !profile.mandatoryGates.includes(id))) block('approved profile must preserve all Q01-Q26 gates');
   const minima = { inventoryClassifiedPercent: 100, firstPartyReviewPercent: 100, mandatoryRequirementPassPercent: 100, mandatoryTestPassPercent: 100, tierAReachableCoveragePercent: 100, criticalPropertyCases: 1000, highRiskValidationCases: 10000, highRiskConcurrencyInterleavings: 100 };
-  for (const [name, minimum] of Object.entries(minima)) if (!Number.isFinite(profile.thresholds?.[name]) || profile.thresholds[name] < minimum) block('profile lowers/misses fixed threshold: ' + name);
+  for (const [name, minimum] of Object.entries(minima)) {
+    const value = profile.thresholds?.[name], percentage = name.endsWith('Percent');
+    if (!Number.isFinite(value) || value < minimum || (percentage ? value > 100 : !Number.isSafeInteger(value))) block('profile invalid/lowers/misses fixed threshold: ' + name);
+  }
   for (const [group, metrics] of Object.entries({ coverage: { lines: 95, statements: 95, branches: 90, functions: 95 }, changedCoverage: { lines: 95, branches: 90 }, mutation: { globalModulePercent: 85, tierAPercent: 95 } })) {
-    for (const [metric, minimum] of Object.entries(metrics)) if (!Number.isFinite(profile.thresholds?.[group]?.[metric]) || profile.thresholds[group][metric] < minimum) block('profile lowers/misses fixed threshold: ' + group + '.' + metric);
+    for (const [metric, minimum] of Object.entries(metrics)) if (!Number.isFinite(profile.thresholds?.[group]?.[metric]) || profile.thresholds[group][metric] < minimum || profile.thresholds[group][metric] > 100) block('profile invalid/lowers/misses fixed threshold: ' + group + '.' + metric);
   }
   if (profile.thresholds?.mandatoryUnresolvedSkips !== 0 || profile.thresholds?.openConfirmedReleaseDefects !== 0 || profile.thresholds?.mutation?.timeoutCountsAsKilled !== false || profile.thresholds?.mutation?.equivalentRequiresIndependentApproval !== true) block('profile weakens strict skip/defect/mutation policy');
   for (const key of ['openConfirmedFindings', 'untriagedFindings', 'counterexamples']) {
@@ -60,16 +63,27 @@ function evaluate({ manifestBytes, profileBytes, trust, approvals, evidenceRoot,
       if (!object(report) || report.schemaVersion !== 1 || report.candidateCommit !== actualCommit || !nonempty(report.scope) || !nonempty(report.tool?.name) || !nonempty(report.tool?.version)) throw Error('report schema, commit, scope or tool identity missing/stale');
       if (!['PASS', 'FAIL', 'BLOCKED', 'NOT_RUN'].includes(report.status)) throw Error('invalid report status');
       if (!object(report.results) || Object.keys(report.results).length === 0) throw Error('empty report results');
-      if (report.status === 'PASS' && report.results.execution) {
+      if (report.status === 'PASS' && Object.hasOwn(report.results, 'execution')) {
         const e = report.results.execution;
+        if (!object(e)) throw Error('execution counts must be an object');
         if (!Number.isSafeInteger(e.total) || e.total <= 0 || e.passed !== e.total || e.failed !== 0 || e.unresolvedSkips !== 0 || e.flaky !== 0) throw Error('PASS cannot contain empty, failed, skipped or flaky mandatory execution');
       }
-      // Count-derived coverage prevents a claimed 100% over an empty denominator.
-      if (report.status === 'PASS' && report.results.coverage) {
-        const minimum = { lines: 95, statements: 95, branches: 90, functions: 95 };
-        for (const [metric, threshold] of Object.entries(minimum)) {
-          const row = report.results.coverage[metric];
-          if (!row || !Number.isSafeInteger(row.total) || row.total <= 0 || !Number.isSafeInteger(row.covered) || row.covered < 0 || row.covered > row.total || row.covered / row.total * 100 < threshold) throw Error('coverage counts missing/below master-plan threshold: ' + metric);
+      // Counts validate the declared report kind; complete source/branch scope
+      // and test oracles still require the independent semantic review.
+      const coverageContracts = {
+        coverage: { lines: 95, statements: 95, branches: 90, functions: 95 },
+        tierACoverage: { lines: 100, branches: 100, functions: 100 },
+        changedCoverage: { lines: 95, branches: 90 }
+      };
+      for (const [kind, minima] of Object.entries(coverageContracts)) {
+        if (report.status !== 'PASS' || !Object.hasOwn(report.results, kind)) continue;
+        const counts = report.results[kind];
+        if (!object(counts)) throw Error('coverage counts must be an object: ' + kind);
+        for (const [metric, minimum] of Object.entries(minima)) {
+          const configured = kind === 'tierACoverage' ? profile.thresholds?.tierAReachableCoveragePercent : profile.thresholds?.[kind]?.[metric];
+          const threshold = Number.isFinite(configured) ? Math.max(minimum, configured) : minimum;
+          const row = counts[metric];
+          if (!object(row) || !Number.isSafeInteger(row.total) || row.total <= 0 || !Number.isSafeInteger(row.covered) || row.covered < 0 || row.covered > row.total || row.covered / row.total * 100 < threshold) throw Error('coverage counts missing/below approved threshold: ' + kind + '.' + metric);
         }
       }
       byId.set(item.id, report);
@@ -86,6 +100,9 @@ function evaluate({ manifestBytes, profileBytes, trust, approvals, evidenceRoot,
     if (gate.status === 'PASS') {
       if (!Array.isArray(gate.evidenceIds) || gate.evidenceIds.length === 0) block(gate.id + ': PASS requires evidence');
       else for (const id of gate.evidenceIds) if (byId.get(id)?.status !== 'PASS') block(gate.id + ': missing/non-PASS evidence ' + id);
+      if (gate.id === 'Q07' && (!Array.isArray(gate.evidenceIds) || !gate.evidenceIds.some(id => object(byId.get(id)?.results?.execution)))) block('Q07: PASS requires linked execution counts');
+      const requiredCoverage = { Q08: 'coverage', Q09: 'tierACoverage', Q10: 'changedCoverage' }[gate.id];
+      if (requiredCoverage && (!Array.isArray(gate.evidenceIds) || !gate.evidenceIds.some(id => object(byId.get(id)?.results?.[requiredCoverage])))) block(gate.id + ': PASS requires linked ' + requiredCoverage + ' counts');
     }
     if (gate.status === 'N/A' && (!nonempty(gate.approvalReference) || trust?.approvedNotApplicable?.[gate.id] !== gate.approvalReference)) block(gate.id + ': N/A is not explicitly approved in trusted policy');
   }
