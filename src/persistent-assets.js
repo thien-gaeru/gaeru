@@ -13,6 +13,107 @@ function resolveSafeAssetPath(relPath){
  if(!resolved.startsWith(ASSETS_ROOT+path.sep))return null;
  return resolved;
 }
+
+const MAX_LOCAL_ASSET_BYTES=25*1024*1024;
+const unsafeLocalAsset=()=>Object.assign(Error('SITE_ASSET_UNSAFE'),{code:'SITE_ASSET_UNSAFE',status:404});
+const sameFile=(left,right)=>left.dev===right.dev&&left.ino===right.ino;
+const samePath=(left,right)=>process.platform==='win32'?left.toLowerCase()===right.toLowerCase():left===right;
+function containedLocalAsset(root,relative){
+ if(typeof relative!=='string'||!relative||relative.includes('\0')||relative.includes('\\')||path.isAbsolute(relative))throw unsafeLocalAsset();
+ const base=path.resolve(root),filename=path.resolve(base,relative);
+ if(!filename.startsWith(base+path.sep))throw unsafeLocalAsset();
+ return filename;
+}
+function regularLocalAsset(stat,{maxBytes=MAX_LOCAL_ASSET_BYTES,allowEmpty=false}={}){
+ if(!stat.isFile()||!Number.isSafeInteger(stat.size)||stat.size<(allowEmpty?0:1)||stat.size>maxBytes)throw unsafeLocalAsset();
+ return stat;
+}
+async function openLocalAsset(relative,root=ASSETS_ROOT,options={}){
+ const filename=containedLocalAsset(root,relative),parsed=path.parse(filename),parts=filename.slice(parsed.root.length).split(path.sep).filter(Boolean);
+ let handle;
+ if(process.platform==='linux'){
+  // Node has no openat API. Linux procfs anchors each component to an open parent
+  // descriptor; O_NOFOLLOW rejects links without a realpath-then-open race. Keep
+  // all parent handles until the leaf is open, and fail closed if procfs is absent.
+  if(!constants.O_DIRECTORY||!constants.O_NOFOLLOW)throw unsafeLocalAsset();
+  const directories=[],flags=constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW;
+  try{
+   let directory=await fs.open(parsed.root,flags);directories.push(directory);
+   for(const part of parts.slice(0,-1)){
+    directory=await fs.open('/proc/self/fd/'+directory.fd+'/'+part,flags);directories.push(directory);
+   }
+   handle=await fs.open('/proc/self/fd/'+directory.fd+'/'+parts.at(-1),constants.O_RDONLY|constants.O_NOFOLLOW|(constants.O_NONBLOCK||0));
+   return {handle,stat:regularLocalAsset(await handle.stat(),options)};
+  }catch(error){
+   if(handle)await handle.close().catch(()=>{});
+   // Do not retry an unanchored path when procfs/NOFOLLOW cannot open it.
+   if(['ELOOP','ENOTDIR'].includes(error.code))throw unsafeLocalAsset();
+   throw error;
+  }finally{await Promise.allSettled(directories.map(directory=>directory.close()));}
+ }
+ // Portable fallback: reject every link, then recheck ancestry and leaf identity
+ // against the opened handle before reading. Source ancestry must remain protected
+ // from untrusted writers; this is not a portable replacement for openat semantics.
+ const ancestors=[];let current=parsed.root;
+ try{
+  for(const part of [null,...parts.slice(0,-1)]){
+   if(part!==null)current=path.join(current,part);
+   const stat=await fs.lstat(current);
+   if(!stat.isDirectory()||stat.isSymbolicLink()||!samePath(path.resolve(await fs.realpath(current)),current))throw unsafeLocalAsset();
+   ancestors.push({filename:current,stat});
+  }
+  const before=await fs.lstat(filename);
+  if(before.isSymbolicLink())throw unsafeLocalAsset();
+  regularLocalAsset(before,options);
+  handle=await fs.open(filename,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
+  const stat=regularLocalAsset(await handle.stat(),options);
+  if(!sameFile(before,stat))throw unsafeLocalAsset();
+  for(const ancestor of ancestors){
+   const after=await fs.lstat(ancestor.filename);
+   if(!after.isDirectory()||after.isSymbolicLink()||!sameFile(ancestor.stat,after)||!samePath(path.resolve(await fs.realpath(ancestor.filename)),ancestor.filename))throw unsafeLocalAsset();
+  }
+  const after=await fs.lstat(filename);
+  if(after.isSymbolicLink()||!sameFile(after,stat))throw unsafeLocalAsset();
+  return {handle,stat};
+ }catch(error){if(handle)await handle.close().catch(()=>{});throw error;}
+}
+async function readLocalAsset(relative,root=ASSETS_ROOT){
+ const {handle}=await openLocalAsset(relative,root);
+ try{return await handle.readFile();}finally{await handle.close();}
+}
+
+
+async function streamLocalAsset(req,res,relative,mime,cacheControl){
+ const opened=await openLocalAsset(relative,ASSETS_ROOT,{maxBytes:Number.MAX_SAFE_INTEGER,allowEmpty:true});let stream;
+ try{
+  if(res.destroyed||res.writableEnded){await opened.handle.close();return res;}
+  const stat=opened.stat,total=stat.size,etag='W/"'+total.toString(16)+'-'+Math.trunc(stat.mtimeMs).toString(16)+'"';
+  res.type(mime).set({'Cache-Control':cacheControl,'ETag':etag,'Last-Modified':stat.mtime.toUTCString(),'Accept-Ranges':'bytes','X-Content-Type-Options':'nosniff','X-GAERU-Asset-Backend':'local-fallback'});
+  if(req.fresh){await opened.handle.close();return res.status(304).end();}
+  if(req.method==='HEAD'||total===0){await opened.handle.close();return res.set('Content-Length',String(total)).end();}
+  let start=0,end=total-1,partial=false;
+  const range=req.headers.range,ifRange=req.headers['if-range'];
+  // If-Range requires a strong tag or a sufficiently recent HTTP date. Local
+  // metadata tags intentionally remain weak, like the previous static handler.
+  const rangeAllowed=!ifRange||!ifRange.includes('"')&&Number.isFinite(Date.parse(ifRange))&&Date.parse(ifRange)>=Math.floor(stat.mtimeMs/1000)*1000;
+  if(range&&rangeAllowed){
+   const match=/^bytes=(\d*)-(\d*)$/.exec(range);let first,last;
+   if(match&&(match[1]||match[2])){
+    if(!match[1]){const suffix=Number(match[2]);if(Number.isSafeInteger(suffix)&&suffix>0){first=Math.max(0,total-suffix);last=total-1;}}
+    else{first=Number(match[1]);last=match[2]?Number(match[2]):total-1;if(Number.isSafeInteger(last))last=Math.min(last,total-1);else first=undefined;}
+   }
+   if(!Number.isSafeInteger(first)||first<0||first>=total||!Number.isSafeInteger(last)||last<first){await opened.handle.close();return res.status(416).set('Content-Range','bytes */'+total).end();}
+   start=first;end=last;partial=true;
+  }
+  stream=opened.handle.createReadStream({start,end,autoClose:true});
+  stream.on('error',()=>{opened.handle.close().catch(()=>{});if(!res.headersSent)res.sendStatus(500);else res.destroy();});
+  res.on('close',()=>{if(!stream.destroyed)stream.destroy();});
+  if(partial)res.status(206).set('Content-Range',`bytes ${start}-${end}/${total}`);
+  res.set('Content-Length',String(end-start+1));
+  return stream.pipe(res);
+ }catch(error){if(stream&&!stream.destroyed)stream.destroy();await opened.handle.close().catch(()=>{});throw error;}
+}
+
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const widths=[480,800,1200,1600];
 const snapshotCaches=new WeakMap();
@@ -128,14 +229,12 @@ async function getPreGeneratedWebp(relative, width = null) {
   const match = variants?.find(v => v.width === width || v.url.includes('-display-' + width + '-'));
   if (match?.url) {
     try {
-      const diskFile = resolveSafeAssetPath(match.url.replace(/^\/assets\//, ''));
-      if (diskFile) buffer = await fs.readFile(diskFile);
+      buffer = await readLocalAsset(match.url.replace(/^\/assets\//, ''));
     } catch (_) {}
   }
   if (!buffer && relative && relative.endsWith('.webp')) {
     try {
-      const directWebp = resolveSafeAssetPath(relative.replace(/\.webp$/, '-w' + width + '.webp'));
-      if (directWebp) buffer = await fs.readFile(directWebp);
+      buffer = await readLocalAsset(relative.replace(/\.webp$/, '-w' + width + '.webp'));
     } catch (_) {}
   }
   if (buffer) {
@@ -161,21 +260,18 @@ async function getPreGeneratedAvif(relative, width = null) {
     const match = variants?.find(v => v.width === width || v.url.includes('-display-' + width + '-'));
     if (match?.avifUrl) {
       try {
-        const diskFile = resolveSafeAssetPath(match.avifUrl.replace(/^\/assets\//, ''));
-        if (diskFile) buffer = await fs.readFile(diskFile);
+        buffer = await readLocalAsset(match.avifUrl.replace(/^\/assets\//, ''));
       } catch (_) {}
     }
     if (!buffer && relative && relative.endsWith('.webp')) {
       try {
-        const directSizedAvif = resolveSafeAssetPath(relative.replace(/\.webp$/, '-w' + width + '.avif'));
-        if (directSizedAvif) buffer = await fs.readFile(directSizedAvif);
+        buffer = await readLocalAsset(relative.replace(/\.webp$/, '-w' + width + '.avif'));
       } catch (_) {}
     }
     if (!buffer) return null;
   } else if (relative && relative.endsWith('.webp')) {
     try {
-      const directAvif = resolveSafeAssetPath(relative.replace(/\.webp$/, '.avif'));
-      if (directAvif) buffer = await fs.readFile(directAvif);
+      buffer = await readLocalAsset(relative.replace(/\.webp$/, '.avif'));
     } catch (_) {}
   }
   if (buffer) {
@@ -246,7 +342,7 @@ async function warmStaticAssets(pool){
     if(!row)continue;
     await cache.get(row.storage_key,async()=>disk.read(row.storage_key));
    }else{
-    const raw=await fs.readFile(path.join(__dirname,'..','assets',rel));
+    const raw=await readLocalAsset(rel);
     await cache.get('local:'+rel,()=>raw);
    }
    await getPreGeneratedAvif(rel,null);
@@ -266,7 +362,7 @@ async function syncAssets(pool,{source=path.join(__dirname,'..','assets')}={}){
    if(!entry.isFile()||!valid(relative))continue;
    if(++count>10000)throw Error('SITE_ASSET_LIMIT');
    const stat=await fs.lstat(location);if(!stat.isFile()||stat.size<1||stat.size>25*1024*1024)throw Error('SITE_ASSET_SIZE');
-   const handle=await fs.open(location,constants.O_RDONLY|(constants.O_NOFOLLOW||0));let bytes;try{bytes=await handle.readFile();}finally{await handle.close();}
+   const {handle}=await openLocalAsset(relative,source);let bytes;try{bytes=await handle.readFile();}finally{await handle.close();}
    const sha256=hash(bytes),name=sha256+path.extname(relative).toLowerCase(),key='site-assets/'+name,target=path.join(dir,name);
    let exists=false;try{const actual=await disk.read(key);if(actual.length!==bytes.length||hash(actual)!==sha256)throw Error('SITE_ASSET_INTEGRITY');exists=true;}catch(e){if(e.code!=='ENOENT')throw e;}
    if(!exists){const temporary=path.join(dir,'.'+randomUUID()+'.copying'),file=await fs.open(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|(constants.O_NOFOLLOW||0),0o600);try{await file.writeFile(bytes);await file.sync();}finally{await file.close();}try{await fs.link(temporary,target);}catch(e){if(e.code!=='EEXIST')throw e;}finally{await fs.unlink(temporary);}const actual=await disk.read(key);if(actual.length!==bytes.length||hash(actual)!==sha256)throw Error('SITE_ASSET_INTEGRITY');}
@@ -309,10 +405,8 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
     }
   }
   if(!filesystem.configured()){
-   if(!isImage)return next();
-   if(!width&&!qualifiesForSelectiveAvif(req))return next();
    try{
-    if(width){
+    if(width&&isImage){
      const preWebp = await getPreGeneratedWebp(relative, width);
      if(preWebp){
       res.type('image/webp').set({'Cache-Control':cacheControl,'ETag':preWebp.etag,'X-Content-Type-Options':'nosniff'});
@@ -326,21 +420,19 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
       if(req.fresh)return res.status(304).end();
       return res.send(cachedWebp);
      }
-     const localFile=resolveSafeAssetPath(relative);
-     if(!localFile)return next();
-     const raw=await fs.readFile(localFile);
+     const raw=await readLocalAsset(relative);
      const etag='"'+hash(raw)+'"';
      res.type(mime||'application/octet-stream').set({'Cache-Control':cacheControl,'ETag':etag,'X-Content-Type-Options':'nosniff'});
      if(req.fresh)return res.status(304).end();
      return res.send(raw);
     }
-    return next();
-   }catch{return next();}
+    const localCacheControl=/-[0-9a-f]{8,32}\.(?:webp|png|jpe?g|avif)$/i.test(relative)&&process.env.MEDIA_CACHE_ENABLED!=='false'?'public, max-age=31536000, immutable':'public, max-age=0, must-revalidate';
+    return await streamLocalAsset(req,res,relative,mime,localCacheControl);
+   }catch{return res.set('Cache-Control','no-store').sendStatus(404);}
   }
   const serveLocalFallback=async()=>{
-    const localFile=resolveSafeAssetPath(relative);
-    if(!localFile)throw Object.assign(Error('SITE_ASSET_PATH'),{code:'ENOENT'});
-    const raw=await fs.readFile(localFile);
+    if(mime==='video/mp4')return streamLocalAsset(req,res,relative,mime,cacheControl);
+    const raw=await readLocalAsset(relative);
     if(width&&isImage){
       const preWebp = await getPreGeneratedWebp(relative, width);
       if(preWebp){
@@ -381,10 +473,7 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
         opened = await disk.openRead(row.storage_key);
       } catch (err) {
         if (err.code === 'ENOENT') {
-          const localVideo = resolveSafeAssetPath(relative);
-          if (!localVideo) throw err;
-          const localHandle = await fs.open(localVideo, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
-          opened = { handle: localHandle, stat: await localHandle.stat() };
+          opened = await openLocalAsset(relative,ASSETS_ROOT,{maxBytes:Number.MAX_SAFE_INTEGER});
         } else {
           throw err;
         }
@@ -453,9 +542,7 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
         return value;
       }catch(err){
         if(err.code==='ENOENT'){
-          const fallbackPath = resolveSafeAssetPath(relative);
-          if(!fallbackPath)throw err;
-          const fallbackBytes = await fs.readFile(fallbackPath);
+          const fallbackBytes = await readLocalAsset(relative);
           if(fallbackBytes.length!==Number(row.byte_size)||hash(fallbackBytes)!==row.sha256){
             throw Error('SITE_ASSET_FALLBACK_INTEGRITY');
           }

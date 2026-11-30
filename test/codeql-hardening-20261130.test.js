@@ -60,7 +60,7 @@ test('seo-pages /index.html redirect reconstructs query safely without open redi
   assert.equal(loc.startsWith('//'), false);
 });
 
-test('product-workspace batch upload enforces explicit array type and 20-file hard cap', async () => {
+test('product-workspace batch upload enforces explicit array type and the same 10-file handler cap', async () => {
   const { admin } = createProductWorkspace({ query: async () => ({ rows: [] }) });
   const uploadLayer = admin.stack.find(
     (layer) => layer.route && Array.isArray(layer.route.path) && layer.route.path.includes('/catalog-images') && layer.route.methods.post
@@ -84,10 +84,10 @@ test('product-workspace batch upload enforces explicit array type and 20-file ha
   assert.equal(spoofed.statusCode, 400);
   assert.match(spoofed.payload.error, /chọn ít nhất một file ảnh/);
 
-  // More than 20 files must be rejected immediately before image decoding
-  const tooMany = await invoke({ images: Array.from({ length: 21 }, () => ({ mimetype: 'image/png', buffer: Buffer.alloc(16) })) });
+  // The handler must match the multipart parser's 10-file cap before image decoding.
+  const tooMany = await invoke({ images: Array.from({ length: 11 }, () => ({ mimetype: 'image/png', buffer: Buffer.alloc(16) })) });
   assert.equal(tooMany.statusCode, 400);
-  assert.match(tooMany.payload.error, /Tối đa 20/);
+  assert.match(tooMany.payload.error, /Tối đa 10/);
 });
 
 test('commerce.js quick-choose image updates always pass through allowlist sanitization', () => {

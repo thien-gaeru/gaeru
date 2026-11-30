@@ -4,6 +4,8 @@ const {Router}=require('express'),{z}=require('zod'),multer=require('multer');
 const {requireCsrf}=require('./security'),{requirePermission}=require('./staff-access'),{withTransaction}=require('./db'),{appendAudit}=require('./audit');
 const inventory=require('./inventory');
 const { readStoredImage } = require('./lib/stored-images');
+const MAX_BATCH_UPLOAD_FILES = 10;
+const BATCH_UPLOAD_LIMIT_MESSAGE = `Tối đa ${MAX_BATCH_UPLOAD_FILES} file ảnh mỗi lần tải lên.`;
 // Only images attached to published products reach this function.
 // Storage objects use immutable keys; a format migration changes the pointer and MIME.
 async function sendPublicCatalogImage(req, res, row) {
@@ -132,7 +134,7 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
  });
  const uploadBatch = multer({
    storage: multer.memoryStorage(),
-   limits: { fileSize: 10 * 1024 * 1024, files: 10, fields: 20 },
+   limits: { fileSize: 10 * 1024 * 1024, files: MAX_BATCH_UPLOAD_FILES, fields: 20 },
    fileFilter: (_req, file, cb) => {
      if (/image\/(jpeg|png|webp)/.test(file.mimetype) || /\.(png|jpe?g|webp)$/i.test(file.originalname)) {
        cb(null, true);
@@ -140,20 +142,18 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
        cb(Object.assign(new Error('Chỉ chấp nhận định dạng ảnh JPG, PNG hoặc WebP!'), { status: 400 }));
      }
    }
- }).fields([{ name: 'image', maxCount: 10 }, { name: 'images', maxCount: 10 }]);
+ }).fields([{ name: 'image', maxCount: MAX_BATCH_UPLOAD_FILES }, { name: 'images', maxCount: MAX_BATCH_UPLOAD_FILES }]);
 
  async function handleBatchUpload(req, res, next) {
-   const MAX_BATCH_UPLOAD_FILES = 20;
    const rawImages = Array.isArray(req.files?.images) ? req.files.images : [];
    const rawImage = Array.isArray(req.files?.image) ? req.files.image : [];
+   if (rawImages.length + rawImage.length + (req.file ? 1 : 0) > MAX_BATCH_UPLOAD_FILES) {
+     return res.status(400).json({ error: BATCH_UPLOAD_LIMIT_MESSAGE });
+   }
    const files = [...rawImages, ...rawImage, ...(req.file ? [req.file] : [])];
    if (!files.length) {
      return res.status(400).json({ error: 'Vui lòng chọn ít nhất một file ảnh.' });
    }
-   if (files.length > MAX_BATCH_UPLOAD_FILES) {
-     return res.status(400).json({ error: `Tối đa ${MAX_BATCH_UPLOAD_FILES} file ảnh mỗi lần tải lên.` });
-   }
-
    const totalFiles = Math.min(files.length, MAX_BATCH_UPLOAD_FILES);
    for (let idx = 0; idx < totalFiles; idx++) {
      const f = files[idx];
@@ -278,7 +278,7 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
    requireCsrf,
    (req, res, next) => uploadBatch(req, res, e => e
      ? res.status(400).json({
-         error: e.message || 'Chọn ảnh PNG, JPG hoặc WebP tối đa 10 MB.'
+         error: e.code === 'LIMIT_FILE_COUNT' ? BATCH_UPLOAD_LIMIT_MESSAGE : (e.message || 'Chọn ảnh PNG, JPG hoặc WebP tối đa 10 MB.')
        })
      : next()),
    handleBatchUpload);

@@ -132,7 +132,10 @@ function createReadinessMiddleware(options = {}) {
       const forceFresh = wantsFresh && isDirectLoopback(req);
       const now = Date.now();
       const cacheRef = instanceProbe ? localCache : globalDbCache;
-      if (!forceFresh && effectiveCacheMs > 0 && cacheRef && (now - cacheRef.checkedAt) < (cacheRef.ok ? effectiveCacheMs : Math.min(250, effectiveCacheMs))) {
+      // A wall-clock rollback must invalidate the cache rather than prolong a
+      // healthy result while a replacement DB probe would already be failing.
+      const cacheAge = cacheRef ? now - cacheRef.checkedAt : 0;
+      if (!forceFresh && effectiveCacheMs > 0 && cacheRef && cacheAge >= 0 && cacheAge < (cacheRef.ok ? effectiveCacheMs : Math.min(250, effectiveCacheMs))) {
         if (cacheRef.ok) {
           return res.status(200).json({ status: 'ready', isReady: true, db: 'ok' });
         }
