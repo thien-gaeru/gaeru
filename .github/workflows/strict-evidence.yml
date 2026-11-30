@@ -43,6 +43,7 @@ jobs:
     timeout-minutes: 20
     env:
       PG_IMAGE: postgres:19.0-bookworm@sha256:c5cd2e9e92b375f6d9742e496e2755579681c00921081cd701cf74e82e8d67ac
+      LIBATOMIC_VERSION: 12.2.0-14+deb12u1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,23 +62,49 @@ jobs:
         run: |
           set -euo pipefail
           docker pull "$PG_IMAGE"
-          docker image inspect "$PG_IMAGE" > "$RUNNER_TEMP/strict-native/image.json"
-          pg_uid=$(docker run --rm --entrypoint id "$PG_IMAGE" -u postgres)
-          pg_gid=$(docker run --rm --entrypoint id "$PG_IMAGE" -g postgres)
+          docker image inspect "$PG_IMAGE" > "$RUNNER_TEMP/strict-native/base-image.json"
+          image_dir=$(mktemp -d "$RUNNER_TEMP/strict-native/runtime-image.XXXXXX")
+          cat > "$image_dir/Dockerfile" <<'DOCKERFILE'
+          ARG PG_BASE
+          FROM ${PG_BASE}
+          ARG LIBATOMIC_VERSION
+          USER root
+          RUN apt-get update \
+              && apt-get install -y --no-install-recommends "libatomic1=${LIBATOMIC_VERSION}" \
+              && test "$(dpkg-query -W -f='${Version}' libatomic1)" = "${LIBATOMIC_VERSION}" \
+              && rm -rf /var/lib/apt/lists/*
+          USER postgres
+          DOCKERFILE
+          docker build --pull=false \
+            --build-arg "PG_BASE=$PG_IMAGE" \
+            --build-arg "LIBATOMIC_VERSION=$LIBATOMIC_VERSION" \
+            --tag "gaeru-native-ci:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$image_dir" \
+            2>&1 | tee "$RUNNER_TEMP/strict-native/image-build.log"
+          native_image=$(docker image inspect --format '{{.Id}}' "gaeru-native-ci:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")
+          [[ "$native_image" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker image inspect "$native_image" > "$RUNNER_TEMP/strict-native/image.json"
+          docker run --rm --network none --entrypoint sh "$native_image" -eu -c \
+            'dpkg-query -W -f="\${Package} \${Version} \${Architecture}\n" libatomic1 gcc-12-base; lib_path=$(dpkg-query -L libatomic1 | grep -E "/libatomic\.so\.1\.[0-9.]+$"); test -n "$lib_path"; test -f "$lib_path"; sha256sum "$lib_path"' \
+            > "$RUNNER_TEMP/strict-native/runtime-packages.txt"
+          pg_uid=$(docker run --rm --network none --entrypoint id "$native_image" -u postgres)
+          pg_gid=$(docker run --rm --network none --entrypoint id "$native_image" -g postgres)
           [[ "$pg_uid" =~ ^[0-9]+$ && "$pg_gid" =~ ^[0-9]+$ ]]
           mkdir -p "$RUNNER_TEMP/strict-native/db-parent"
           sudo chown "$pg_uid:$pg_gid" "$RUNNER_TEMP/strict-native/db-parent"
           sudo chmod 0700 "$RUNNER_TEMP/strict-native/db-parent"
           node_dir=$(dirname "$(dirname "$(command -v node)")")
+          docker run --rm --network none --user postgres --entrypoint /opt/node26/bin/node \
+            --mount "type=bind,src=$node_dir,dst=/opt/node26,readonly" \
+            "$native_image" --version | tee "$RUNNER_TEMP/strict-native/node-version.txt"
           git rev-parse HEAD > "$RUNNER_TEMP/strict-native/outer-commit.txt"
-          sha256sum scripts/strict-validation/*.cjs src/{store-api,customer-auth,inventory,finance-api,db,migrate,vnpay,audit}.js > "$RUNNER_TEMP/strict-native/outer-source-sha256.txt"
+          sha256sum .github/workflows/strict-evidence.yml scripts/strict-validation/*.cjs src/{store-api,customer-auth,inventory,finance-api,db,migrate,vnpay,audit}.js > "$RUNNER_TEMP/strict-native/outer-source-sha256.txt"
           docker run --rm --network none --user postgres --workdir /repo \
             --entrypoint /opt/node26/bin/node \
             --mount "type=bind,src=$PWD,dst=/repo,readonly" \
             --mount "type=bind,src=$node_dir,dst=/opt/node26,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/strict-native/db-parent,dst=/evidence" \
             --env NODE_PATH=/repo/node_modules \
-            "$PG_IMAGE" /repo/scripts/strict-validation/run-native-interleavings.cjs \
+            "$native_image" /repo/scripts/strict-validation/run-native-interleavings.cjs \
             --iterations=100 --output=/evidence/native --pg-bin=/usr/lib/postgresql/19/bin --port=55481 \
             | tee "$RUNNER_TEMP/strict-native/native.log"
       - name: Export only reports, excluding database files
