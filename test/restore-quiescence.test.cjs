@@ -98,3 +98,16 @@ for (const mode of ['survives-term', 'kill-error', 'scan-error', 'scan-error-aft
     if (!['scan-error', 'service-running', 'service-error'].includes(mode)) assert.match(result.stdout, /TERM_ATTEMPT/);
   });
 }
+
+test('restore process identity passes independent metadata regressions without reading real processes', () => {
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  const result = spawnSync(python, [path.join(__dirname, 'restore-process-identity.py'), '--source', path.join(__dirname, '../scripts/mi6-backup/gaeru-full-restore.sh')], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+  assert.equal(result.error, undefined, result.error?.message);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const report = JSON.parse(result.stdout.trim());
+  assert.equal(report.status, 'PASS');
+  assert.ok(report.caseCount >= 34);
+  assert.equal(report.passes, report.caseCount);
+  assert.deepEqual(report.failures, []);
+  assert.equal(report.sourceStillSame, true);
+});

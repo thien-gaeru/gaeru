@@ -112,6 +112,43 @@ import os
 import sys
 
 app = os.path.realpath(sys.argv[1])
+logical_app = os.path.normpath(sys.argv[1])
+
+def node_entry(arguments):
+    # Managed Upstart launches normally have no command-line switches. Keep
+    # direct script launches with switches and -- compatible, without treating
+    # eval/print source or preload option values as the entry script.
+    value_options = {
+        '-r', '--require', '--import', '--loader', '--experimental-loader',
+        '-C', '--conditions', '--title', '--input-type', '--icu-data-dir',
+        '--openssl-config', '--env-file', '--env-file-if-exists', '--watch-path',
+        '--snapshot-blob', '--max-old-space-size', '--max-semi-space-size',
+        '--stack-size', '--inspect-port', '--debug-port', '--cpu-prof-dir',
+        '--cpu-prof-name', '--cpu-prof-interval', '--heap-prof-dir',
+        '--heap-prof-name', '--heap-prof-interval', '--diagnostic-dir',
+        '--report-directory', '--report-filename', '--report-signal',
+        '--redirect-warnings', '--trace-event-categories', '--trace-event-file-pattern',
+        '--v8-pool-size'
+    }
+    index = 1
+    unknown_switch = False
+    while index < len(arguments):
+        value = os.fsdecode(arguments[index])
+        if not value:
+            return '', []
+        if value == '--':
+            return (os.fsdecode(arguments[index + 1]) if index + 1 < len(arguments) else ''), []
+        option = value.split('=', 1)[0]
+        if option in ('-e', '--eval', '-p', '--print') or (not value.startswith('--') and value[:2] in ('-e', '-p')):
+            return '', []
+        if value.startswith('-'):
+            if option not in value_options and '=' not in value:
+                unknown_switch = True
+            index += 2 if option in value_options and '=' not in value else 1
+            continue
+        return value, arguments[index + 1:] if unknown_switch else []
+    return '', []
+
 try:
     info = os.stat(app)
     identity = (info.st_dev, info.st_ino)
@@ -120,31 +157,53 @@ except OSError as error:
         raise
     identity = None
 
-for value in os.listdir('/proc'):
-    if not value.isdigit():
+for pid in os.listdir('/proc'):
+    if not pid.isdigit():
         continue
-    base = '/proc/' + value
+    base = '/proc/' + pid
+    node_process = False
     try:
         executable = os.path.basename(os.readlink(base + '/exe'))
         if executable.endswith(' (deleted)'):
             executable = executable[:-10]
         if executable not in ('node', 'nodejs'):
             continue
+        node_process = True
         cwd = os.stat(base + '/cwd')
         same_cwd = identity is not None and (cwd.st_dev, cwd.st_ino) == identity
         with open(base + '/cmdline', 'rb') as stream:
             arguments = stream.read().split(b'\0')
-        # Preserve the existing direct absolute-entry launch case as well.
-        entry = os.fsdecode(arguments[1]) if len(arguments) > 1 else ''
-        absolute_entry = entry.startswith(app + '/src/')
-        if same_cwd or absolute_entry:
-            print(value)
+        entry, uncertain_arguments = node_entry(arguments)
+        resolved_entry = os.path.realpath(entry if os.path.isabs(entry) else os.path.join(base + '/cwd', entry)) if entry else ''
+        direct_entry = resolved_entry.startswith(app + '/src/')
+        managed_identity = False
+        if not same_cwd and not direct_entry:
+            # An orphan can retain its old cwd inode after a directory swap.
+            # node-app.conf exports these two stable identity fields. Other
+            # environment values are never decoded or logged.
+            app_tag, home_tag = b'', b''
+            with open(base + '/environ', 'rb') as stream:
+                for item in stream.read().split(b'\0'):
+                    key, separator, env_value = item.partition(b'=')
+                    if separator and key == b'APP':
+                        app_tag = env_value
+                    elif separator and key == b'HOME':
+                        home_tag = env_value
+            managed_identity = app_tag == b'gaeru' and os.fsdecode(home_tag) in (logical_app, app)
+        if not same_cwd and not direct_entry and not managed_identity:
+            for argument in uncertain_arguments:
+                candidate = os.fsdecode(argument)
+                resolved = os.path.realpath(candidate if os.path.isabs(candidate) else os.path.join(base + '/cwd', candidate)) if candidate else ''
+                if resolved.startswith(app + '/src/'):
+                    raise RuntimeError('Ambiguous Node command line references GAERU; cannot verify quiescence')
+        if same_cwd or direct_entry or managed_identity:
+            print(pid)
     except OSError as error:
         # A process may exit between enumeration and inspection. Other errors
         # mean quiescence could not be verified and must not become "absent".
         if error.errno not in (errno.ENOENT, errno.ESRCH):
             raise
-        if os.path.exists(base) and error.filename and error.filename.endswith('/cwd'):
+        if node_process and os.path.exists(base):
             try:
                 with open(base + '/stat') as stream:
                     state = stream.read().rsplit(')', 1)[1].split()[0]
