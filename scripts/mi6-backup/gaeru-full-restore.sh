@@ -12,6 +12,7 @@ PG_DIR="/userdata/storage/gaeru-pg-backups"
 MEDIA_DIR="/userdata/storage/gaeru-media-backups"
 CHROOT="/userdata/storage/ubuntu"
 CHROOT_STORAGE="/storage/ubuntu"
+GAERU_APP_DIR="/storage/apps/gaeru"
 
 DEPLOY_LOCK="/run/gaeru-deploy.lock"
 DEPLOY_LOCK_OWNED=0
@@ -101,18 +102,110 @@ acquire_deploy_lock() {
   DEPLOY_LOCK_OWNED=1
 }
 
+gaeru_app_pids() {
+  # node-app.conf runs `node "$ENTRY"` from the app directory. Its command
+  # line can therefore be relative; comparing cwd inode also handles chroot
+  # bind mounts whose /proc path differs from the host's /storage alias.
+  python3 - "$GAERU_APP_DIR" <<'PYAPP'
+import errno
+import os
+import sys
+
+app = os.path.realpath(sys.argv[1])
+try:
+    info = os.stat(app)
+    identity = (info.st_dev, info.st_ino)
+except OSError as error:
+    if error.errno != errno.ENOENT:
+        raise
+    identity = None
+
+for value in os.listdir('/proc'):
+    if not value.isdigit():
+        continue
+    base = '/proc/' + value
+    try:
+        executable = os.path.basename(os.readlink(base + '/exe'))
+        if executable.endswith(' (deleted)'):
+            executable = executable[:-10]
+        if executable not in ('node', 'nodejs'):
+            continue
+        cwd = os.stat(base + '/cwd')
+        same_cwd = identity is not None and (cwd.st_dev, cwd.st_ino) == identity
+        with open(base + '/cmdline', 'rb') as stream:
+            arguments = stream.read().split(b'\0')
+        # Preserve the existing direct absolute-entry launch case as well.
+        entry = os.fsdecode(arguments[1]) if len(arguments) > 1 else ''
+        absolute_entry = entry.startswith(app + '/src/')
+        if same_cwd or absolute_entry:
+            print(value)
+    except OSError as error:
+        # A process may exit between enumeration and inspection. Other errors
+        # mean quiescence could not be verified and must not become "absent".
+        if error.errno not in (errno.ENOENT, errno.ESRCH):
+            raise
+        if os.path.exists(base) and error.filename and error.filename.endswith('/cwd'):
+            try:
+                with open(base + '/stat') as stream:
+                    state = stream.read().rsplit(')', 1)[1].split()[0]
+            except IOError as changed:
+                if changed.errno not in (errno.ENOENT, errno.ESRCH):
+                    raise
+            else:
+                if state not in ('Z', 'X'):
+                    raise error
+PYAPP
+}
+
+gaeru_app_running() {
+  local processes
+  if ! processes=$(gaeru_app_pids); then
+    die "Cannot verify whether GAERU processes have stopped"
+  fi
+  [ -n "$processes" ]
+}
+
+gaeru_service_stopped() {
+  local state
+  if state=$(initctl status node-app APP=gaeru 2>&1); then
+    case "$state" in
+      *'stop/waiting'*) return 0 ;;
+      *) return 1 ;;
+    esac
+  else
+    case "$state" in
+      *'Unknown instance:'*|*'Unknown job:'*) return 0 ;;
+      *) die "Cannot verify that node-app APP=gaeru is stopped" ;;
+    esac
+  fi
+}
+
 stop_gaeru_app() {
   say "Stopping node-app (APP=gaeru)..."
   initctl stop node-app APP=gaeru 2>/dev/null || true
-  local w=0
-  while [ "$w" -lt 20 ] && pgrep -f '/storage/apps/gaeru/src/' >/dev/null 2>&1; do
+  local w=0 processes pid
+  while [ "$w" -lt 20 ] && gaeru_app_running; do
     sleep 0.5
     w=$((w + 1))
   done
-  if pgrep -f '/storage/apps/gaeru/src/' >/dev/null 2>&1; then
-    pkill -f '/storage/apps/gaeru/src/' 2>/dev/null || true
-    sleep 1
+  if gaeru_app_running; then
+    if ! processes=$(gaeru_app_pids); then
+      die "Cannot identify remaining GAERU processes"
+    fi
+    for pid in $processes; do
+      kill -TERM -- "$pid" 2>/dev/null || true
+    done
+    w=0
+    while [ "$w" -lt 20 ] && gaeru_app_running; do
+      sleep 0.5
+      w=$((w + 1))
+    done
   fi
+  if gaeru_app_running; then
+    die "GAERU processes are still running; refusing to restore live data"
+  fi
+  gaeru_service_stopped || die "node-app APP=gaeru has not stopped; refusing to restore live data"
+  return 0
 }
 
 start_gaeru_app() {
