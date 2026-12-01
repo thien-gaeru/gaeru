@@ -110,7 +110,7 @@ async function seedViettelCarrier(pool, config, webhookSecret = 'wh-qa24-secret-
   return webhookSecret;
 }
 
-test('QA01 & P2-05: create-local-owner blocks production, CI, and remote DBs and never prints passwords to console', async () => {
+test('QA01 & P2-05: create-local-owner writes only to the fixture and never prints generated credentials', async (t) => {
   const { assertLocalOwnerEnvironment, setup } = require('../scripts/create-local-owner');
 
   assert.throws(() => assertLocalOwnerEnvironment({ NODE_ENV: 'production' }), /production/i);
@@ -125,18 +125,26 @@ test('QA01 & P2-05: create-local-owner blocks production, CI, and remote DBs and
 
   const logs = [];
   const origLog = console.log;
-  const envPath = path.join(__dirname, '..', '.env.local-owner');
-  const hadExisting = fs.existsSync(envPath);
-  const backup = hadExisting ? fs.readFileSync(envPath, 'utf8') : null;
+  const tempRoot = fs.realpathSync(os.tmpdir());
+  const outputDirectory = fs.mkdtempSync(path.join(tempRoot, 'gaeru-owner-test-'));
+  t.after(() => {
+    const actual = fs.realpathSync(outputDirectory);
+    assert.equal(path.dirname(actual), tempRoot);
+    assert.match(path.basename(actual), /^gaeru-owner-test-/);
+    fs.rmSync(actual, { recursive: true, force: true });
+  });
   console.log = (...args) => logs.push(args.join(' '));
   try {
-    await setup({ NODE_ENV: 'development', GAERU_LOCAL_OWNER_USER: 'local_qa_owner' });
+    await setup({ NODE_ENV: 'development', GAERU_LOCAL_OWNER_USER: 'local_qa_owner' }, { outputDirectory });
+    const envPath = path.join(outputDirectory, '.env.local-owner');
+    assert.match(fs.readFileSync(envPath, 'utf8'), /^ADMIN_USERNAME="local_qa_owner"$/m);
+    const note = fs.readFileSync(path.join(outputDirectory, '.local-data', '.local-owner-credentials'), 'utf8');
+    const generated = /^credential=(.+)$/m.exec(note)?.[1];
+    assert.equal(Boolean(generated), true);
     const combinedLogs = logs.join('\n');
-    assert.ok(!/password\s*:/i.test(combinedLogs), 'Console output must never print generated cleartext password');
+    assert.equal(combinedLogs.includes(generated), false, 'Generated credential must stay out of console output');
   } finally {
     console.log = origLog;
-    if (hadExisting && backup !== null) fs.writeFileSync(envPath, backup, { encoding: 'utf8', mode: 0o600 });
-    else if (fs.existsSync(envPath)) fs.unlinkSync(envPath);
   }
 });
 

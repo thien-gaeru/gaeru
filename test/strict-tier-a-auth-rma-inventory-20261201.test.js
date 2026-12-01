@@ -75,14 +75,14 @@ function createSerializedPglitePool(t) {
   })();
 }
 
-async function serveHttpsApp(t, setupFn, { store = new session.MemoryStore() } = {}) {
+async function serveHttpsApp(t, setupFn, { store = new session.MemoryStore(), sessionName = 'strict.tiera2.sid' } = {}) {
   const app = express();
   app.set('trust proxy', 1);
   app.use(rateLimit({ windowMs: 60_000, limit: 2000 }));
   app.use(express.json());
   app.use(express.urlencoded({ extended: false }));
   app.use(session({
-    name: 'strict.tiera2.sid',
+    name: sessionName,
     secret: randomBytes(48).toString('hex'),
     store,
     resave: false,
@@ -104,7 +104,7 @@ async function serveHttpsApp(t, setupFn, { store = new session.MemoryStore() } =
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-function createHttpsClient(base) {
+function createHttpsClient(base, sessionName = 'strict.tiera2.sid') {
   let cookie = '';
   return {
     get cookie() { return cookie; },
@@ -132,7 +132,7 @@ function createHttpsClient(base) {
         body: encodedBody
       });
       const setCookies = res.headers.getSetCookie?.() || [];
-      const sid = setCookies.find((v) => v.startsWith('strict.tiera2.sid='));
+      const sid = setCookies.find((v) => v.startsWith(sessionName + '='));
       if (sid) {
         const pair = sid.split(';')[0];
         cookie = pair.endsWith('=') ? '' : pair;
@@ -431,6 +431,7 @@ test('TA-008: admin-auth handles sessionStore regenerate/save/destroy callback f
   };
   const accountSecurity = createAccountSecurity(pool, config, null);
   config.accountSecurity = accountSecurity;
+  const sessionName = require('../src/session-cookie').sessionCookieName(config);
 
   class ControllableStore extends session.Store {
     constructor() {
@@ -462,6 +463,19 @@ test('TA-008: admin-auth handles sessionStore regenerate/save/destroy callback f
   }
 
   const store = new ControllableStore();
+  let rejectAudit = false;
+  let rejectCleanup = false;
+  let auditSawSavedSession = false;
+  const routePool = {
+    async query(sql, values) {
+      if (rejectAudit && sql.includes('INSERT INTO audit_events') && values?.[5] === 'auth.login') {
+        auditSawSavedSession = [...store.mem.values()].some(row => Boolean(JSON.parse(row).admin));
+        store.failNextDestroy = rejectCleanup;
+        throw new Error('Synthetic auth.login journal failure');
+      }
+      return pool.query(sql, values);
+    }
+  };
   const base = await serveHttpsApp(t, async (app) => {
     app.post('/fixture/unverified-mfa-session', (req, res) => {
       req.session.admin = {
@@ -472,11 +486,12 @@ test('TA-008: admin-auth handles sessionStore regenerate/save/destroy callback f
       req.session.adminMfaVerified = false;
       res.json({ csrfToken: getCsrfToken(req) });
     });
-    app.use('/api/auth', createAdminAuthRouter(config, pool));
-  }, { store });
+    app.use('/api/auth', createAdminAuthRouter(config, routePool));
+  }, { store, sessionName });
+  const client = () => createHttpsClient(base, sessionName);
 
   // 1. regenerate() failure (destroy fails inside regenerate) -> 500, 0 auth.login audits, /me unauthenticated
-  const cRegen = createHttpsClient(base);
+  const cRegen = client();
   const csrfRegen = (await cRegen.request('/fixture/csrf')).data.csrfToken;
   store.failNextDestroy = true;
   const rRegenErr = await cRegen.request('/api/auth/login', {
@@ -489,7 +504,7 @@ test('TA-008: admin-auth handles sessionStore regenerate/save/destroy callback f
   assert.equal((await cRegen.request('/api/auth/me')).data.authenticated, false);
 
   // 2. save() failure after regenerate -> 500, 0 auth.login audits, new session NOT usable
-  const cSave = createHttpsClient(base);
+  const cSave = client();
   const csrfSave = (await cSave.request('/fixture/csrf')).data.csrfToken;
   store.failNextSet = true;
   const rSaveErr = await cSave.request('/api/auth/login', {
@@ -501,8 +516,36 @@ test('TA-008: admin-auth handles sessionStore regenerate/save/destroy callback f
   assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM audit_events WHERE action = 'auth.login'")).rows[0].n, 0);
   assert.equal((await cSave.request('/api/auth/me')).data.authenticated, false);
 
+  for (const cleanupFails of [false, true]) {
+    await t.test(cleanupFails
+      ? 'audit failure falls back to a session without privileges when deletion fails'
+      : 'audit failure discards the saved administrator session before responding', async () => {
+      const requester = client();
+      const csrf = (await requester.request('/fixture/csrf')).data.csrfToken;
+      auditSawSavedSession = false;
+      rejectAudit = true;
+      rejectCleanup = cleanupFails;
+      try {
+        const response = await requester.request('/api/auth/login', {
+          method: 'POST',
+          csrf,
+          body: { username: config.ADMIN_USERNAME, password: ownerPw }
+        });
+        assert.equal(response.status, 500);
+        assert.equal(auditSawSavedSession, true, 'Audit failure must occur after the session write');
+        assert.equal(store.failNextDestroy, false);
+        assert.equal(requester.cookie, '', 'Only an expired identity cookie may leave the response');
+        assert.equal([...store.mem.values()].some(row => Boolean(JSON.parse(row).admin)), false);
+        assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM audit_events WHERE action = 'auth.login'")).rows[0].n, 0);
+      } finally {
+        rejectAudit = false;
+        rejectCleanup = false;
+      }
+    });
+  }
+
   // 3. Successful login writes 1 audit; destroy() failure on /logout returns explicit 500
-  const cOk = createHttpsClient(base);
+  const cOk = client();
   const csrfOk = (await cOk.request('/fixture/csrf')).data.csrfToken;
   const rLoginOk = await cOk.request('/api/auth/login', {
     method: 'POST',
@@ -526,7 +569,7 @@ test('TA-008: admin-auth handles sessionStore regenerate/save/destroy callback f
   await pool.query(
     "INSERT INTO account_security(account_key, method, version) VALUES('owner', 'app', 1) ON CONFLICT(account_key) DO UPDATE SET method = 'app'"
   );
-  const cMfa = createHttpsClient(base);
+  const cMfa = client();
   const mfaSeed = await cMfa.request('/fixture/unverified-mfa-session', { method: 'POST' });
   const rMeDenied = await cMfa.request('/api/auth/me');
   assert.equal(rMeDenied.status, 200);

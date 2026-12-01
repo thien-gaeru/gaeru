@@ -8,6 +8,7 @@ const {
   bootstrapCredentialVersion, bootstrapPrincipal, principalFromStaff, resolveAdminSession
 } = require("./staff-access");
 const { appendAudit } = require("./audit");
+const { emitLog } = require("./lib/logger");
 
 const loginSchema = z.object({
   username: z.string().trim().min(1).max(254),
@@ -30,8 +31,29 @@ function saveSession(req) {
   return new Promise((resolve, reject) => req.session.save((error) => error ? reject(error) : resolve()));
 }
 
-function destroySession(req) {
-  return new Promise((resolve, reject) => req.session.destroy((error) => error ? reject(error) : resolve()));
+function destroySession(session) {
+  return new Promise((resolve, reject) => session.destroy((error) => error ? reject(error) : resolve()));
+}
+
+async function discardFailedLogin(req, res, config) {
+  const failedSession = req.session;
+  // Detach it before responding so express-session cannot save it again or
+  // issue the regenerated session ID, even if the store is unavailable.
+  req.session = null;
+  if (failedSession) {
+    try {
+      await destroySession(failedSession);
+    } catch {
+      try {
+        await new Promise((resolve, reject) => {
+          req.sessionStore.set(failedSession.id, { cookie: failedSession.cookie }, (error) => error ? reject(error) : resolve());
+        });
+      } catch {
+        emitLog("error", "auth.login_session_cleanup_failed", { requestId: req.requestId || null });
+      }
+    }
+  }
+  clearSessionCookies(req, res, config);
 }
 
 function createAdminAuthRouter(config, pool) {
@@ -74,24 +96,22 @@ function createAdminAuthRouter(config, pool) {
 
       const securityKey=identity.source==="bootstrap"?"owner":"staff:"+identity.id;
       if(config.accountSecurity&&await config.accountSecurity.beginLogin(req,res,securityKey,parsed.data.password))return;
+      const mfaEnrollmentRequired = await require("./security-hardening").enrollment(config, req, principal);
       const shoppingChatOwner = req.session?.shoppingChatOwner || null;
       await regenerateSession(req);
-      if (shoppingChatOwner) req.session.shoppingChatOwner = shoppingChatOwner;
-      req.session.admin = identity;
-      require('./admin-session-policy').stampAdminSession(req.session);
-      if(config.accountSecurity)await config.accountSecurity.stamp(req,securityKey);
-      req.session.csrfToken = require("node:crypto").randomBytes(32).toString("hex");
       try {
+        if (shoppingChatOwner) req.session.shoppingChatOwner = shoppingChatOwner;
+        if (config.accountSecurity) await config.accountSecurity.stamp(req, securityKey);
+        req.session.admin = identity;
+        require('./admin-session-policy').stampAdminSession(req.session);
+        req.session.csrfToken = require("node:crypto").randomBytes(32).toString("hex");
         await saveSession(req);
-      } catch (saveErr) {
-        delete req.session.admin;
-        delete req.session.csrfToken;
-        delete req.session.securityVersion;
-        if (typeof req.session?.destroy === "function") req.session.destroy(() => {});
-        throw saveErr;
+        if (pool) await appendAudit(pool, { actor: principal, action: "auth.login", entityType: "staff", entityId: principal.id || principal.username });
+      } catch (error) {
+        await discardFailedLogin(req, res, config);
+        throw error;
       }
-      if (pool) await appendAudit(pool, { actor: principal, action: "auth.login", entityType: "staff", entityId: principal.id || principal.username });
-      res.json({ ...publicIdentity(principal), mfaEnrollmentRequired:await require("./security-hardening").enrollment(config,req,principal), csrfToken: req.session.csrfToken });
+      res.json({ ...publicIdentity(principal), mfaEnrollmentRequired, csrfToken: req.session.csrfToken });
     } catch (error) {
       if(error.status)return res.status(error.status).json({error:error.message});
       next(error);
@@ -101,7 +121,7 @@ function createAdminAuthRouter(config, pool) {
   router.post("/logout", requireCsrf, async (req, res, next) => {
     try {
       // Always end the session, including sessions already revoked in the database.
-      await destroySession(req);
+      await destroySession(req.session);
       clearSessionCookies(req, res, config);
       res.status(204).end();
     } catch (error) { next(error); }

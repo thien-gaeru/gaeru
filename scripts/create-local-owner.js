@@ -24,13 +24,13 @@ function assertLocalOwnerEnvironment(env = process.env) {
   }
 }
 
-async function setup(env = process.env) {
+async function setup(env = process.env, { outputDirectory = path.join(__dirname, '..') } = {}) {
   assertLocalOwnerEnvironment(env);
   const username = (env.GAERU_LOCAL_OWNER_USER || 'gaeru').trim();
   const generated = env.GAERU_LOCAL_OWNER_PASSWORD || (crypto.randomBytes(18).toString('base64url') + 'A1!');
   const hash = await bcrypt.hash(generated, 10);
   const secret = crypto.randomBytes(32).toString('hex');
-  const rootDir = path.join(__dirname, '..');
+  const rootDir = path.resolve(outputDirectory);
   const target = path.join(rootDir, '.env.local-owner');
   const content = `ADMIN_USERNAME=${JSON.stringify(username)}\nADMIN_PASSWORD_HASH="${hash}"\nSESSION_SECRET="${secret}"\n`;
   fs.writeFileSync(target, content, { encoding: 'utf8', mode: 0o600 });
