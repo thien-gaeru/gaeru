@@ -74,7 +74,6 @@ function createAdminAuthRouter(config, pool) {
 
       const securityKey=identity.source==="bootstrap"?"owner":"staff:"+identity.id;
       if(config.accountSecurity&&await config.accountSecurity.beginLogin(req,res,securityKey,parsed.data.password))return;
-      if (pool) await appendAudit(pool, { actor: principal, action: "auth.login", entityType: "staff", entityId: principal.id || principal.username });
       const shoppingChatOwner = req.session?.shoppingChatOwner || null;
       await regenerateSession(req);
       if (shoppingChatOwner) req.session.shoppingChatOwner = shoppingChatOwner;
@@ -82,7 +81,16 @@ function createAdminAuthRouter(config, pool) {
       require('./admin-session-policy').stampAdminSession(req.session);
       if(config.accountSecurity)await config.accountSecurity.stamp(req,securityKey);
       req.session.csrfToken = require("node:crypto").randomBytes(32).toString("hex");
-      await saveSession(req);
+      try {
+        await saveSession(req);
+      } catch (saveErr) {
+        delete req.session.admin;
+        delete req.session.csrfToken;
+        delete req.session.securityVersion;
+        if (typeof req.session?.destroy === "function") req.session.destroy(() => {});
+        throw saveErr;
+      }
+      if (pool) await appendAudit(pool, { actor: principal, action: "auth.login", entityType: "staff", entityId: principal.id || principal.username });
       res.json({ ...publicIdentity(principal), mfaEnrollmentRequired:await require("./security-hardening").enrollment(config,req,principal), csrfToken: req.session.csrfToken });
     } catch (error) {
       if(error.status)return res.status(error.status).json({error:error.message});

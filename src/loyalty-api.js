@@ -138,16 +138,34 @@ async function getOrCreateLoyalty(client, customerId) {
 }
 
 async function settleClawbackDebtInTx(client, { customerId, orderId = null, balance, clawbackDebt, eventKey, reason }) {
-  const debtPaid = Math.min(Math.max(0, Number(clawbackDebt) || 0), Math.max(0, Number(balance) || 0));
+  const lockedRow = customerId
+    ? (await client.query(
+        'SELECT points_balance AS "pointsBalance", COALESCE(clawback_debt_points, 0)::int AS "clawbackDebtPoints" FROM customer_loyalty WHERE customer_id = $1 FOR UPDATE',
+        [customerId]
+      )).rows[0]
+    : null;
+  const liveBalance = lockedRow ? Math.max(0, Number(lockedRow.pointsBalance) || 0) : Math.max(0, Number(balance) || 0);
+  const liveDebt = lockedRow ? Math.max(0, Number(lockedRow.clawbackDebtPoints) || 0) : Math.max(0, Number(clawbackDebt) || 0);
+  const debtPaid = Math.min(liveDebt, liveBalance);
   if (debtPaid <= 0) {
-    return { debtPaid: 0, balanceAfter: balance, clawbackDebtAfter: clawbackDebt };
+    return {
+      debtPaid: 0,
+      balanceAfter: lockedRow ? Number(lockedRow.pointsBalance) : balance,
+      clawbackDebtAfter: lockedRow ? Number(lockedRow.clawbackDebtPoints) : clawbackDebt
+    };
   }
-  const existing = await client.query('SELECT id FROM customer_loyalty_ledger WHERE event_key = $1', [eventKey]);
-  if (existing.rows.length) {
-    return { debtPaid: 0, balanceAfter: balance, clawbackDebtAfter: clawbackDebt };
+  const balanceAfter = liveBalance - debtPaid;
+  const clawbackDebtAfter = liveDebt - debtPaid;
+  const inserted = await client.query(
+    `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key)
+     VALUES ($1, $2, 'refund', $3, $4, $5, $6)
+     ON CONFLICT (event_key) DO NOTHING
+     RETURNING id`,
+    [customerId, orderId, -debtPaid, balanceAfter, reason || 'Cấn trừ công nợ Xu đã tiêu từ đơn hoàn trước', eventKey]
+  );
+  if (!inserted.rows.length) {
+    return { debtPaid: 0, balanceAfter: liveBalance, clawbackDebtAfter: liveDebt };
   }
-  const balanceAfter = balance - debtPaid;
-  const clawbackDebtAfter = clawbackDebt - debtPaid;
   await client.query(
     `UPDATE customer_loyalty
      SET points_balance = $2, clawback_debt_points = $3,
@@ -155,11 +173,6 @@ async function settleClawbackDebtInTx(client, { customerId, orderId = null, bala
          updated_at = now()
      WHERE customer_id = $1`,
     [customerId, balanceAfter, clawbackDebtAfter]
-  );
-  await client.query(
-    `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key)
-     VALUES ($1, $2, 'refund', $3, $4, $5, $6)`,
-    [customerId, orderId, -debtPaid, balanceAfter, reason || 'Cấn trừ công nợ Xu đã tiêu từ đơn hoàn trước', eventKey]
   );
   return { debtPaid, balanceAfter, clawbackDebtAfter };
 }
@@ -964,7 +977,9 @@ function createLoyaltyApi(pool) {
 module.exports = {
   createLoyaltyApi,
   getOrCreateLoyalty,
+  expireLockedLoyaltyIfDue,
   expireDueLoyaltyPoints,
+  settleClawbackDebtInTx,
   earnPoints,
   redeemPoints,
   refundPoints,

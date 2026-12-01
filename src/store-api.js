@@ -93,10 +93,21 @@ async function releaseCheckoutIntentOnClient(client, intentId, nextStatus = "rel
   if (!intent || intent.status !== "pending_provider") return;
 
   if (intent.customerId && Number(intent.heldLoyaltyPoints) > 0) {
+    const heldPts = Number(intent.heldLoyaltyPoints);
     await client.query("SELECT id FROM customers WHERE id = $1 FOR UPDATE", [intent.customerId]);
-    await client.query("SELECT customer_id FROM customer_loyalty WHERE customer_id = $1 FOR UPDATE", [intent.customerId]);
+    const loyRow = (await client.query(
+      `SELECT customer_id AS "customerId", points_balance AS "pointsBalance",
+              expires_at AS "expiresAt"
+         FROM customer_loyalty WHERE customer_id = $1 FOR UPDATE`,
+      [intent.customerId]
+    )).rows[0];
+    const afterSweep = loyRow
+      ? await require("./loyalty-api").expireLockedLoyaltyIfDue(client, loyRow)
+      : null;
     const expMs = intent.heldLoyaltyExpiresAt ? new Date(intent.heldLoyaltyExpiresAt).getTime() : NaN;
-    const isPastOriginalExpiry = Number.isFinite(expMs) && expMs <= Date.now();
+    const loyOrigExpMs = loyRow?.expiresAt ? new Date(loyRow.expiresAt).getTime() : NaN;
+    const isPastOriginalExpiry = (Number.isFinite(expMs) && expMs <= Date.now())
+      || (!intent.heldLoyaltyExpiresAt && Number.isFinite(loyOrigExpMs) && loyOrigExpMs <= Date.now());
     if (!isPastOriginalExpiry) {
       await client.query(
         `UPDATE customer_loyalty
@@ -104,7 +115,21 @@ async function releaseCheckoutIntentOnClient(client, intentId, nextStatus = "rel
              expires_at = COALESCE(expires_at, $3::timestamptz),
              updated_at = now()
          WHERE customer_id = $1`,
-        [intent.customerId, Number(intent.heldLoyaltyPoints), intent.heldLoyaltyExpiresAt || null]
+        [intent.customerId, heldPts, intent.heldLoyaltyExpiresAt || null]
+      );
+    } else {
+      const liveBal = Math.max(0, Number(afterSweep?.pointsBalance || 0));
+      await client.query(
+        `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key)
+         VALUES ($1, NULL, 'expire', $2, $3, $4, $5)
+         ON CONFLICT (event_key) DO NOTHING`,
+        [
+          intent.customerId,
+          -heldPts,
+          liveBal,
+          `Thu hồi GAERU Xu hết hạn khi hủy/hết hạn phiên thanh toán ${intent.orderNumber || intent.id}`,
+          `expire-intent-hold:${intent.id}`
+        ]
       );
     }
   }
@@ -3173,4 +3198,4 @@ function requireUuidParam(name) {
   };
 }
 
-module.exports = { createStoreApi, loadProducts, transitions, orderSchema, productSchema, variantSchema, settingsSchema, releaseExpiredCheckoutIntents };
+module.exports = { createStoreApi, loadProducts, transitions, orderSchema, productSchema, variantSchema, settingsSchema, releaseCheckoutIntent, releaseExpiredCheckoutIntents };

@@ -406,8 +406,11 @@ async function reconcilePrepaidOrder(poolOrClient,{provider,orderNumber,amountVn
    if((Boolean(actor?.role)&&(order.orderStatus==='cancelled'||order.returnCompletedAt))||order.returnCompletedAt){
     return {code:'09',matched:false,message:'Không thể đối soát thủ công cho đơn hàng đã hủy hoặc đã hoàn trả.'};
    }
-   if(order.totalVnd===null||order.totalVnd===undefined||!Number.isSafeInteger(Number(order.totalVnd))){
+   if(order.totalVnd===null||order.totalVnd===undefined||!Number.isSafeInteger(Number(order.totalVnd))||Number(order.totalVnd)<=0){
     return {code:'04',matched:false,message:'Đơn hàng chưa chốt tổng tiền hợp lệ để đối soát.'};
+   }
+   if(!Number.isSafeInteger(amountVnd)||amountVnd<=0||amountVnd!==Number(order.totalVnd)){
+    return {code:'04',matched:false,message:'Invalid amount'};
    }
    const insertedAttempt=await client.query(
     `INSERT INTO payment_attempts (order_id, provider, transaction_ref, amount_vnd, expires_at)

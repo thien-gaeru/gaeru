@@ -24,7 +24,8 @@ const { withTransaction } = require('../../src/db');
 const inventory = require('../../src/inventory');
 const finance = require('../../src/finance-api');
 const { appendAudit } = require('../../src/audit');
-const { createStoreApi } = require('../../src/store-api');
+const { createStoreApi, releaseCheckoutIntent } = require('../../src/store-api');
+const { settleClawbackDebtInTx } = require('../../src/loyalty-api');
 const { createCustomerAuthRouter } = require('../../src/customer-auth');
 const bcrypt = require('bcryptjs');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -38,7 +39,7 @@ const report = { startedUTC: new Date().toISOString(), node: process.version, pl
   'Forced row-lock schedules test targeted invariants, not all possible schedules or global Q13 coverage.',
   'fsync and synchronous_commit on; graceful-stop evidence is not a crash recovery/RPO/RTO test.'
 ] };
-const observed = ['src/store-api.js', 'src/customer-auth.js', 'src/inventory.js', 'src/finance-api.js', 'src/db.js', 'src/migrate.js', 'src/vnpay.js', 'src/audit.js', path.relative(root, __filename).replaceAll('\\', '/')];
+const observed = ['src/store-api.js', 'src/customer-auth.js', 'src/inventory.js', 'src/finance-api.js', 'src/loyalty-api.js', 'src/db.js', 'src/migrate.js', 'src/vnpay.js', 'src/audit.js', path.relative(root, __filename).replaceAll('\\', '/')];
 const sourceHashes = () => Object.fromEntries(observed.map(file => [file, sha(fs.readFileSync(path.join(root, file)))]));
 report.sourceHashesBefore = sourceHashes();
 const git = cp.spawnSync('git', ['-c', 'safe.directory=' + root.replaceAll('\\', '/'), '-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true });
@@ -50,11 +51,12 @@ const persist = () => fs.writeFileSync(path.join(output, 'native-interleavings.j
 function command(name, args) {
   const log = path.join(output, 'postgres-control.log');
   const before = fs.existsSync(log) ? fs.statSync(log).size : 0;
-  const fd = fs.openSync(log, 'a');
+  const detachedStart = process.platform === 'win32' && name === 'pg_ctl' && args.includes('start');
+  const fd = detachedStart ? null : fs.openSync(log, 'a');
   let r;
-  try { r = cp.spawnSync(path.join(bin, name + suffix), args, { stdio: ['ignore', fd, fd], env: process.env, windowsHide: true, timeout: 60000 }); }
-  finally { fs.closeSync(fd); }
-  const text = fs.readFileSync(log).subarray(before).toString('utf8');
+  try { r = cp.spawnSync(path.join(bin, name + suffix), args, { stdio: detachedStart ? 'ignore' : ['ignore', fd, fd], env: process.env, windowsHide: true, timeout: 60000 }); }
+  finally { if (fd !== null) fs.closeSync(fd); }
+  const text = fs.existsSync(log) ? fs.readFileSync(log).subarray(before).toString('utf8') : '';
   report.commands.push({ executable: path.join(bin, name + suffix), args, exitCode: r.status, error: r.error?.message || null, output: text });
   persist();
   assert.equal(r.status, 0, name + ' failed: ' + text + (r.error?.message || ''));
@@ -191,6 +193,60 @@ async function family(name, fn) {
     assert.equal(state.used, 1); assert.equal(Number(state.version), 2); assert.equal(state.audit_count, 1); assert.equal(await bcrypt.compare('First-Fixture-Password-123!', state.password_hash), true);
     delete state.password_hash;
     return { i, lock, statuses: results.map(x => x.value.status), state, winnerHashVerified: true };
+  });
+  await family('held-loyalty-release-single-restore', async i => {
+    const mode = ['future', 'past', 'null'][i % 3];
+    const expIso = mode === 'future' ? new Date(Date.now() + 30 * 86400 * 1000).toISOString() : mode === 'past' ? new Date(Date.now() - 3600 * 1000).toISOString() : null;
+    const cust = (await pool.query("INSERT INTO customers(email,full_name,phone) VALUES($1,'Synthetic Loyalty','0900000001') RETURNING id", ['hold-loy-' + i + '@example.invalid'])).rows[0];
+    await pool.query("INSERT INTO customer_loyalty(customer_id,points_balance,lifetime_earned,expires_at) VALUES($1,600,1000,$2)", [cust.id, expIso]);
+    await pool.query("INSERT INTO customer_loyalty_ledger(customer_id,type,points,balance_after,reason,event_key) VALUES($1,'earn',1000,1000,'Seed earn',$2)", [cust.id, 'seed-hold-earn-' + i]);
+    const ordNum = 'STRICT-HOLD-LOY-' + i;
+    const intent = (await pool.query(`INSERT INTO checkout_payment_intents(order_number,provider,provider_request_id,amount_vnd,status,expires_at,customer_id,held_loyalty_points,held_loyalty_expires_at)
+      VALUES($1,'momo',$2,100000,'pending_provider',now()+interval '15 minutes',$3,400,$4) RETURNING id`, [ordNum, ordNum, cust.id, expIso])).rows[0];
+    const match = q => q.includes('FROM checkout_payment_intents WHERE id = $1 FOR UPDATE');
+    const execute = p => releaseCheckoutIntent(p, intent.id, 'released');
+    const { results, lock } = await race(execute, execute, match, match);
+    assert.ok(results.every(x => x.status === 'fulfilled'), JSON.stringify(results));
+    const state = (await pool.query(`SELECT cl.points_balance,(SELECT COALESCE(SUM(points),0)::int FROM customer_loyalty_ledger WHERE customer_id=$1) AS ledger_sum,(SELECT status FROM checkout_payment_intents WHERE id=$2) AS intent_status FROM customer_loyalty cl WHERE cl.customer_id=$1`, [cust.id, intent.id])).rows[0];
+    const expectedBalance = mode === 'past' ? 0 : 1000;
+    assert.deepEqual(state, { points_balance: expectedBalance, ledger_sum: expectedBalance, intent_status: 'released' });
+    return { i, mode, lock, state };
+  });
+  await family('loyalty-clawback-debt-settlement-replay', async i => {
+    const initialBalance = i % 2 === 0 ? 700 : 300;
+    const initialDebt = 450;
+    const expectedPaid = Math.min(initialBalance, initialDebt);
+    const cust = (await pool.query("INSERT INTO customers(email,full_name,phone) VALUES($1,'Synthetic Debt','0900000002') RETURNING id", ['debt-loy-' + i + '@example.invalid'])).rows[0];
+    await pool.query("INSERT INTO customer_loyalty(customer_id,points_balance,lifetime_earned,clawback_debt_points,expires_at) VALUES($1,$2,$2,$3,now()+interval '30 days')", [cust.id, initialBalance, initialDebt]);
+    await pool.query("INSERT INTO customer_loyalty_ledger(customer_id,type,points,balance_after,reason,event_key) VALUES($1,'earn',$2,$2,'Seed earn',$3)", [cust.id, initialBalance, 'seed-debt-earn-' + i]);
+    const eventKey = 'strict-clawback-debt-' + i;
+    const match = q => q.includes('FROM customer_loyalty WHERE customer_id = $1 FOR UPDATE');
+    const execute = p => withTransaction(p, c => settleClawbackDebtInTx(c, { customerId: cust.id, balance: initialBalance, clawbackDebt: initialDebt, eventKey, reason: 'Strict native clawback replay' }));
+    const { results, lock } = await race(execute, execute, match, match);
+    assert.ok(results.every(x => x.status === 'fulfilled'), JSON.stringify(results));
+    const paid = results.map(x => x.value.debtPaid).sort((a, b) => a - b);
+    assert.deepEqual(paid, [0, expectedPaid]);
+    const state = (await pool.query(`SELECT points_balance,clawback_debt_points,(SELECT COALESCE(SUM(points),0)::int FROM customer_loyalty_ledger WHERE customer_id=$1) AS ledger_sum,(SELECT count(*)::int FROM customer_loyalty_ledger WHERE event_key=$2) AS event_rows FROM customer_loyalty WHERE customer_id=$1`, [cust.id, eventKey])).rows[0];
+    assert.deepEqual(state, { points_balance: initialBalance - expectedPaid, clawback_debt_points: initialDebt - expectedPaid, ledger_sum: initialBalance - expectedPaid, event_rows: 1 });
+    return { i, lock, paid, state };
+  });
+  const mainWh = (await pool.query("SELECT id FROM warehouses WHERE code='MAIN'")).rows[0].id;
+  const hcmWh = (await pool.query("INSERT INTO warehouses(code,name,address,active) VALUES('HCM','Synthetic Secondary','District 1',true) ON CONFLICT (code) DO UPDATE SET active=true RETURNING id")).rows[0].id;
+  await family('inventory-multi-warehouse-last-units', async i => {
+    const v = await product(i, 'mwh', 2);
+    await withTransaction(pool, c => inventory.transferStock(c, { fromWarehouseId: mainWh, toWarehouseId: hcmWh, variantId: v.id, quantity: 1, reason: 'Split stock', requestKey: 'strict-mwh-seed-' + i, actor }));
+    const a = await order('STRICT-MWH-A-' + i), b = await order('STRICT-MWH-B-' + i);
+    const crossDrain = i % 2 === 0;
+    const firstOp = p => withTransaction(p, c => inventory.reserveStock(c, { variantId: v.id, quantity: crossDrain ? 2 : 1, orderId: a.id, ...(crossDrain ? {} : { warehouseId: hcmWh }), actor }));
+    const secondOp = crossDrain
+      ? (p => withTransaction(p, c => inventory.reserveStock(c, { variantId: v.id, quantity: 1, orderId: b.id, warehouseId: hcmWh, actor })))
+      : (p => withTransaction(p, c => inventory.adjustWarehouseStock(c, { warehouseId: hcmWh, variantId: v.id, delta: -1, expectedQuantity: 1, reason: 'Concurrent shrink', requestKey: 'strict-mwh-adj-' + i, actor })));
+    const { results, lock } = await race(firstOp, secondOp, q => q.includes('FOR UPDATE OF v'), q => q.includes('FOR UPDATE OF v'));
+    assert.equal(results[0].status, 'fulfilled'); assert.equal(results[1].status, 'rejected'); assert.equal(results[1].reason.status, 409);
+    const state = (await pool.query(`SELECT v.stock_quantity,(SELECT SUM(quantity)::int FROM warehouse_stock WHERE variant_id=v.id) AS warehouse_quantity,(SELECT MIN(quantity)::int FROM warehouse_stock WHERE variant_id=v.id) AS min_wh_quantity,(SELECT COALESCE(SUM(quantity),0)::int FROM order_stock_allocations WHERE variant_id=v.id AND released_at IS NULL) AS allocated_qty FROM product_variants v WHERE v.id=$1`, [v.id])).rows[0];
+    const expectedRem = crossDrain ? 0 : 1;
+    assert.deepEqual(state, { stock_quantity: expectedRem, warehouse_quantity: expectedRem, min_wh_quantity: 0, allocated_qty: crossDrain ? 2 : 1 });
+    return { i, crossDrain, lock, state, losingStatus: results[1].reason.status };
   });
   report.status = 'PASS';
 })().catch(e => { report.status = 'FAIL'; report.error = { message: e.message, code: e.code || null, stack: e.stack }; process.exitCode = 1; }).finally(async () => {

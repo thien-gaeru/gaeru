@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { randomBytes } = require('node:crypto');
 const express = require('express');
+const { rateLimit } = require('express-rate-limit');
 const session = require('express-session');
 const { PGlite } = require('@electric-sql/pglite');
 const { getCsrfToken, requireCsrf } = require('../src/security');
@@ -16,11 +17,15 @@ const { migrateDatabase } = require('../src/migrate');
 function sessions() {
   return session({ name: 'strict.fixture.sid', secret: randomBytes(48).toString('hex'),
     resave: false, saveUninitialized: false,
-    cookie: { httpOnly: true, sameSite: 'lax', secure: false } });
+    cookie: { httpOnly: true, sameSite: 'lax', secure: true } });
 }
 
 async function serve(t, app) {
-  app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
+  app.set('trust proxy', 1);
+  app.use((error, _req, res, _next) => {
+    const status = Number(error?.status) || 500;
+    res.status(status).json({ error: status < 500 ? String(error?.message || 'Request rejected') : 'Internal Server Error' });
+  });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -34,7 +39,7 @@ function client(base) {
     async request(path, { method = 'GET', body, csrf, headers = {} } = {}) {
       const response = await fetch(base + path, {
         method, redirect: 'manual',
-        headers: { Cookie: cookie, ...(body ? { 'Content-Type': 'application/json' } : {}),
+        headers: { 'X-Forwarded-Proto': 'https', Cookie: cookie, ...(body ? { 'Content-Type': 'application/json' } : {}),
           ...(typeof csrf === 'string' ? { 'X-CSRF-Token': csrf } : {}), ...headers },
         body: body ? JSON.stringify(body) : undefined
       });
@@ -51,7 +56,7 @@ function client(base) {
 test('CSRF contract: real cookie sessions bind tokens and revoke old-session authority', { timeout: 30000 }, async t => {
   let writes = 0;
   const app = express();
-  app.use(express.json(), sessions());
+  app.use(rateLimit({ windowMs: 60_000, limit: 2000 }), express.json(), sessions());
   app.get('/fixture/token', (req, res) => res.json({ csrfToken: getCsrfToken(req) }));
   app.post('/fixture/write', requireCsrf, (_req, res) => { writes++; res.sendStatus(204); });
   app.post('/fixture/rotate', requireCsrf, (req, res, next) => {
@@ -104,7 +109,7 @@ test('GIS contract: invalid double-submit fields stop before token verification 
   let verifierCalls = 0, transactionCalls = 0, identityWrites = 0;
   const pool = {
     async query(sql) {
-      if (!/^\s*SELECT\b/i.test(sql)) identityWrites++;
+      if (!/^\s*SELECT\b/i.test(sql) && !/\bsecurity_rate_limits\b/i.test(sql)) identityWrites++;
       return { rows: [] };
     },
     async connect() { transactionCalls++; throw Error('Unexpected identity transaction in GIS rejection fixture'); }
@@ -115,7 +120,7 @@ test('GIS contract: invalid double-submit fields stop before token verification 
   app.use(express.urlencoded({ extended: false, limit: '32kb' }));
   // These are the actual exported callback handler and router route, without a
   // live Google client or application/production database.
-  app.post('/auth/google', router.handleRedirectCallback);
+  app.post('/auth/google', rateLimit({ windowMs: 60_000, limit: 1000 }), router.handleRedirectCallback);
   app.use('/api/customer-auth/oauth', router);
   const base = await serve(t, app), token = 'gis-csrf-' + randomBytes(24).toString('hex');
   const cases = [
@@ -158,7 +163,7 @@ async function commerceFixture(t) {
   });
   const meter = { writes: 0, transactions: 0 };
   async function query(sql, values) {
-    if (/^\s*(?:INSERT|UPDATE|DELETE|MERGE|WITH)\b/i.test(sql)) meter.writes++;
+    if (/^\s*(?:INSERT|UPDATE|DELETE|MERGE|WITH)\b/i.test(sql) && !/\bsecurity_rate_limits\b/i.test(sql)) meter.writes++;
     if (/^\s*BEGIN\b/i.test(sql)) meter.transactions++;
     const result = !values && sql.includes(';') ? (await db.exec(sql)).at(-1) : await db.query(sql, values);
     return { ...result, rows: result?.rows || [], rowCount: result?.affectedRows ?? result?.rows?.length ?? 0 };
@@ -180,7 +185,7 @@ async function commerceFixture(t) {
   const rma = (await query(`INSERT INTO order_after_sales(order_id,kind,status,reason,rma_number,rma_token,rma_token_hash,return_type)
     VALUES($1,'return','approved','Synthetic faulty item','RMA-261201-CSRF',$2,$3,'exchange') RETURNING *`,
   [rmaOrder.id, 'sha256:' + capabilityHash, capabilityHash])).rows[0];
-  const app = express(); app.use(express.json(), sessions());
+  const app = express(); app.set('trust proxy', 1); app.use(rateLimit({ windowMs: 60_000, limit: 2000 }), express.json(), sessions());
   app.get('/fixture/session/:who', (req, res) => {
     const member = members[req.params.who];
     if (!member) return res.sendStatus(404);
@@ -191,7 +196,10 @@ async function commerceFixture(t) {
   });
   app.use('/api', createTrackingApi(pool));
   app.use('/api', createRmaApi(pool).publicApi);
-  app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
+  app.use((error, _req, res, _next) => {
+    const status = Number(error?.status) || 500;
+    res.status(status).json({ error: status < 500 ? String(error?.message || 'Request rejected') : 'Internal Server Error' });
+  });
   server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = 'http://127.0.0.1:' + server.address().port;

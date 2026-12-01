@@ -97,7 +97,7 @@ jobs:
             --mount "type=bind,src=$node_dir,dst=/opt/node26,readonly" \
             "$native_image" --version | tee "$RUNNER_TEMP/strict-native/node-version.txt"
           git rev-parse HEAD > "$RUNNER_TEMP/strict-native/outer-commit.txt"
-          sha256sum .github/workflows/strict-evidence.yml scripts/strict-validation/*.cjs src/{store-api,customer-auth,inventory,finance-api,db,migrate,vnpay,audit}.js > "$RUNNER_TEMP/strict-native/outer-source-sha256.txt"
+          sha256sum .github/workflows/strict-evidence.yml scripts/strict-validation/*.cjs src/{store-api,customer-auth,inventory,finance-api,loyalty-api,db,migrate,vnpay,audit}.js > "$RUNNER_TEMP/strict-native/outer-source-sha256.txt"
           docker run --rm --network none --user postgres --workdir /repo \
             --entrypoint /opt/node26/bin/node \
             --mount "type=bind,src=$PWD,dst=/repo,readonly" \
