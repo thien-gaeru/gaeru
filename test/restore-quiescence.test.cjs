@@ -111,3 +111,46 @@ test('restore process identity passes independent metadata regressions without r
   assert.deepEqual(report.failures, []);
   assert.equal(report.sourceStillSame, true);
 });
+
+for (const mode of ['stopped', 'status-error', 'scan-error', 'live-after-term']) {
+  test('failed media restore cleans plaintext and closes lock even when stop verification fails: ' + mode, t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gaeru-restore-exit-'));
+    const plain = path.join(directory, 'synthetic-plain.dump'), lock = path.join(directory, 'fixture.lock');
+    fs.writeFileSync(plain, 'SYNTHETIC_PLAINTEXT_FIXTURE', { mode: 0o600 });
+    t.after(() => {
+      const actual = fs.realpathSync(directory), temp = fs.realpathSync(os.tmpdir());
+      assert.ok(actual.startsWith(temp + path.sep));
+      fs.rmSync(actual, { recursive: true, force: true });
+    });
+    const quote = value => "'" + value.replace(/\\/g, '/').replace(/'/g, "'\\''") + "'";
+    const script = `${library}\nmode=${mode}
+RESTORE_MODE=media-code
+MEDIA_MUTATION_STARTED=1
+RESTART_ON_EXIT=1
+NM_SWAP_PENDING=1
+GAERU_TMP_CLEANUP_FILES=(${quote(plain)})
+GAERU_TMP_CLEANUP_DIRS=()
+exec 9>>${quote(lock)}
+DEPLOY_LOCK_OWNED=1
+eval "$(declare -f cleanup_temp_files | sed '1s/cleanup_temp_files/real_cleanup_temp_files/')"
+eval "$(declare -f cleanup_deploy_lock | sed '1s/cleanup_deploy_lock/real_cleanup_deploy_lock/')"
+cleanup_temp_files(){ real_cleanup_temp_files; printf 'TEMP_CLEANUP\\n'; }
+cleanup_deploy_lock(){ real_cleanup_deploy_lock; if { true >&9; } 2>/dev/null; then printf 'LOCK_STILL_OPEN\\n'; else printf 'LOCK_CLEANUP\\n'; fi; }
+gaeru_app_pids(){ if [ "$mode" = scan-error ]; then return 2; fi; if [ "$mode" = live-after-term ]; then printf '424242\\n'; fi; return 0; }
+initctl(){ if [ "$1" = start ]; then printf 'UNSAFE_RESTART\\n'; return 0; fi; if [ "$1" = status ]; then if [ "$mode" = status-error ]; then return 2; fi; printf 'node-app (gaeru) stop/waiting\\n'; return 0; fi; return 1; }
+kill(){ return 0; }
+sleep(){ return 0; }
+rollback_media_dependencies(){ NM_SWAP_PENDING=0; printf 'DEPENDENCY_ROLLBACK\\n'; }
+exit 7
+`;
+    const result = spawnSync(bash, ['--noprofile', '--norc', '-s'], { input: script, encoding: 'utf8', timeout: 15000, windowsHide: true });
+    assert.equal(result.error, undefined, result.error?.message);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout, /TEMP_CLEANUP/);
+    assert.equal(fs.existsSync(plain), false, 'registered synthetic plaintext must actually be deleted');
+    assert.match(result.stdout, /LOCK_CLEANUP/);
+    assert.doesNotMatch(result.stdout, /LOCK_STILL_OPEN|UNSAFE_RESTART/);
+    if (mode === 'stopped') { assert.equal(result.status, 7); assert.match(result.stdout, /DEPENDENCY_ROLLBACK/); }
+    else assert.doesNotMatch(result.stdout, /DEPENDENCY_ROLLBACK/, 'never switch dependencies while application stop is unknown');
+  });
+}

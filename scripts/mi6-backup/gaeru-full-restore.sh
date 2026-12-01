@@ -57,20 +57,31 @@ rollback_media_dependencies() {
 
 finish_restore() {
   local result=$?
+  local allow_dependency_rollback=1
   trap - EXIT
   trap '' INT TERM
   if [ "$RESTORE_MODE" = "media-code" ] && [ "$result" -ne 0 ]; then
     if [ "$MEDIA_MUTATION_STARTED" -eq 1 ]; then
       RESTART_ON_EXIT=0
-      stop_gaeru_app || result=1
+      # A fail-closed helper may call die/exit. Contain that exit so plaintext
+      # and lock cleanup still run; do not swap dependencies beneath a live app.
+      if ! ( stop_gaeru_app ); then
+        result=1
+        allow_dependency_rollback=0
+        printf 'Application stop is unconfirmed; dependency recovery remains pending at %s\n' "$NM_RECOVERY" >&2
+      fi
     fi
-    if ! rollback_media_dependencies; then
+    if [ "$allow_dependency_rollback" -eq 1 ] && ! rollback_media_dependencies; then
       printf 'Dependency recovery failed; retained recovery files at %s\n' "$NM_RECOVERY" >&2
     fi
     # Code/config extraction is not transactional. Never restart mixed code and
     # dependencies after a partial restore; the operator must finish recovery.
     if [ "$MEDIA_MUTATION_STARTED" -eq 1 ]; then
-      printf 'Media/code restore incomplete; node-app remains stopped. Recovery files: %s\n' "$NM_RECOVERY" >&2
+      if [ "$allow_dependency_rollback" -eq 1 ]; then
+        printf 'Media/code restore incomplete; node-app remains stopped. Recovery files: %s\n' "$NM_RECOVERY" >&2
+      else
+        printf 'Media/code restore incomplete; confirm application shutdown manually. Recovery files: %s\n' "$NM_RECOVERY" >&2
+      fi
     fi
   fi
   if [ "$RESTART_ON_EXIT" -eq 1 ]; then
