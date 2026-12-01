@@ -4,6 +4,7 @@ const express = require('express');
 const { z } = require('zod');
 const { rateLimit } = require('express-rate-limit');
 const { CARRIER_NAMES } = require('./shipping-adapters');
+const { CSRF_HEADER, equalCsrfTokens, rejectCsrf } = require('./security');
 
 const ORDER_STATUS_DESCRIPTIONS = Object.freeze({
   pending: 'Chờ xác nhận',
@@ -536,11 +537,8 @@ function createTrackingApi(pool, config = {}) {
       if (order.customer_id && req.session?.customer?.id !== order.customer_id) {
         return res.status(403).json({ error: 'Đơn hàng thuộc tài khoản thành viên; vui lòng đăng nhập đúng tài khoản để yêu cầu đổi/trả.' });
       }
-      if (order.customer_id && req.session?.customer?.id === order.customer_id) {
-        const { requireCsrf } = require('./security');
-        let csrfPassed = false;
-        requireCsrf(req, res, () => { csrfPassed = true; });
-        if (!csrfPassed) return;
+      if (order.customer_id && !equalCsrfTokens(req.session.csrfToken, req.get(CSRF_HEADER))) {
+        return rejectCsrf(res);
       }
 
       const { createCustomerReturnRequest } = require('./order-after-sales');

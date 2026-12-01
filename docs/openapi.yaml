@@ -167,6 +167,7 @@ paths:
   /api/shipping/tracking/{orderNumber}:
     post:
       summary: Guest/customer shipment tracking lookup (token in POST body or X-Tracking-Token header)
+      description: Requests using a customer session require X-CSRF-Token unless a valid guest tracking token authorizes the lookup.
       parameters:
         - name: orderNumber
           in: path
@@ -178,9 +179,12 @@ paths:
           description: Shipment tracking details
         '401':
           description: Invalid tracking token
+        '403':
+          description: Missing or invalid CSRF token for a session-authorized lookup
   /api/rma/{rmaNumber}/lookup:
     post:
       summary: Token-gated RMA ticket lookup (token in POST body or Authorization Bearer / X-RMA-Token)
+      description: Requests using a session require X-CSRF-Token unless an independent RMA token or eligible guest phone challenge authorizes the lookup.
       parameters:
         - name: rmaNumber
           in: path
@@ -191,7 +195,7 @@ paths:
         '200':
           description: RMA ticket details
         '403':
-          description: Invalid RMA token
+          description: Invalid lookup credentials or missing or invalid CSRF token for a session-authorized lookup
   /api/customer/loyalty:
     get:
       summary: Customer GAERU Xu balance including pending MoMo refund locks

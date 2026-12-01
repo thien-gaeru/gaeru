@@ -132,6 +132,20 @@ test('Origin/rate contract: production configuration normalizes peers before sha
     assert.equal(response.data.originAuthHeaderPresent, false, 'origin secret is stripped before downstream handlers');
     if (expected === '127.0.0.1') assert.equal(response.data.forwardedFor, null);
   });
+  await t.test('credential checks share the TCP peer budget before forwarded IPs are used', async () => {
+    const limited = await f.listen(f.application({ CLOUDFLARE_ORIGIN_AUTH_RATE_LIMIT: 2 }));
+    for (const ip of ['198.51.100.21', '198.51.100.22']) {
+      const accepted = await f.request(limited, '/__strict-ip', { headers: f.trusted(ip) });
+      assert.equal(accepted.status, 200);
+      assert.equal(accepted.data.ip, ip);
+    }
+    const rejected = await f.request(limited, '/__strict-ip', { headers: f.trusted('198.51.100.23') });
+    assert.equal(rejected.status, 429);
+    assert.equal(rejected.data.code, 'ORIGIN_AUTH_RATE_LIMITED');
+    const direct = await f.request(limited, '/__strict-ip');
+    assert.equal(direct.status, 200);
+    assert.equal(direct.data.ip, '127.0.0.1');
+  });
   await t.test('explicit local-XFF trust uses only the rightmost valid hop and ignores CF claims', async () => {
     const xffBase = await f.listen(f.application({ TRUST_LOCAL_X_FORWARDED_FOR: true, TRUST_CLOUDFLARE_LOOPBACK: false }));
     const accepted = await f.request(xffBase, '/__strict-ip', { headers: { ...f.trusted('198.51.100.15'), 'X-Forwarded-For': '198.51.100.90, 203.0.113.93' } });
@@ -221,5 +235,5 @@ test('Origin/rate contract: production configuration normalizes peers before sha
   });
   await t.test('rejected authentication attempts only change synthetic security counters', () => f.assertNoBusinessSideEffects());
   t.diagnostic(JSON.stringify({ productionConfiguration: true, independentRateAppInstances: 4, additionalXffConfigurationApp: 1, actualHttpRequests: f.stats.httpRequests, providerCalls: 0, businessWrites: 0 }));
-  t.diagnostic('Four independent Express/createApp limiter instances share one real in-memory PGlite security_rate_limits table. HTTP bursts are concurrent, but PGlite query access is serialized; this is not four OS worker processes, native PostgreSQL contention, real proxy/TLS validation, a production load test, or full CodeQL207 closure.');
+  t.diagnostic('Four Express app instances share one PGlite security_rate_limits table. The HTTP requests are concurrent and PGlite query access is serialized. The origin credential budget is also exercised against real loopback sockets.');
 });

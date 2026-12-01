@@ -10,7 +10,7 @@ const express = require("express");
 const session = require("express-session");
 const { sessionCookieName, expireLegacySessionCookies, clearSessionCookies } = require('./session-cookie');
 const helmet = require("helmet");
-const { rateLimit } = require("express-rate-limit");
+const { ipKeyGenerator, rateLimit } = require("express-rate-limit");
 const { createAdminAuthRouter } = require("./admin-auth");
 const { createCustomerAuthRouter } = require("./customer-auth");
 const { createContactChangeApi } = require("./contact-change-api");
@@ -297,6 +297,17 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
   const net = require("node:net");
   const crypto = require("node:crypto");
   const CF_RAY_RE = /^[0-9a-f]{16}-[A-Z0-9]{3,8}$/i;
+  const rawTrustCf = config.TRUST_CLOUDFLARE_LOOPBACK ?? process.env.TRUST_CLOUDFLARE_LOOPBACK;
+  const trustLocalXff = String(config.TRUST_LOCAL_X_FORWARDED_FOR ?? process.env.TRUST_LOCAL_X_FORWARDED_FOR ?? "false").trim().toLowerCase() === "true";
+  const trustCfLoopback = rawTrustCf !== undefined ? String(rawTrustCf).trim().toLowerCase() !== "false" : !trustLocalXff;
+  const originAuthSecret = String(config.CLOUDFLARE_ORIGIN_AUTH_SECRET ?? process.env.CLOUDFLARE_ORIGIN_AUTH_SECRET ?? "").trim();
+  const requireOriginAuth = Boolean(originAuthSecret)
+    || String(config.REQUIRE_CLOUDFLARE_ORIGIN_AUTH ?? process.env.REQUIRE_CLOUDFLARE_ORIGIN_AUTH ?? "false").trim().toLowerCase() === "true";
+
+  function isLoopbackPeer(req) {
+    return ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket?.remoteAddress);
+  }
+
   function matchesOriginAuthSecret(provided, expected) {
     if (!provided || !expected) return false;
     const a = Buffer.from(String(provided), 'utf8');
@@ -304,24 +315,24 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
     if (a.length !== b.length) return false;
     return crypto.timingSafeEqual(a, b);
   }
+  // Forwarded IPs are unverified here. Bound credential checks by TCP peer first.
+  app.use(rateLimit({
+    windowMs: 60_000,
+    limit: config.CLOUDFLARE_ORIGIN_AUTH_RATE_LIMIT ?? 12_000,
+    keyGenerator: req => ipKeyGenerator(req.socket.remoteAddress),
+    skip: req => !originAuthSecret || !trustCfLoopback || !isLoopbackPeer(req) || !req.headers["x-gaeru-origin-auth"],
+    legacyHeaders: false,
+    message: { error: "Quá nhiều yêu cầu. Vui lòng thử lại sau 1 phút.", code: "ORIGIN_AUTH_RATE_LIMITED" }
+  }));
   app.use((req, _res, next) => {
-    const remoteAddr = String(req.socket?.remoteAddress || "");
-    const isLoopback = remoteAddr === "127.0.0.1" || remoteAddr === "::1" || remoteAddr === "::ffff:127.0.0.1";
+    const isLoopback = isLoopbackPeer(req);
     const cfConnectingIp = String(req.headers["cf-connecting-ip"] || "").trim();
     const cfRay = String(req.headers["cf-ray"] || "").trim();
-    const rawTrustCf = config?.TRUST_CLOUDFLARE_LOOPBACK ?? process.env.TRUST_CLOUDFLARE_LOOPBACK;
-    const trustLocalXff = String(config?.TRUST_LOCAL_X_FORWARDED_FOR ?? process.env.TRUST_LOCAL_X_FORWARDED_FOR ?? "false").trim().toLowerCase() === "true";
-    const originAuthSecret = String(config?.CLOUDFLARE_ORIGIN_AUTH_SECRET ?? process.env.CLOUDFLARE_ORIGIN_AUTH_SECRET ?? "").trim();
-    const requireOriginAuth = Boolean(originAuthSecret)
-      || String(config?.REQUIRE_CLOUDFLARE_ORIGIN_AUTH ?? process.env.REQUIRE_CLOUDFLARE_ORIGIN_AUTH ?? "false").trim().toLowerCase() === "true";
-    const originAuthHeader = String(req.headers["x-gaeru-origin-auth"] || "").trim();
-    const originAuthVerified = !requireOriginAuth || matchesOriginAuthSecret(originAuthHeader, originAuthSecret);
-    // SEC-07 & GAERU-FIND-P10-002: When CLOUDFLARE_ORIGIN_AUTH_SECRET / REQUIRE_CLOUDFLARE_ORIGIN_AUTH is active,
-    // require constant-time verified X-GAERU-Origin-Auth before honoring loopback CF-Connecting-IP.
-    const trustCfLoopback = rawTrustCf !== undefined
-      ? String(rawTrustCf).trim().toLowerCase() !== "false"
-      : !trustLocalXff;
-    if (isLoopback && trustCfLoopback && originAuthVerified && cfConnectingIp && CF_RAY_RE.test(cfRay) && net.isIP(cfConnectingIp)) {
+    const isCloudflareRequest = isLoopback && trustCfLoopback && CF_RAY_RE.test(cfRay) && net.isIP(cfConnectingIp);
+    const originAuthVerified = isCloudflareRequest && (!requireOriginAuth || matchesOriginAuthSecret(
+      String(req.headers["x-gaeru-origin-auth"] || "").trim(), originAuthSecret
+    ));
+    if (originAuthVerified) {
       req.headers["x-forwarded-for"] = cfConnectingIp;
     } else if (isLoopback && trustLocalXff && req.headers["x-forwarded-for"]) {
       delete req.headers["cf-connecting-ip"];
@@ -329,7 +340,7 @@ function createApp({ config, pool, sessionStore, customerMailer, oauthClient = n
       const rightmostHop = hops.length ? hops[hops.length - 1] : "";
       if (net.isIP(rightmostHop)) req.headers["x-forwarded-for"] = rightmostHop;
       else delete req.headers["x-forwarded-for"];
-    } else if ((config?.NODE_ENV || process.env.NODE_ENV) === "production" || (requireOriginAuth && !originAuthVerified)) {
+    } else if ((config?.NODE_ENV || process.env.NODE_ENV) === "production" || requireOriginAuth) {
       delete req.headers["cf-connecting-ip"];
       delete req.headers["x-forwarded-for"];
     }

@@ -733,7 +733,7 @@ function createAbandonedCartApi(pool, config, { mailer = null } = {}) {
       res.sendStatus(204);
     } catch (error) { next(error); }
   });
-  publicApi.post('/capture', (req, res, next) => (req.session?.customer || req.session?.admin) ? require('./security').requireCsrf(req, res, next) : next(), rateLimit({ ...require('./security-hardening').sharedStore(pool, config || {}, 'abandoned-capture'), windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false }), async (req, res, next) => {
+  publicApi.post('/capture', requireCsrf, rateLimit({ ...require('./security-hardening').sharedStore(pool, config || {}, 'abandoned-capture'), windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false }), async (req, res, next) => {
     try {
       const parsed = captureSchema.parse(req.body);
       if (!parsed.recoveryConsent) {

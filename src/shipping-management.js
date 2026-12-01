@@ -3,7 +3,7 @@ const { z } = require('zod');
 const { rateLimit } = require('express-rate-limit');
 const { LRUCache } = require('lru-cache');
 const { withTransaction, onTransactionCommit } = require('./db');
-const { requireCsrf } = require('./security');
+const { CSRF_HEADER, equalCsrfTokens, rejectCsrf, requireCsrf } = require('./security');
 const { parseBearerToken } = require('./lib/bearer-token');
 const { requirePermission } = require('./staff-access');
 const { readRecord } = require('./admin-configuration');
@@ -2252,6 +2252,10 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
           return res.status(401).json({
             error: 'Vui lòng đăng nhập tài khoản khách hàng hoặc sử dụng mục Tra cứu đơn hàng kèm xác thực Email/SĐT.'
           });
+        }
+        if (req.method === 'POST' && customerId && !hasValidGuestToken &&
+            !equalCsrfTokens(req.session.csrfToken, req.get(CSRF_HEADER))) {
+          return rejectCsrf(res);
         }
 
         const result = customerId && !hasValidGuestToken

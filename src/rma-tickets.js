@@ -9,6 +9,7 @@ const { withTransaction } = require('./db');
 const { appendAudit } = require('./audit');
 const { getCarrierTrackingUrl } = require('./tracking-api');
 const { parseBearerToken } = require('./lib/bearer-token');
+const { CSRF_HEADER, equalCsrfTokens, rejectCsrf } = require('./security');
 
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 
@@ -302,6 +303,10 @@ function createRmaApi(pool, config = {}) {
       if (!tokenMatches && !phoneMatches && !ownerMatches && !req.admin) {
         return res.status(403).json({ error: 'Vui lòng cung cấp mã bảo mật RMA (Token) hoặc đăng nhập tài khoản để tra cứu.' });
       }
+      if (isPost && !tokenMatches && !phoneMatches &&
+          (!req.session || !equalCsrfTokens(req.session.csrfToken, req.get(CSRF_HEADER)))) {
+        return rejectCsrf(res);
+      }
 
       const { maskName, maskPhone } = require('./tracking-api');
 
@@ -347,10 +352,13 @@ function createRmaApi(pool, config = {}) {
   router.post('/rma/:rmaNumber/lookup', rmaLimiter, handleRmaLookup);
 
   // 2. POST /api/rma/:rmaNumber/inbound (Customer submits inbound waybill tracking code)
-  router.post('/rma/:rmaNumber/inbound', rmaLimiter, (req,res,next)=>{const rawToken=String(req.body?.token||req.headers['x-rma-token']||req.query?.token||'').trim();if(req.session?.customer&&!rawToken)return require('./security').requireCsrf(req,res,next);next();}, async (req, res, next) => {
+  router.post('/rma/:rmaNumber/inbound', rmaLimiter, async (req, res, next) => {
     try {
       const rmaNumber = String(req.params.rmaNumber).trim().toUpperCase();
       const token = String(req.body?.token || req.headers['x-rma-token'] || req.query?.token || '').trim();
+      if (!token && req.session?.customer && !equalCsrfTokens(req.session.csrfToken, req.get(CSRF_HEADER))) {
+        return rejectCsrf(res);
+      }
 
       const schema = z.object({
         inboundCarrier: z.string().trim().min(2, 'Vui lòng chọn hoặc nhập tên đơn vị vận chuyển.').max(60),

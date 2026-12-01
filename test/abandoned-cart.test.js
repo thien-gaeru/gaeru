@@ -338,7 +338,7 @@ test('Abandoned Cart Recovery Comprehensive Test Suite', async t => {
     // 9.1 Public: Capture cart
     const capRes = await fetch(`${base}/api/abandoned-cart/capture`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrfToken },
       body: JSON.stringify({
         email: 'api-capture@example.com',
         customerName: 'API User',
@@ -393,14 +393,17 @@ test('Abandoned Cart Recovery Comprehensive Test Suite', async t => {
     assert.equal(cancelCheck.status, 'expired');
     assert.equal(cancelCheck.next_reminder_at, null);
 
-    const capture = body => fetch(base + '/api/abandoned-cart/capture', {
-      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+    const capture = (body, csrf = session.csrfToken) => fetch(base + '/api/abandoned-cart/capture', {
+      method:'POST', headers:{'Content-Type':'application/json', ...(csrf ? {'X-CSRF-Token':csrf} : {})}, body:JSON.stringify(body)
     });
     const fields = {email:'withdraw@example.test', customerName:'Checkout QA', phone:'0900000000', items:[{variantId,quantity:1}]};
     assert.equal((await capture({...fields,recoveryConsent:true})).status,204);
     assert.equal((await capture({...fields,recoveryConsent:false})).status,204);
     assert.equal((await pool.query('SELECT id FROM abandoned_carts WHERE email=$1',[fields.email])).rows.length,0);
     const saved = await (await capture({...fields,consentVersion:2,recoveryConsent:true})).json();
+    assert.equal((await capture({...fields,recoveryConsent:false}, '')).status,403);
+    assert.equal((await capture({...fields,consentVersion:2,recoveryConsent:true}, 'wrong')).status,403);
+    assert.equal((await pool.query('SELECT recovery_consent FROM abandoned_carts WHERE id=$1',[saved.cartId])).rows[0].recovery_consent,true);
     const withdraw = () => fetch(base + '/api/abandoned-cart/withdraw',{
       method:'POST', headers:{'Content-Type':'application/json','x-csrf-token':session.csrfToken},
       body:JSON.stringify({cartIds:[saved.cartId]})

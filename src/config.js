@@ -10,6 +10,7 @@ const schema = z.object({
   STRICT_PRODUCTION_CONFIG: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
   CLOUDFLARE_ORIGIN_AUTH_SECRET: z.string().trim().min(16).optional().or(z.literal('').transform(() => undefined)),
   REQUIRE_CLOUDFLARE_ORIGIN_AUTH: z.enum(["true", "false"]).default("false").transform(value => value === "true"),
+  CLOUDFLARE_ORIGIN_AUTH_RATE_LIMIT: z.coerce.number().int().min(1).default(12_000),
   MEDIA_ROOT: z.string().trim().min(1).optional().or(z.literal('').transform(() => undefined)),
   ADMIN_USERNAME: z.string().min(3).max(100),
   ADMIN_PASSWORD_HASH: z.string().regex(/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/),

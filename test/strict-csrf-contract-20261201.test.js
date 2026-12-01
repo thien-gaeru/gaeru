@@ -244,6 +244,18 @@ test('Tracking/RMA contract: member CSRF and capability authority are independen
     assert.equal((await f.query("SELECT count(*)::int AS n FROM audit_events WHERE entity_id=$1 AND action='order.after_sales.create'", [f.trackingOrder.id])).rows[0].n, 1);
   });
   const rmaPath = '/api/rma/' + f.rma.rma_number + '/inbound';
+  const lookupPath = '/api/rma/' + f.rma.rma_number + '/lookup';
+  await denied('RMA lookup: session-authorized POST requires a matching CSRF token', f.owner, lookupPath, { body: {} });
+  await denied('RMA lookup: session token does not grant access to another member', f.other, lookupPath, { csrf: f.otherToken, body: {} });
+  await t.test('RMA lookup allows owner CSRF for POST, owner GET, and separate guest capability', async () => {
+    const ownerPost = await f.owner.request(lookupPath, { method: 'POST', csrf: f.ownerToken, body: {} });
+    const ownerGet = await f.owner.request('/api/rma/' + f.rma.rma_number);
+    const guestPost = await f.guest.request(lookupPath, { method: 'POST', body: { token: f.capability } });
+    for (const response of [ownerPost, ownerGet, guestPost]) {
+      assert.equal(response.status, 200);
+      assert.equal(response.data.rma.rmaNumber, f.rma.rma_number);
+    }
+  });
   const inbound = { inboundCarrier: 'Synthetic Courier', inboundTrackingNumber: 'SYNTHETIC123' };
   await denied('RMA: owner without capability must provide CSRF before transaction', f.owner, rmaPath, { body: inbound }, 403, true);
   await denied('RMA: owner cannot use the other session token', f.owner, rmaPath, { body: inbound, csrf: f.otherToken }, 403, true);

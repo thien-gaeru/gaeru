@@ -444,7 +444,7 @@ test('QA-17: /shipping/tracking/:orderNumber enforces customer authentication an
   const app = express();
   app.use((req, _res, next) => {
     const uid = req.get('x-test-customer-id');
-    req.session = uid ? { customer: { id: uid } } : {};
+    req.session = uid ? { customer: { id: uid }, csrfToken: 'synthetic-tracking-csrf' } : {};
     next();
   });
   app.use('/api', createShippingManagement(pool, config).publicApi);
@@ -467,6 +467,13 @@ test('QA-17: /shipping/tracking/:orderNumber enforces customer authentication an
   assert.equal(rOwner.status, 200);
   const body = await rOwner.json();
   assert.equal(body.trackingNumber, 'VTP-SECRET-999');
+
+  const ownerHeaders = { 'x-test-customer-id': custB.id };
+  const denied = await fetch(baseUrl, { method: 'POST', headers: ownerHeaders });
+  assert.equal(denied.status, 403);
+  const checked = await fetch(baseUrl, { method: 'POST', headers: { ...ownerHeaders, 'x-csrf-token': 'synthetic-tracking-csrf' } });
+  assert.equal(checked.status, 200);
+  assert.equal((await checked.json()).trackingNumber, 'VTP-SECRET-999');
 });
 
 test('QA-19: persistent-assets local fallback preserves true MIME type when serving raw image bytes', () => {
