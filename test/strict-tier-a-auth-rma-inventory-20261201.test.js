@@ -307,6 +307,7 @@ test('TA-007: account-security enforces mid-session staff/customer revocation, m
     NODE_ENV: 'production',
     ENABLE_L1_SECURITY_CACHE: true,
     SESSION_SECRET: randomBytes(48).toString('hex'),
+    AUTH_ENCRYPTION_KEY: randomBytes(48).toString('hex'),
     ADMIN_USERNAME: 'root_owner',
     ADMIN_PASSWORD_HASH: bcrypt.hashSync('Owner-Pass-2026!', 4),
     smtp: { from: 'noreply@gaeru.com', publicBaseUrl: 'https://gaeru.com' }
