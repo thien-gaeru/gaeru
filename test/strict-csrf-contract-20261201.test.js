@@ -14,21 +14,32 @@ const { createTrackingApi } = require('../src/tracking-api');
 const { createRmaApi, hashRmaToken } = require('../src/rma-tickets');
 const { migrateDatabase } = require('../src/migrate');
 
-function sessions() {
-  return session({ name: 'strict.fixture.sid', secret: randomBytes(48).toString('hex'),
-    resave: false, saveUninitialized: false,
-    cookie: { httpOnly: true, sameSite: 'lax', secure: true } });
-}
-
-async function serve(t, app) {
+async function serve(t, setupFn, { withSession = true, urlencoded = false } = {}) {
+  const app = express();
   app.set('trust proxy', 1);
+  app.use(rateLimit({ windowMs: 60_000, limit: 2000 }));
+  if (urlencoded) app.use(express.urlencoded({ extended: false, limit: '32kb' }));
+  else app.use(express.json());
+  if (withSession) {
+    app.use(session({
+      name: 'strict.fixture.sid',
+      secret: randomBytes(48).toString('hex'),
+      resave: false,
+      saveUninitialized: false,
+      cookie: { httpOnly: true, sameSite: 'lax', secure: true }
+    }));
+  }
+  await setupFn(app);
   app.use((error, _req, res, _next) => {
     const status = Number(error?.status) || 500;
     res.status(status).json({ error: status < 500 ? String(error?.message || 'Request rejected') : 'Internal Server Error' });
   });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
+  t.after(() => {
+    server.closeAllConnections?.();
+    return new Promise(resolve => server.close(resolve));
+  });
   return 'http://127.0.0.1:' + server.address().port;
 }
 
@@ -55,14 +66,14 @@ function client(base) {
 
 test('CSRF contract: real cookie sessions bind tokens and revoke old-session authority', { timeout: 30000 }, async t => {
   let writes = 0;
-  const app = express();
-  app.use(rateLimit({ windowMs: 60_000, limit: 2000 }), express.json(), sessions());
-  app.get('/fixture/token', (req, res) => res.json({ csrfToken: getCsrfToken(req) }));
-  app.post('/fixture/write', requireCsrf, (_req, res) => { writes++; res.sendStatus(204); });
-  app.post('/fixture/rotate', requireCsrf, (req, res, next) => {
-    req.session.regenerate(error => error ? next(error) : res.json({ csrfToken: getCsrfToken(req) }));
+  const base = await serve(t, async app => {
+    app.get('/fixture/token', (req, res) => res.json({ csrfToken: getCsrfToken(req) }));
+    app.post('/fixture/write', requireCsrf, (_req, res) => { writes++; res.sendStatus(204); });
+    app.post('/fixture/rotate', requireCsrf, (req, res, next) => {
+      req.session.regenerate(error => error ? next(error) : res.json({ csrfToken: getCsrfToken(req) }));
+    });
   });
-  const base = await serve(t, app), a = client(base), b = client(base);
+  const a = client(base), b = client(base);
   const tokenA = (await a.request('/fixture/token')).data.csrfToken;
   const tokenB = (await b.request('/fixture/token')).data.csrfToken;
   assert.equal(tokenA.length, 64); assert.equal(tokenB.length, 64); assert.notEqual(tokenA, tokenB);
@@ -116,13 +127,13 @@ test('GIS contract: invalid double-submit fields stop before token verification 
   };
   const oauthClient = { async verifyIdToken() { verifierCalls++; throw Error('Synthetic verifier rejection'); } };
   const router = createCustomerOAuthRouter(pool, { config: { GOOGLE_CLIENT_ID: 'isolated-client' }, oauthClient });
-  const app = express();
-  app.use(express.urlencoded({ extended: false, limit: '32kb' }));
-  // These are the actual exported callback handler and router route, without a
-  // live Google client or application/production database.
-  app.post('/auth/google', rateLimit({ windowMs: 60_000, limit: 1000 }), router.handleRedirectCallback);
-  app.use('/api/customer-auth/oauth', router);
-  const base = await serve(t, app), token = 'gis-csrf-' + randomBytes(24).toString('hex');
+  const base = await serve(t, async app => {
+    // These are the actual exported callback handler and router route, without a
+    // live Google client or application/production database.
+    app.post('/auth/google', rateLimit({ windowMs: 60_000, limit: 1000 }), router.handleRedirectCallback);
+    app.use('/api/customer-auth/oauth', router);
+  }, { withSession: false, urlencoded: true });
+  const token = 'gis-csrf-' + randomBytes(24).toString('hex');
   const cases = [
     ['both fields absent', '', [['credential', 'synthetic-credential']]],
     ['cookie absent', '', [['credential', 'synthetic-credential'], ['g_csrf_token', token]]],
@@ -151,16 +162,10 @@ test('GIS contract: invalid double-submit fields stop before token verification 
 
 async function commerceFixture(t) {
   const db = await PGlite.create();
-  let server;
-  // Register ownership before migrations or seeding can fail. One cleanup closes
-  // HTTP first, then the database, including partially initialized fixtures.
-  t.after(async () => {
-    if (server?.listening) {
-      server.closeAllConnections?.();
-      await new Promise(resolve => server.close(resolve));
-    }
-    await db.close();
-  });
+  // Register database cleanup after HTTP teardown registered by serve(t, ...).
+  const closeDb = () => db.close();
+  let dbCloseArmed = true;
+  t.after(async () => { if (dbCloseArmed) await closeDb(); });
   const meter = { writes: 0, transactions: 0 };
   async function query(sql, values) {
     if (/^\s*(?:INSERT|UPDATE|DELETE|MERGE|WITH)\b/i.test(sql) && !/\bsecurity_rate_limits\b/i.test(sql)) meter.writes++;
@@ -185,24 +190,20 @@ async function commerceFixture(t) {
   const rma = (await query(`INSERT INTO order_after_sales(order_id,kind,status,reason,rma_number,rma_token,rma_token_hash,return_type)
     VALUES($1,'return','approved','Synthetic faulty item','RMA-261201-CSRF',$2,$3,'exchange') RETURNING *`,
   [rmaOrder.id, 'sha256:' + capabilityHash, capabilityHash])).rows[0];
-  const app = express(); app.set('trust proxy', 1); app.use(rateLimit({ windowMs: 60_000, limit: 2000 }), express.json(), sessions());
-  app.get('/fixture/session/:who', (req, res) => {
-    const member = members[req.params.who];
-    if (!member) return res.sendStatus(404);
-    // This fixture establishes synthetic ownership; it does not claim to test
-    // the login/MFA pipeline. Business routers and their guards remain intact.
-    req.session.customer = { id: member.id, email: member.email };
-    res.json({ csrfToken: getCsrfToken(req) });
+  const base = await serve(t, async app => {
+    app.get('/fixture/session/:who', (req, res) => {
+      const member = members[req.params.who];
+      if (!member) return res.sendStatus(404);
+      // This fixture establishes synthetic ownership; it does not claim to test
+      // the login/MFA pipeline. Business routers and their guards remain intact.
+      req.session.customer = { id: member.id, email: member.email };
+      res.json({ csrfToken: getCsrfToken(req) });
+    });
+    app.use('/api', createTrackingApi(pool));
+    app.use('/api', createRmaApi(pool).publicApi);
   });
-  app.use('/api', createTrackingApi(pool));
-  app.use('/api', createRmaApi(pool).publicApi);
-  app.use((error, _req, res, _next) => {
-    const status = Number(error?.status) || 500;
-    res.status(status).json({ error: status < 500 ? String(error?.message || 'Request rejected') : 'Internal Server Error' });
-  });
-  server = app.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const base = 'http://127.0.0.1:' + server.address().port;
+  dbCloseArmed = false;
+  t.after(closeDb);
   const owner = client(base), other = client(base), guest = client(base);
   const ownerToken = (await owner.request('/fixture/session/owner')).data.csrfToken;
   const otherToken = (await other.request('/fixture/session/other')).data.csrfToken;
