@@ -39,7 +39,7 @@ The PostgreSQL producer streams custom/plain dump formats through encryption (SQ
 
 ## 4. Standby Failover Promotion
 1. Verify primary `/readyz` is unreachable or returning `503`.
-2. On the standby server, confirm latest catalog sync state (`GET /api/failover-status`, authenticated admin) and promote via Owner console (`POST /api/gaeru_ceo/failover/promote`).
+2. On the standby server, inspect the latest catalog sync state (`GET /api/failover-status`, authenticated admin). This revision does not mount an HTTP promotion endpoint; do not use `POST /api/gaeru_ceo/failover/promote` as an executable recovery step. The internal `promoteToPrimary()` method changes catalog-sync state only and is not proof that transactional data is recovered. Keep standby traffic isolated until a supported promotion procedure has been implemented and rehearsed on a separate DR target.
 3. Note: Catalog failover sync replicates `public_catalog` and `public_settings` only; transactional orders/accounts require restoring the latest PostgreSQL backup before accepting writes on standby.
 4. Once primary recovers, restore any standby transactions before demoting standby (`demoteToStandby`).
 
