@@ -101,14 +101,14 @@
             <a href="payment.html">Chính sách thanh toán</a>
             <a href="delivery-returns.html">Bán hàng và hoàn tiền</a>
             <a href="complaints.html">Giải quyết khiếu nại</a>
-            <a href="legal.html">Pháp lý</a>
+            <a href="legal.html">Quy chế và các chính sách hoạt động của nền tảng số</a>
             <a href="sitemap.html">Sơ đồ trang web</a>
           </nav>
         </div>
         <p class="footer-business-info">
-          GAERU · Mã số đăng ký &amp; Mã số thuế: 8836293843-002 do Phòng Kinh tế UBND Xã Rạng Đông cấp ngày 05/01/2024.<br>
+          GAERU · Mã số đăng ký &amp; Mã số thuế: 036095002305 do Phòng Kinh tế UBND Xã Rạng Đông cấp ngày 05/01/2024.<br>
           Địa chỉ: Thôn 2, Xã Rạng Đông, Tỉnh Ninh Bình · Hotline: 082 919 1080 · Email: business@gaeru.com<br>
-          Website thương mại điện tử bán hàng tuân thủ Nghị định 52/2013/NĐ-CP và Nghị định 85/2021/NĐ-CP.
+          Website thương mại điện tử bán hàng tuân thủ Nghị định 248/2026/NĐ-CP.
         </p>
       </div>
     </footer>
@@ -116,11 +116,11 @@
 {"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Trang chủ","item":"https://gaeru.com/"}
 {"@context":"https://schema.org","@type":"Product","name":"
 GAERU
-8836293843-002
+036095002305
 Thôn 2, Xã Rạng Đông, Tỉnh Ninh Bình, Việt Nam
 business@gaeru.com
 082 919 1080
-Nghị định 52/2013/NĐ-CP
+Nghị định 248/2026/NĐ-CP
 Nghị định 85/2021/NĐ-CP
 Nghị định 13/2023/NĐ-CP
 <script type="application/ld+json">

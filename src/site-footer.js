@@ -47,6 +47,7 @@ const SITE_FOOTER_HTML = `<footer class="site-footer">
         </div>
       </div>
       <div class="footer-help">
+        <p><strong><a href="/phap-ly">Quy chế và các chính sách hoạt động của nền tảng số</a></strong></p>
         <p>Cần hỗ trợ? <button type="button" class="chat-product-button footer-chat-link" data-product-chat="">Chat ngay ↗</button>, email <a href="mailto:business@gaeru.com">business@gaeru.com</a> hoặc gọi <a href="tel:0829191080">082 919 1080</a>. Giờ hỗ trợ: Thứ Hai–Thứ Sáu 10:00–17:00, cuối tuần và ngày lễ 10:00–16:00.</p>
       </div>
       <div class="footer-bottom">
@@ -61,14 +62,13 @@ const SITE_FOOTER_HTML = `<footer class="site-footer">
             <a href="/chinh-sach/giao-hang-doi-tra">Bán hàng và hoàn tiền</a>
             <a href="/chinh-sach/gaeru-xu">Chính sách GAERU Xu</a>
             <a href="/khieu-nai">Giải quyết khiếu nại</a>
-            <a href="/phap-ly">Pháp lý</a>
             <a href="/so-do-trang-web">Sơ đồ trang web</a>
           </nav>
         </div>
         <p class="footer-business-info">
-          HỘ KINH DOANH GAERU · Mã số đăng ký &amp; Mã số thuế: 8836293843-002 do Phòng Kinh tế UBND Xã Rạng Đông cấp ngày 05/01/2024.<br>
+          HỘ KINH DOANH GAERU · Mã số đăng ký &amp; Mã số thuế: 036095002305 do Phòng Kinh tế UBND Xã Rạng Đông cấp ngày 05/01/2024.<br>
           Địa chỉ: Thôn 2, Xã Rạng Đông, Tỉnh Ninh Bình · Hotline: 082 919 1080 · Email: business@gaeru.com<br>
-          Website thương mại điện tử bán hàng tuân thủ Luật Thương mại điện tử 2025, Nghị định 52/2013/NĐ-CP và Nghị định 85/2021/NĐ-CP.
+          Website bán hàng trực tiếp của HỘ KINH DOANH GAERU. Thông tin và chính sách được công bố theo Nghị định 248/2026/NĐ-CP.
         </p>
       </div>
     </footer>`;

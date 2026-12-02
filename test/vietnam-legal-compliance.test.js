@@ -5,20 +5,46 @@ const path = require('node:path');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-test('Legal page complies with Decree 52/2013/ND-CP & Decree 85/2021/ND-CP mandatory seller disclosure', () => {
+test('The homepage policy link reaches all thirteen disclosures without client JavaScript', () => {
+  const { parseHTML } = require('linkedom');
+  const { paths } = require('../clean-urls');
+  const { enrich } = require('../src/clean-routes');
+  const origin = 'https://gaeru.com';
+  function render(file) {
+    const html = fs.readFileSync(path.join(ROOT_DIR, file), 'utf8');
+    return parseHTML(enrich(html, paths[file], origin)).document;
+  }
+  const link = render('index.html').querySelector('footer a[href="/phap-ly"]');
+  assert.match(link.textContent, /Quy chế và các chính sách/);
+  const hub = render('legal.html');
+  const entries = Array.from(hub.querySelectorAll('main nav ol a'));
+  assert.equal(entries.length, 13);
+  const destinations = entries.map(entry => new URL(entry.getAttribute('href'), origin + '/phap-ly'));
+  assert.equal(new Set(destinations.map(url => url.href)).size, 13);
+  for (const url of destinations) {
+    assert.equal(url.origin, origin);
+    const file = Object.keys(paths).find(key => paths[key] === url.pathname);
+    assert.ok(file, url.pathname);
+    const page = render(file);
+    if (url.hash) assert.ok(page.getElementById(url.hash.slice(1)), url.href);
+    else assert.ok(page.querySelector('main h1'), url.href);
+  }
+});
+
+test('Legal hub links current policies and identifies the household seller', () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'legal.html'), 'utf8');
   assert.ok(html.includes('GAERU'), 'Must disclose registered business name in Vietnamese');
-  assert.ok(html.includes('8836293843-002'), 'Must disclose business registration and tax code');
+  assert.ok(html.includes('036095002305'), 'Must disclose business registration and tax code');
   assert.ok(html.includes('Thôn 2, Xã Rạng Đông'), 'Must disclose registered address');
   assert.ok(html.includes('082 919 1080'), 'Must disclose official contact hotline');
   assert.ok(html.includes('business@gaeru.com'), 'Must disclose official support email');
-  assert.ok(html.includes('Nghị định 52/2013/NĐ-CP'), 'Must cite Decree 52/2013/ND-CP');
-  assert.ok(html.includes('Nghị định 85/2021/NĐ-CP'), 'Must cite Decree 85/2021/ND-CP');
+  assert.ok(html.includes('Nghị định 248/2026/NĐ-CP'));
+  assert.ok(html.includes('id="chu-quan"'));
   assert.ok(html.includes('online.gov.vn'), 'Must cite Ministry of Industry and Trade portal');
   assert.ok(!html.includes('chưa hoàn tất thủ tục pháp lý áp dụng đối với việc vận hành website bán hàng trực tuyến'), 'Outdated temporary legal disclaimers must be removed');
 });
 
-test('Terms of service enforce clear electronic contract formation process under Article 31-43 of Decree 52', () => {
+test('Terms of service enforce clear electronic contract formation process for online goods orders', () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'terms.html'), 'utf8');
   assert.ok(html.includes('Quy trình giao kết hợp đồng mua bán điện tử'), 'Must define contract formation process');
   assert.ok(html.includes('Rà soát và xác nhận đơn hàng'), 'Must enforce order review step before placement');
@@ -29,7 +55,7 @@ test('Terms of service enforce clear electronic contract formation process under
   assert.ok(!html.includes('Checkout trực tuyến hiện đang tạm khóa'), 'Must not display checkout lock text');
 });
 
-test('Delivery and returns policy satisfies Decree 85/2021/ND-CP co-inspection and logistics liability requirements', () => {
+test('Delivery and returns policy covers co-inspection and logistics liability requirements', () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'delivery-returns.html'), 'utf8');
   assert.ok(html.includes('đồng kiểm khi nhận hàng') || html.includes('Đồng kiểm khi nhận'), 'Must offer co-inspection upon receipt');
   assert.ok(html.includes('Phân định trách nhiệm của GAERU và đơn vị logistics'), 'Must define logistics responsibility breakdown');
@@ -44,12 +70,12 @@ test('Payment policy transparently discloses authorized VN payment methods and s
   assert.ok(html.includes('VietQR'), 'Must support automated VietQR bank transfer');
   assert.ok(html.includes('MoMo'), 'Payment policy lists the active online wallet');
   assert.doesNotMatch(html, /VNPAY|ZaloPay/i);
-  assert.ok(html.includes('PCI-DSS') || html.includes('TLS 1.3'), 'Must declare payment data security standards');
+  assert.ok(html.includes('HTTPS') && html.includes('OTP'));
 });
 
-test('Privacy policy complies with Decree 13/2023/ND-CP Personal Data Protection', () => {
+test('Privacy policy complies with Decree 356/2025/ND-CP Personal Data Protection', () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'privacy.html'), 'utf8');
-  assert.ok(html.includes('Nghị định số 13/2023/NĐ-CP') || html.includes('Nghị định 13/2023/NĐ-CP'), 'Must cite Decree 13/2023/ND-CP');
+  assert.ok(html.includes('Nghị định số 356/2025/NĐ-CP') || html.includes('Nghị định 356/2025/NĐ-CP'), 'Must cite Decree 356/2025/ND-CP');
   assert.ok(html.includes('Mục đích thu thập'), 'Must specify collection purposes');
   assert.ok(html.includes('Phạm vi dữ liệu'), 'Must specify data scope');
   assert.ok(html.includes('Thời gian lưu trữ dữ liệu'), 'Must specify retention period');
@@ -64,11 +90,11 @@ test('Complaints policy satisfies Consumer Rights Protection Law standards', () 
   assert.ok(html.includes('Quy trình') && html.includes('giải quyết khiếu nại'), 'Must outline resolution process');
 });
 
-test('Store footer shell contains registered business info under Article 29 of Decree 52', () => {
+test('Store footer shell contains registered business info and links the public policy hub', () => {
   const js = fs.readFileSync(path.join(ROOT_DIR, 'store-shell.js'), 'utf8');
-  assert.ok(js.includes('8836293843-002'), 'Footer must contain business registration and tax code');
+  assert.ok(js.includes('036095002305'), 'Footer must contain business registration and tax code');
   assert.ok(js.includes('Thôn 2, Xã Rạng Đông'), 'Footer must contain registered address');
-  assert.ok(js.includes('Nghị định 52/2013/NĐ-CP'), 'Footer must state Decree 52 compliance');
+  assert.ok(js.includes('Nghị định 248/2026/NĐ-CP'));
 });
 
 test('GAERU Xu policy complies with Decree 81/2018/ND-CP, Decree 52/2024/ND-CP & Consumer Protection standards', () => {

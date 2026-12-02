@@ -392,7 +392,7 @@ test('flagship email template renders rich structured blocks safely without XSS 
   assert.match(html, /482910/);
   assert.match(html, /1\.290\.000 ₫/);
   assert.match(html, /082 919 1080/);
-  assert.match(html, /MST: 8836293843-002/);
+  assert.match(html, /MST: 036095002305/);
   assert.doesNotMatch(html, /Hộ kinh doanh/i);
   const { document: emailDoc } = parseHTML(html);
   assert.equal(emailDoc.querySelector('script'), null);
