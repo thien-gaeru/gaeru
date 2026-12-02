@@ -14,7 +14,10 @@ test('The homepage policy link reaches all thirteen disclosures without client J
     const html = fs.readFileSync(path.join(ROOT_DIR, file), 'utf8');
     return parseHTML(enrich(html, paths[file], origin)).document;
   }
-  const link = render('index.html').querySelector('footer a[href="/phap-ly"]');
+  const home = render('index.html');
+  const link = home.querySelector('.footer-legal > span + nav a[href="/phap-ly"]');
+  assert.ok(link, 'Policy hub belongs with the links after the copyright line');
+  assert.equal(home.querySelectorAll('footer a[href="/phap-ly"]').length, 1);
   assert.match(link.textContent, /Quy chế và các chính sách/);
   const hub = render('legal.html');
   const entries = Array.from(hub.querySelectorAll('main nav ol a'));

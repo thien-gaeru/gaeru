@@ -222,7 +222,7 @@ img { display: block; max-width: 100%; }
 .footer-help p { margin: 0; }
 .footer-help a { color: var(--blue); text-decoration: underline; text-underline-offset: 2px; }
 .footer-bottom { display: flex; flex-direction: column; gap: 12px; padding-top: 14px; border-top: 1px solid #d2d2d7; color: #737378; font-size: 10px; }
-.footer-legal { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.footer-legal { display: flex; flex-direction: column; gap: 8px; }
 .footer-legal nav { display: flex; flex-wrap: wrap; gap: 6px 0; }
 .footer-legal nav a { padding: 0 10px; border-left: 1px solid #b7b7bc; }
 .footer-legal nav a:first-child { padding-left: 0; border-left: 0; }
@@ -316,7 +316,6 @@ img { display: block; max-width: 100%; }
   .footer-column a { font-size: 12px; }
   .footer-help { padding: 16px 0; font-size: 11px; line-height: 1.6; }
   .footer-bottom { gap: 14px; font-size: 11px; }
-  .footer-legal { flex-direction: column; gap: 8px; }
   .footer-legal nav { flex-direction: row; gap: 6px 0; line-height: 1.7; }
   .footer-legal nav a { padding: 0 8px; border-left: 1px solid #b7b7bc; }
   .footer-legal nav a:first-child { padding-left: 0; border-left: 0; }

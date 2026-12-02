@@ -47,7 +47,6 @@ const SITE_FOOTER_HTML = `<footer class="site-footer">
         </div>
       </div>
       <div class="footer-help">
-        <p><strong><a href="/phap-ly">Quy chế và các chính sách hoạt động của nền tảng số</a></strong></p>
         <p>Cần hỗ trợ? <button type="button" class="chat-product-button footer-chat-link" data-product-chat="">Chat ngay ↗</button>, email <a href="mailto:business@gaeru.com">business@gaeru.com</a> hoặc gọi <a href="tel:0829191080">082 919 1080</a>. Giờ hỗ trợ: Thứ Hai–Thứ Sáu 10:00–17:00, cuối tuần và ngày lễ 10:00–16:00.</p>
       </div>
       <div class="footer-bottom">
@@ -55,6 +54,7 @@ const SITE_FOOTER_HTML = `<footer class="site-footer">
         <div class="footer-legal">
           <span>Bản quyền GAERU © 2026 · GAERU</span>
           <nav aria-label="Chính sách và pháp lý">
+            <a href="/phap-ly">Quy chế và các chính sách hoạt động của nền tảng số</a>
             <a href="/chinh-sach/quyen-rieng-tu">Chính sách quyền riêng tư</a>
             <a href="/chinh-sach/dieu-khoan">Điều khoản sử dụng</a>
             <a href="/chinh-sach/gia">Chính sách giá</a>
