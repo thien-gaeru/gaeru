@@ -229,11 +229,55 @@ gaeru_run_node() {
 
 gaeru_validate_dependencies() {
   local directory="$1" expected="$2" stamp
+  local lockfile="${3:-$(dirname "$directory")/package-lock.json}"
   [ -d "$directory" ] && [ ! -L "$directory" ] || return 1
+  [ -f "$directory/.gaeru-lock-sha256" ] && [ ! -L "$directory/.gaeru-lock-sha256" ] || return 1
   stamp=$(cat "$directory/.gaeru-lock-sha256") || return 1
   [ "$stamp" = "$expected" ] || return 1
-  env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
-    node -e 'const {createRequire}=require("module"); const r=createRequire(process.argv[1]+"/package.json"); r("./node_modules/express"); r("./node_modules/pg");' "$(dirname "$directory")" || return 1
+  [ "$(sha256sum "$lockfile" | awk '{print $1}')" = "$expected" ] || return 1
+  env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -u LANGUAGE -u NODE_OPTIONS -u NODE_PATH HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+    node - "$directory" "$lockfile" <<'GAERU_DEPENDENCY_CHECK'
+const fs = require('node:fs');
+const path = require('node:path');
+const [root, lockfile] = process.argv.slice(2);
+const lock = JSON.parse(fs.readFileSync(lockfile, 'utf8'));
+if (lock.lockfileVersion !== 3 || !lock.packages?.['']) throw Error('Unsupported dependency lockfile');
+const installed = new Set();
+function checkPackage(directory, key) {
+  const expected = Object.hasOwn(lock.packages, key) && lock.packages[key];
+  if (!expected || expected.dev || expected.link) throw Error(`Unexpected production dependency: ${key}`);
+  const manifestPath = path.join(directory, 'package.json');
+  if (!fs.lstatSync(manifestPath).isFile()) throw Error(`Invalid manifest: ${key}`);
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const name = expected.name || key.split('node_modules/').at(-1);
+  if (manifest.name !== name || manifest.version !== expected.version) throw Error(`Lockfile mismatch: ${key}`);
+  installed.add(key);
+  const nested = path.join(directory, 'node_modules');
+  if (fs.existsSync(nested)) {
+    if (!fs.lstatSync(nested).isDirectory()) throw Error(`Invalid dependency directory: ${key}`);
+    checkModules(nested, `${key}/node_modules`);
+  }
+}
+function checkModules(directory, prefix) {
+  for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
+    if (item.name === '.bin' || item.name === '.package-lock.json' || item.name === '.gaeru-lock-sha256') continue;
+    if (!item.isDirectory()) throw Error(`Invalid module entry: ${prefix}/${item.name}`);
+    const fullPath = path.join(directory, item.name);
+    const key = `${prefix}/${item.name}`;
+    if (!item.name.startsWith('@')) checkPackage(fullPath, key);
+    else for (const member of fs.readdirSync(fullPath, { withFileTypes: true })) {
+      if (!member.isDirectory()) throw Error(`Invalid module entry: ${key}/${member.name}`);
+      checkPackage(path.join(fullPath, member.name), `${key}/${member.name}`);
+    }
+  }
+}
+checkModules(root, 'node_modules');
+for (const [key, entry] of Object.entries(lock.packages)) {
+  if (key && !entry.dev && !entry.optional && !installed.has(key)) throw Error(`Missing production dependency: ${key}`);
+}
+require(path.join(root, 'express'));
+require(path.join(root, 'pg'));
+GAERU_DEPENDENCY_CHECK
 }
 
 gaeru_prepare_transaction() {
@@ -247,7 +291,7 @@ gaeru_prepare_transaction() {
   gaeru_git_identity "$APP_DIR" "$GAERU_PREVIOUS_SHA" || return 1
   GAERU_OLD_LOCK_SHA=$(sha256sum "$APP_DIR/package-lock.json" | awk '{print $1}') || return 1
   GAERU_NEW_LOCK_SHA=$(sha256sum "$target/package-lock.json" | awk '{print $1}') || return 1
-  gaeru_validate_dependencies "$APP_DIR/node_modules" "$GAERU_OLD_LOCK_SHA" || { echo 'ERROR: Existing dependencies do not have a verified lock identity; live files were not changed' >&2; return 1; }
+  gaeru_validate_dependencies "$APP_DIR/node_modules" "$GAERU_OLD_LOCK_SHA" || { echo 'ERROR: Existing dependencies do not match the production lock; rebuild with npm ci --omit=dev before release' >&2; return 1; }
   GAERU_RECOVERY_DIR=$(mktemp -d "$RELEASES_ROOT/.gaeru-recovery.XXXXXX") || return 1
   chmod 0700 "$GAERU_RECOVERY_DIR" || return 1
   GAERU_OLD_LIST="$GAERU_RECOVERY_DIR/old-files"
@@ -274,14 +318,15 @@ gaeru_stage_dependencies() {
   chmod 0750 "$GAERU_STAGE" || return 1
   chown root:www-data "$GAERU_STAGE" || return 1
   local cache="$RELEASES_ROOT/.node_modules_cache/$GAERU_NEW_LOCK_SHA"
-  if [ -d "$cache" ] && [ ! -L "$cache" ]; then
+  if gaeru_validate_dependencies "$cache" "$GAERU_NEW_LOCK_SHA" "$RELEASE_DIR/package-lock.json"; then
     # Copy into staging, never into active node_modules or over its only backup.
     cp -a "$cache" "$GAERU_STAGE/node_modules" || return 1
   else
     chmod 0750 "$GAERU_STAGE" || return 1
+    : > "$GAERU_STAGE/.npm-global-empty" || return 1
     chown -R www-data:www-data "$GAERU_STAGE" || return 1
-    env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
-      bash -euo pipefail -c 'cd "$1" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund' _ "$GAERU_STAGE" || return 1
+    env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -i LANG=C.UTF-8 HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+      bash -euo pipefail -c 'cd "$1" && npm ci --omit=dev --ignore-scripts --userconfig=/dev/null --globalconfig="$1/.npm-global-empty" --no-audit --no-fund' _ "$GAERU_STAGE" || return 1
     printf '%s\n' "$GAERU_NEW_LOCK_SHA" > "$GAERU_STAGE/node_modules/.gaeru-lock-sha256" || return 1
   fi
   gaeru_validate_dependencies "$GAERU_STAGE/node_modules" "$GAERU_NEW_LOCK_SHA" || return 1

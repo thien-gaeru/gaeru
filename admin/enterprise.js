@@ -71,10 +71,16 @@
   function searchForm(view, extra = "", placeholder = "Tìm kiếm") {
     return `<form class="enterprise-filters" data-e-filter="${view}"><label class="enterprise-search"><span class="visually-hidden">${placeholder}</span><input name="q" type="search" placeholder="${placeholder}"></label>${extra}<button class="secondary-button" type="submit">Áp dụng</button><button class="plain-button" type="button" data-e-reset="${view}">Xóa lọc</button></form>`;
   }
+  function currentRoleSignature() {
+    const u = admin.user;
+    return u ? `${u.role || ""}:${u.source || ""}:${(u.permissions || []).join(",")}` : "";
+  }
   function mount(view, markup) {
-    if (viewState(view).mounted) return;
+    const st = viewState(view), sig = currentRoleSignature();
+    if (st.mounted && st.roleSig === sig) return;
     root(view).innerHTML = markup;
-    viewState(view).mounted = true;
+    st.mounted = true;
+    st.roleSig = sig;
   }
   function formMessage(form, message) { form.querySelector('[role="alert"]').textContent = message; }
   function formValues(form) { return Object.fromEntries(new FormData(form)); }
@@ -709,6 +715,17 @@
         const match = (viewState("inventory").rows || []).find((item) => item.variantId === vId && item.warehouseId === wId);
         if (match && match.quantity !== undefined) expectedInput.value = String(match.quantity);
       }
+    }
+  });
+  document.addEventListener?.('gaeru:admin-logout', () => {
+    closeEditor(activeEditor, true);
+    for (const [view, st] of Object.entries(e.views)) {
+      st.mounted = false;
+      st.roleSig = "";
+      st.rows = [];
+      st.result = null;
+      const el = root(view);
+      if (el) el.innerHTML = "";
     }
   });
   window.addEventListener('hashchange',()=>{closeEditor(activeEditor,true);document.querySelector?.('[data-forecast-dialog][open]')?.close?.();});

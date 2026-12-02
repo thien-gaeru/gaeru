@@ -93,12 +93,14 @@ test('Finding #1: pull-mi6-backups.ps1 retains local copies on full or partial f
   const gpgCmd = path.join(fakeBin, 'gpg.cmd');
   fs.writeFileSync(gpgCmd, `@"${process.execPath}" "${gpgShimJs}" %*\r\n`);
 
+  // Windows PowerShell must load its own modules, even when launched from PowerShell 7.
+  const childEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath"));
   const runPull = (mode) => spawnSync(
     'powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', pullScript, '-BackupRoot', backupRoot, '-KeepDays', '30', '-GpgExe', gpgCmd],
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', pullScript, '-Mi6Host', 'fixture@127.0.0.1', '-BackupRoot', backupRoot, '-KeepDays', '30', '-GpgExe', gpgCmd],
     {
       encoding: 'utf8',
-      env: { ...process.env, PATH: `${fakeBin};${process.env.PATH}`, FAKE_PULL_MODE: mode, FAKE_REMOTE_PG: remotePg, FAKE_REMOTE_MEDIA: remoteMedia }
+      env: { ...childEnv, PATH: `${fakeBin};${process.env.PATH}`, FAKE_PULL_MODE: mode, FAKE_REMOTE_PG: remotePg, FAKE_REMOTE_MEDIA: remoteMedia }
     }
   );
   const readStatus = () => JSON.parse(fs.readFileSync(path.join(backupRoot, 'backup-status.json'), 'utf8'));

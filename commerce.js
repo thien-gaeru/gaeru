@@ -234,9 +234,7 @@ function safeCheckoutPaymentUrl(value) {
       const baseOrigin = (typeof location !== "undefined" && location.origin && location.origin !== "null") ? location.origin : "https://gaeru.com";
       const parsed = new URL(rawPayUrl, baseOrigin);
       const allowedHosts = new Set([
-        "pay.vnpay.vn", "sandbox.vnpayment.vn",
         "payment.momo.vn", "test-payment.momo.vn",
-        "gateway.zalopay.vn", "qcgateway.zalopay.vn", "sbgateway.zalopay.vn"
       ]);
       if ((parsed.origin === baseOrigin && (parsed.protocol === "http:" || parsed.protocol === "https:")) ||
     (parsed.protocol === "https:" && allowedHosts.has(parsed.hostname.toLowerCase()))) {
@@ -1094,12 +1092,6 @@ async function renderCheckout() {
       badge: "Tự động",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-2"/><path d="M14 20h7"/></svg>'
     },
-    vnpay: {
-      title: "Cổng thanh toán VNPAY",
-      sub: "Thẻ ATM nội địa, Visa/Mastercard &amp; quét VNPAY-QR",
-      badge: "",
-      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>'
-    },
     momo: {
       title: storeSettings.momo?.requestType === "payWithMethod" ? "Cổng thanh toán MoMo (All-in-One)" : "Ví điện tử MoMo",
       sub: storeSettings.momo?.requestType === "payWithMethod"
@@ -1108,14 +1100,8 @@ async function renderCheckout() {
       badge: storeSettings.momo?.requestType === "payWithMethod" ? "All-in-One" : "",
       icon: '<picture><source srcset="/assets/brand/momo-logo.webp" type="image/webp"><img class="payment-brand-logo" src="/assets/brand/momo-logo.png" alt="" width="28" height="28" loading="lazy" decoding="async"></picture>'
     },
-    zalopay: {
-      title: "Ví điện tử ZaloPay",
-      sub: "Thanh toán nhanh chóng qua ứng dụng ZaloPay",
-      badge: "",
-      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/></svg>'
-    }
   };
-  const enabledPayList = ["cod", "bank_transfer", "vnpay", "momo", "zalopay"].filter((m) => paymentMethods.includes(m));
+  const enabledPayList = ["cod", "bank_transfer", "momo"].filter((m) => paymentMethods.includes(m));
   const initialPayMethod = enabledPayList[0] || "cod";
   root.innerHTML = `
     ${recoveredItemsApplied ? '<div class="checkout-recovered-banner" role="status" style="background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;padding:12px 16px;border-radius:10px;margin-bottom:4px;font-size:13.5px;display:flex;align-items:center;gap:10px;"><span style="font-size:18px;font-weight:bold;">✓</span><span><strong>Giỏ hàng của bạn đã được khôi phục thành công!</strong> GAERU đã tải lại sản phẩm và thông tin của bạn.</span></div>' : ''}
@@ -1157,9 +1143,7 @@ async function renderCheckout() {
           <select name="paymentMethod" class="visually-hidden-select" aria-label="Phương thức thanh toán">
             ${paymentMethods.includes("cod") ? '<option value="cod">Thanh toán khi nhận hàng (COD)</option>' : ""}
             ${paymentMethods.includes("bank_transfer") ? '<option value="bank_transfer">Chuyển khoản nhanh VietQR</option>' : ""}
-            ${paymentMethods.includes("vnpay") ? '<option value="vnpay">Thanh toán trực tuyến qua VNPAY</option>' : ""}
             ${paymentMethods.includes("momo") ? '<option value="momo">Ví điện tử MoMo</option>' : ""}
-            ${paymentMethods.includes("zalopay") ? '<option value="zalopay">Ví điện tử ZaloPay</option>' : ""}
           </select>
         </label>
         <p class="payment-placeholder" data-payment-help>GAERU sẽ xác nhận đơn hàng trước khi gửi.</p>
@@ -1315,7 +1299,7 @@ async function renderCheckout() {
       ? "Bạn sẽ được chuyển tới cổng thanh toán MoMo All-in-One để chọn Ví MoMo, AIO QR, Thẻ ATM nội địa hoặc Visa/Master/JCB (phiên có hiệu lực 15 phút). Giao dịch thành công sẽ tự động duyệt đơn sang Chờ gửi hàng."
       : "Bạn sẽ được chuyển tới trang thanh toán chính thức của MoMo (Ví MoMo, AIO QR hoặc Ví Trả Sau · phiên có hiệu lực 15 phút). Giao dịch thành công sẽ tự động duyệt đơn sang Chờ gửi hàng.";
     if (payableEstimate > 50000000) {
-      momoHelp = "Lưu ý: Tổng đơn hiện tại vượt hạn mức tối đa 50.000.000 ₫ mỗi giao dịch của MoMo. Vui lòng chọn Chuyển khoản VietQR, VNPAY hoặc COD.";
+      momoHelp = "Lưu ý: Tổng đơn hiện tại vượt hạn mức tối đa 50.000.000 ₫ mỗi giao dịch của MoMo. Vui lòng chọn Chuyển khoản VietQR hoặc COD.";
     } else if (currentCheckoutFee !== undefined && payableEstimate < 1000) {
       momoHelp = "Lưu ý: MoMo yêu cầu tổng thanh toán tối thiểu 1.000 ₫. Vui lòng giảm số GAERU Xu sử dụng hoặc chọn COD.";
     } else if (momoAio && currentCheckoutFee !== undefined && payableEstimate < 10000) {
@@ -1326,9 +1310,7 @@ async function renderCheckout() {
       bank_transfer: bank
         ? `Chuyển khoản tới ${bank.bankName} · STK ${bank.accountNumber} (${bank.accountHolder}) với nội dung theo cú pháp ${bank.transferSyntax}. Giao dịch khớp tự động sẽ duyệt đơn sang Chờ gửi hàng, bỏ qua bước xác nhận.`
         : "Chuyển khoản ngân hàng theo cú pháp mã đơn. Đơn được duyệt tự động sang Chờ gửi hàng ngay khi khớp giao dịch.",
-      vnpay: "Bạn sẽ được chuyển tới VNPAY để thanh toán an toàn. Giao dịch thành công sẽ tự động duyệt đơn sang Chờ gửi hàng.",
       momo: momoHelp,
-      zalopay: "Bạn sẽ được chuyển tới Ví ZaloPay để thanh toán. Giao dịch thành công sẽ tự động duyệt đơn sang Chờ gửi hàng."
     };
     paymentHelp.textContent = map[paymentMethod.value] || map.cod;
   };

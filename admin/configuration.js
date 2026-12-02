@@ -7,13 +7,10 @@ let configModalPreviousOverflow='';
 
 const titles={
  shipping_viettel:'Viettel Post',
- shipping_jt:'J&T Express',
  shipping_spx:'Shopee Express (SPX Express)',
  payment_cod:'Thanh toán khi nhận hàng (COD)',
  payment_bank_transfer:'Chuyển khoản ngân hàng (VietQR)',
- vnpay:'Cổng thanh toán VNPAY',
  payment_momo:'Ví điện tử MoMo',
- payment_zalopay:'Ví điện tử ZaloPay',
  operations:'Vận hành cửa hàng',
  profile:'Hồ sơ chủ doanh nghiệp',
  security:'Bảo mật hệ thống',
@@ -24,8 +21,8 @@ const titles={
  oauth:'Đăng nhập Google (OAuth)'
 };
 
-const paymentMap={cod:'payment_cod',bank_transfer:'payment_bank_transfer',vnpay:'vnpay',momo:'payment_momo',zalopay:'payment_zalopay'};
-const paymentIds=new Set(['payments','vnpay','payment_cod','payment_bank_transfer','payment_momo','payment_zalopay']);
+const paymentMap={cod:'payment_cod',bank_transfer:'payment_bank_transfer',momo:'payment_momo'};
+const paymentIds=new Set(['payments','payment_cod','payment_bank_transfer','payment_momo']);
 
 function authenticatedPaymentProof(channel){
  if(!channel?.verified||['cod','bank_transfer'].includes(channel.id))return false;
@@ -49,9 +46,7 @@ function paymentVerificationBadge(channel){
 const fieldPlaceholders={
  payment_cod:{maxAmountVnd:'50000000',instructions:'Thanh toán tiền mặt trực tiếp cho bưu tá khi nhận hàng.'},
  payment_bank_transfer:{bankName:'VD: Vietcombank, Techcombank, MB...',accountNumber:'VD: 1903888999 (hệ thống tự lọc khoảng trắng)',accountHolder:'VD: NGUYEN VAN A hoặc CÔNG TY TNHH...',branch:'VD: Sở Giao Dịch, CN Sài Gòn (tùy chọn)',transferSyntax:'Cú pháp: GAERU {MA_DON}',webhookSecret:'Secure Token / Secret Key từ Casso, SeAPay hoặc VietQR Open API'},
- vnpay:{tmnCode:'Mã website 8 ký tự (VD: GAERUVN1)'},
  payment_momo:{partnerCode:'Partner Code do MoMo cấp',accessKey:'Access Key do MoMo cấp'},
- payment_zalopay:{appId:'App ID (dãy số do ZaloPay cấp, VD: 2554)'},
  misa:{appId:'App ID Open API do MISA cấp',storeId:'Store ID mã định danh cửa hàng MISA',taxCode:'Mã số thuế doanh nghiệp (VD: 0101243150)',templateCode:'Ký hiệu mẫu hóa đơn (VD: 1/001)',series:'Ký hiệu hóa đơn (VD: C26TGA)'}
 };
 
@@ -61,9 +56,7 @@ const fields={
  security:[['idleMinutes','Tự đăng xuất khi không hoạt động (phút)','number'],['absoluteHours','Thời hạn tối đa mỗi phiên (giờ)','number']],
  payment_cod:[['maxAmountVnd','Hạn mức tối đa đơn COD (₫)','number'],['instructions','Hướng dẫn thanh toán khi nhận hàng']],
  payment_bank_transfer:[['bankName','Tên ngân hàng thụ hưởng'],['accountNumber','Số tài khoản'],['accountHolder','Chủ tài khoản'],['branch','Chi nhánh (không bắt buộc)'],['transferSyntax','Cú pháp nội dung chuyển khoản'],['webhookSecret','Khóa Webhook đối soát (Secure Token / API Key)','password']],
- vnpay:[['tmnCode','Mã website / TmnCode'],['hashSecret','Hash secret','password']],
  payment_momo:[['partnerCode','Partner Code'],['accessKey','Access Key'],['secretKey','Secret Key','password']],
- payment_zalopay:[['appId','App ID'],['key1','Key 1 (Khóa tạo đơn)','password'],['key2','Key 2 (Khóa đối soát callback)','password']],
  misa:[['appId','Mã ứng dụng / App ID Open API'],['storeId','Mã cửa hàng Store ID'],['secret','Khóa bảo mật Open API Secret','password'],['taxCode','Mã số thuế doanh nghiệp xuất HĐ'],['templateCode','Ký hiệu mẫu số hóa đơn (VD: 1/001)'],['series','Ký hiệu hóa đơn (VD: C26TGA)']],
  shopee:[['partnerId','Partner ID'],['shopId','Shop ID'],['secret','Partner key','password']],
  tiktok:[['appKey','App key'],['shopId','Mã cửa hàng'],['shopCipher','Shop Cipher (Get Authorized Shops)'],['secret','App secret','password']],
@@ -73,41 +66,34 @@ const fields={
 
 for(const id of ['shopee','tiktok','lazada'])fields[id].push(['accessToken','Access Token do sàn cấp','password'],['refreshToken','Refresh Token (tùy chọn)','password'],['tokenExpiresAt','Hạn token (ISO 8601, tùy chọn)']);
 
-for(const id of ['shipping_viettel','shipping_jt','shipping_spx']){
+for(const id of ['shipping_viettel','shipping_spx']){
  fields[id]=[
-  ['accountId',id==='shipping_jt'?'Mã khách hàng J&T (customerCode)':id==='shipping_viettel'?'Số điện thoại / Mã khách hàng Viettel Post':id==='shipping_spx'?'Shop ID / Mã KH SPX':'Mã khách hàng / tài khoản API'],
-  ['partnerCode',id==='shipping_jt'?'apiAccount từ ứng dụng J&T Open Platform':'Mã đối tác / API account (nếu hãng cấp)'],
-  ['secret',id==='shipping_jt'?'Khóa API / private key':id==='shipping_viettel'?'API Token (Token ủy quyền 1 năm hoặc Token bí mật sao chép từ viettelpost.vn)':'API Token','password'],
+  ['accountId',id==='shipping_viettel'?'Số điện thoại / Mã khách hàng Viettel Post':id==='shipping_spx'?'Shop ID / Mã KH SPX':'Mã khách hàng / tài khoản API'],
+  ['partnerCode','Mã đối tác / API account (nếu hãng cấp)'],
+  ['secret',id==='shipping_viettel'?'API Token (Token ủy quyền 1 năm hoặc Token bí mật sao chép từ viettelpost.vn)':'API Token','password'],
   ['webhookSecret','Khóa xác thực Webhook riêng (ít nhất 32 ký tự; chỉ khi hãng hỗ trợ)','password'],
   ['pickupName','Tên người gửi'],
   ['pickupPhone','Điện thoại lấy hàng'],
   ['pickupAddress','Địa chỉ kho lấy hàng']
  ];
- if(id==='shipping_jt')fields[id].push(['customerPassword','Password nghiệp vụ do công cụ ký J&T tạo (32 HEX viết hoa)','password'],['pickupProvince','Tỉnh/thành kho lấy hàng theo J&T'],['pickupArea','Xã/phường kho lấy hàng theo J&T']);
 }
 
 const channelMeta={
  cod:{title:'COD · Tiền mặt khi nhận hàng',sub:'Giao hàng thu tiền mặt tận nơi',icon:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"></rect><circle cx="12" cy="12" r="2"></circle><path d="M6 12h.01M18 12h.01"></path></svg>'},
  bank_transfer:{title:'Chuyển khoản VietQR',sub:'Thông tin nhận chuyển khoản, xác nhận sau đối chiếu',icon:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0284c7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M3 10h18M5 10v11M9 10v11M15 10v11M19 10v11M12 2L2 7h20L12 2z"></path></svg>'},
- vnpay:{title:'Cổng thanh toán VNPAY',sub:'VNPAY-QR, Thẻ ATM nội địa & Quốc tế Visa/Master',icon:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#005baa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line><path d="M7 15h2M12 15h5"></path></svg>'},
  momo:{title:'Ví điện tử MoMo',sub:'Ví MoMo, AIO QR (MoMo / Ngân hàng), Ví Trả Sau',icon:'<picture><source srcset="/assets/brand/momo-logo.webp" type="image/webp"><img src="/assets/brand/momo-logo.png" alt="MoMo" width="28" height="28" style="border-radius:7px;display:block"></picture>'},
- zalopay:{title:'Ví điện tử ZaloPay',sub:'ZaloPay Gateway, ZaloPay QR, ví Zalo',icon:'<svg width="26" height="26" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#0068ff"/><path d="M7 8h10l-6.5 6.5H17V17H7l6.5-6.5H7V8z" fill="#fff"/></svg>'}
 };
 
 const shippingMeta={
  shipping_viettel:{id:'viettel',name:'Viettel Post',sub:'Chuyển phát bưu chính quân đội, phủ sóng đến từng xã đảo',icon:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>'},
- shipping_jt:{id:'jt',name:'J&T Express',sub:'Chuyển phát nhanh tiêu chuẩn & dịch vụ hỏa tốc toàn quốc',icon:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#e11d48" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M12 5l7 7-7 7"></path></svg>'},
  shipping_spx:{id:'spx',name:'Shopee Express (SPX)',sub:'Vận chuyển Shopee Express, mạng lưới bưu cục và giao nhanh toàn quốc',icon:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#ee4d2d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path></svg>'}
 };
 
 const configModalMeta={
  payment_cod:{title:'Cấu hình & Khóa · Thanh toán khi nhận hàng (COD)',sub:'Hạn mức COD và hướng dẫn người mua thanh toán tiền mặt',icon:channelMeta.cod.icon},
  payment_bank_transfer:{title:'Cấu hình & Khóa · Chuyển khoản VietQR',sub:'Tài khoản thụ hưởng và hướng dẫn đối chiếu tiền vào',icon:channelMeta.bank_transfer.icon},
- vnpay:{title:'Cấu hình & Khóa bảo mật · Cổng VNPAY',sub:'Mã website TMN, Khóa Hash Secret & URLs đối soát IPN',icon:channelMeta.vnpay.icon},
  payment_momo:{title:'Cấu hình & Khóa bảo mật · Ví MoMo',sub:'Partner Code, Access Key, Secret Key & URLs IPN/Webhook',icon:channelMeta.momo.icon},
- payment_zalopay:{title:'Cấu hình & Khóa bảo mật · Ví ZaloPay',sub:'App ID, Khóa Key 1, Khóa Key 2 & Callback URLs',icon:channelMeta.zalopay.icon},
  shipping_viettel:{title:'Cấu hình & Khóa API · Viettel Post',sub:'Mã đối tác, API Token và thông tin kho lấy hàng',icon:shippingMeta.shipping_viettel.icon},
- shipping_jt:{title:'Cấu hình & Khóa API · J&T Việt Nam',sub:'Open Platform: customerCode, apiAccount, privateKey và password nghiệp vụ',icon:shippingMeta.shipping_jt.icon},
  shipping_spx:{title:'Cấu hình & Khóa API · Shopee Express (SPX)',sub:'Mã khách hàng / Shop ID, API Key / Token SPX và thông tin kho lấy hàng',icon:shippingMeta.shipping_spx.icon},
  oauth:{title:'Cấu hình & Khóa · Đăng nhập Google',sub:'Google Client ID cho phép khách hàng đăng nhập nhanh qua Google',icon:'<svg width="26" height="26" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.717v2.258h2.908c1.702-1.567 2.684-3.874 2.684-6.616z" fill="#4285F4"/><path d="M9 18c2.43 0 4.467-.806 5.956-2.184l-2.908-2.258c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 009 18z" fill="#34A853"/><path d="M3.964 10.707c-.18-.54-.282-1.117-.282-1.707s.102-1.167.282-1.707V4.961H.957A8.996 8.996 0 000 9c0 1.452.348 2.827.957 4.039l3.007-2.332z" fill="#FBBC05"/><path d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 00.957 4.961L3.964 7.293C4.672 5.166 6.656 3.58 9 3.58z" fill="#EA4335"/></svg>'},
  operations:{title:'Cấu hình · Vận hành & Tiếp nhận đơn',sub:'Bật / tắt tiếp nhận đơn đặt hàng trực tuyến trên hệ thống GAERU',icon:'<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>'},
@@ -122,26 +108,14 @@ function renderWebhookBox(configId){
  const callbacks=data?.callbacks||{};
  let rows=[];
  let note='';
- if(configId==='vnpay'){
-  rows=[
-   {label:'Return URL',url:callbacks.vnpayReturn||'https://gaeru.com/api/payments/vnpay/return'},
-   {label:'IPN URL',url:callbacks.vnpayIpn||'https://gaeru.com/api/payments/vnpay/ipn'}
-  ];
-  note='Đăng ký 2 URL này vào trang Merchant VNPAY để nhận kết quả thanh toán & tự động duyệt đơn.';
- }else if(configId==='payment_momo'){
+ if(configId==='payment_momo'){
   rows=[
    {label:'Return URL',url:callbacks.momoReturn||'https://gaeru.com/api/payments/momo/return'},
    {label:'IPN URL',url:callbacks.momoIpn||'https://gaeru.com/api/payments/momo/ipn'}
   ];
   note='GAERU tự động gửi Return URL và IPN URL trong từng yêu cầu tạo giao dịch. Lấy Partner Code, Access Key, Secret Key tại M4B Portal (business.momo.vn) và đảm bảo tường lửa/Cloudflare cho phép MoMo gửi POST tới IPN URL.';
- }else if(configId==='payment_zalopay'){
-  rows=[
-   {label:'Return URL',url:callbacks.zalopayReturn||'https://gaeru.com/api/payments/zalopay/return'},
-   {label:'Callback URL',url:callbacks.zalopayIpn||'https://gaeru.com/api/payments/zalopay/ipn'}
-  ];
-  note='Cài đặt Callback URL trên ZaloPay Portal để nhận thông báo thanh toán thành công.';
  }else if(configId.startsWith('shipping_')){
-  note=configId==='shipping_jt'?'Tài liệu J&T Việt Nam: https://open.jtexpress.vn/apiDoc/index · Tạo password nghiệp vụ tại https://open.jtexpress.vn/helpCenter. Không nhập mật khẩu đăng nhập hoặc tự băm mật khẩu. Tài liệu công khai còn mâu thuẫn salt và mã trạng thái; kiểm tra tài khoản chưa nghiệm thu tạo vận đơn. Chưa bật cho người mua.':configId==='shipping_viettel'?'Tài liệu Viettel Post: https://partner2.viettelpost.vn/document/token-authen · Hỗ trợ 2 loại token: (1) Token ủy quyền dài hạn 1 năm (JWT eyJ...) qua API ownerconnect hoặc (2) Token bí mật (hex) sao chép tại https://viettelpost.vn/cau-hinh-tai-khoan (hệ thống tự động kích hoạt phiên LoginVTP).':'Webhook chỉ nhận khi đã lưu khóa xác thực riêng và hãng gửi khóa trong header X-Webhook-Secret hoặc Authorization: Bearer. Chưa xác nhận giao thức Webhook của hãng thì dùng Đồng bộ hành trình trong quản trị.';
+  note=configId==='shipping_viettel'?'Tài liệu Viettel Post: https://partner2.viettelpost.vn/document/token-authen · Hỗ trợ 2 loại token: (1) Token ủy quyền dài hạn 1 năm (JWT eyJ...) qua API ownerconnect hoặc (2) Token bí mật (hex) sao chép tại https://viettelpost.vn/cau-hinh-tai-khoan (hệ thống tự động kích hoạt phiên LoginVTP).':'Webhook chỉ nhận khi đã lưu khóa xác thực riêng và hãng gửi khóa trong header X-Webhook-Secret hoặc Authorization: Bearer. Chưa xác nhận giao thức Webhook của hãng thì dùng Đồng bộ hành trình trong quản trị.';
  }else if(configId==='misa'){
   note='MISA eShop và meInvoice cần giao thức, quyền ứng dụng và tài khoản được xác nhận riêng. Bản này khóa probe và phát hành; chỉ lưu cấu hình và hồ sơ nội bộ. Không tự tạo mã hóa đơn điện tử.';
  }else if(configId==='payment_bank_transfer'){
@@ -226,7 +200,7 @@ async function mountShipping(){
  const carriers=info.carriers||[];
  const activeCount=carriers.filter(c=>c.enabled).length;
  const verifiedCount=carriers.filter(c=>c.verified).length;
- const carrierConfigIds=['shipping_viettel','shipping_jt','shipping_spx'];
+ const carrierConfigIds=['shipping_viettel','shipping_spx'];
 
  const introHtml='<div class="payment-hub-intro"><div><p><strong>Quản lý kết nối vận chuyển:</strong> Thiết lập tài khoản API, mã hóa Token kết nối của các đơn vị vận chuyển hàng đầu tại Việt Nam. Bật đơn vị vận chuyển đã xác minh để người mua tự do lựa chọn khi đặt hàng.</p><p style="margin-top:6px;font-size:12px;color:#059669;">✓ Phí giao hàng áp dụng linh hoạt theo cấu hình bảng giá tỉnh/thành phố GAERU.</p></div><div class="payment-hub-stats"><span class="payment-stat-pill">● Đang bật: <strong>'+activeCount+'/'+carrierConfigIds.length+'</strong></span><span class="payment-stat-pill">🛡️ Đã xác minh: <strong>'+verifiedCount+'/'+carrierConfigIds.length+'</strong></span></div></div>';
 
@@ -256,10 +230,10 @@ async function mountPayments(){
  await read();
  const info=await admin.request('/api/gaeru_ceo/owner/payments');
  const callbacks=info.callbacks||data.callbacks||{};
- const channels=info.channels||[];
+ const paymentChannelIds=['cod','bank_transfer','momo'];
+ const channels=(info.channels||[]).filter(channel=>paymentChannelIds.includes(channel.id));
  const activeCount=channels.filter(c=>c.enabled).length;
  const verifiedCount=channels.filter(authenticatedPaymentProof).length;
- const paymentChannelIds=['cod','bank_transfer','vnpay','momo','zalopay'];
 
  const introHtml='<div class="payment-hub-intro"><div><p><strong>Quản lý thanh toán GAERU:</strong> Lưu cấu hình và xem bằng chứng xác thực của từng kênh. Chỉ phương thức được bật và sẵn sàng mới xuất hiện khi khách thanh toán.</p><p style="margin-top:6px;font-size:12px;color:#475569;">Đơn thanh toán qua cổng được cập nhật khi nhận phản hồi hợp lệ. Chuyển khoản ngân hàng cần đối chiếu thủ công trước khi xác nhận.</p></div><div class="payment-hub-stats"><span class="payment-stat-pill">● Đang bật: <strong>'+activeCount+'/'+paymentChannelIds.length+'</strong></span><span class="payment-stat-pill">Đã có bằng chứng xác thực: <strong>'+verifiedCount+'/'+paymentChannelIds.length+'</strong></span></div></div>';
 
@@ -275,13 +249,9 @@ async function mountPayments(){
    snapshotHtml='<div class="payment-snapshot-item"><span class="payment-snapshot-label">Hạn mức tối đa:</span><span class="payment-snapshot-val">'+Number(v.maxAmountVnd||50000000).toLocaleString('vi-VN')+'₫</span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Phí vận chuyển:</span><span class="payment-snapshot-val">Theo bảng giá tỉnh/thành</span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Xác nhận đơn:</span><span class="payment-snapshot-val">Quy trình tiêu chuẩn</span></div>';
   }else if(chId==='bank_transfer'){
    snapshotHtml='<div class="payment-snapshot-item"><span class="payment-snapshot-label">Ngân hàng:</span><span class="payment-snapshot-val">'+esc(v.bankName||'Chưa thiết lập')+'</span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Số tài khoản:</span><span class="payment-snapshot-val">'+esc(v.accountNumber||'Chưa thiết lập')+'</span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Chủ tài khoản:</span><span class="payment-snapshot-val">'+esc(v.accountHolder||'Chưa thiết lập')+'</span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Đối soát tự động:</span><span class="payment-snapshot-val">'+(v.secretConfigured?'✓ Đã cấu hình Webhook Token':'○ Thủ công (chưa gắn Webhook)')+'</span></div>';
-  }else if(chId==='vnpay'){
-   snapshotHtml='<div class="payment-snapshot-item"><span class="payment-snapshot-label">Mã website (TMN):</span><span class="payment-snapshot-val"><code>'+esc(v.tmnCode||'Chưa thiết lập')+'</code></span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Môi trường:</span><span class="payment-snapshot-val">'+(v.environment==='production'?'Chính thức':'Thử nghiệm')+'</span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Khóa Hash Secret:</span><span class="payment-snapshot-val">'+(v.secretConfigured?'✓ Đã mã hóa':'Chưa nhập khóa')+'</span></div>';
   }else if(chId==='momo'){
    const isAio=v.requestType==='payWithMethod';
    snapshotHtml='<div class="payment-snapshot-item"><span class="payment-snapshot-label">Partner Code:</span><span class="payment-snapshot-val"><code>'+esc(v.partnerCode||'Chưa thiết lập')+'</code></span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Chế độ cổng:</span><span class="payment-snapshot-val">'+(isAio?'All-in-One (payWithMethod)':'Ví MoMo &amp; AIO QR (captureWallet)')+'</span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Môi trường:</span><span class="payment-snapshot-val">'+(v.environment==='production'?'Chính thức':'Thử nghiệm')+'</span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Secret Key:</span><span class="payment-snapshot-val">'+(v.secretConfigured?'✓ Đã mã hóa':'Chưa nhập khóa')+'</span></div>';
-  }else{
-   snapshotHtml='<div class="payment-snapshot-item"><span class="payment-snapshot-label">App ID:</span><span class="payment-snapshot-val"><code>'+esc(v.appId||'Chưa thiết lập')+'</code></span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Môi trường:</span><span class="payment-snapshot-val">'+(v.environment==='production'?'Chính thức':'Thử nghiệm')+'</span></div><div class="payment-snapshot-item"><span class="payment-snapshot-label">Key 1 &amp; Key 2:</span><span class="payment-snapshot-val">'+(v.secretConfigured?'✓ Đã mã hóa':'Chưa nhập khóa')+'</span></div>';
   }
 
   let webhookBox='';
@@ -289,12 +259,8 @@ async function mountPayments(){
    webhookBox='<div class="payment-integration-box">Thu tiền mặt khi giao hàng. Kiểm tra cấu hình đối chiếu hạn mức COD và bảng phí vận chuyển; không xác thực kết nối với hãng vận chuyển.</div>';
   }else if(chId==='bank_transfer'){
    webhookBox='<div class="payment-integration-box">Cần đối chiếu thủ công tiền vào tài khoản trước khi xác nhận thanh toán hoặc tự động so khớp qua Webhook VietQR (Casso, SeAPay, PayOS). Webhook URL: <code>'+esc(callbacks.bankTransferWebhook||'/api/payments/bank_transfer/webhook')+'</code></div>';
-  }else if(chId==='vnpay'){
-   webhookBox='<div class="payment-integration-box"><strong>VNPAY URLs:</strong><br>Return URL: <code>'+esc(callbacks.vnpayReturn||'')+'</code><br>IPN URL: <code>'+esc(callbacks.vnpayIpn||'')+'</code></div>';
   }else if(chId==='momo'){
    webhookBox='<div class="payment-integration-box"><strong>MoMo URLs:</strong><br>Return URL: <code>'+esc(callbacks.momoReturn||'')+'</code><br>IPN URL: <code>'+esc(callbacks.momoIpn||'')+'</code></div>';
-  }else{
-   webhookBox='<div class="payment-integration-box"><strong>ZaloPay URLs:</strong><br>Return URL: <code>'+esc(callbacks.zalopayReturn||'')+'</code><br>Callback IPN URL: <code>'+esc(callbacks.zalopayIpn||'')+'</code></div>';
   }
 
   const envPill=v.environment?(v.environment==='production'?'<span class="payment-badge badge-prod">Chính thức</span>':'<span class="payment-badge badge-sandbox">Thử nghiệm</span>'):'';
@@ -307,9 +273,9 @@ async function mountPayments(){
   return '<article class="payment-card configuration-panel '+(channel.enabled?'card-enabled':'')+'" id="config-panel-'+configId+'" data-channel-id="'+chId+'"><div class="payment-card-header"><div class="payment-card-icon">'+meta.icon+'</div><div class="payment-card-header-main"><h3 class="payment-card-title">'+meta.title+'</h3><p class="payment-card-sub">'+esc(cardSub)+'</p><div class="payment-card-badges">'+statusPill+verifyPill+envPill+'</div></div></div><div class="payment-card-body">'+snapshotHtml+readinessHtml+'</div><div class="payment-card-actions"><button type="button" class="payment-action-btn payment-btn-setup" data-open-config-popup="'+configId+'" data-toggle-drawer="'+configId+'">⚙ Cấu hình &amp; Khóa</button><button type="button" class="payment-action-btn '+(channel.enabled?'payment-btn-disable':'payment-btn-enable')+'" data-payment-enable="'+chId+'" data-enabled="'+(!channel.enabled)+'" '+(enableBlocked?'disabled':'')+'>'+(channel.enabled?'Tắt kênh':'Bật kênh')+'</button><button type="button" class="payment-action-btn payment-btn-test" data-payment-test="'+chId+'">Kiểm tra kết nối</button><p role="status" class="payment-card-status" data-payment-result></p></div><details class="payment-card-drawer" id="drawer-'+configId+'" style="display:none"><summary class="payment-drawer-summary"><span>⚙ Chi tiết cấu hình, Khóa bảo mật &amp; Webhook</span></summary>'+webhookBox+form(configId)+'</details></article>';
  }).join('');
 
- const reconcileHtml='<details class="configuration-panel" id="config-panel-payment-reconcile"><summary>Xác nhận thanh toán sau đối chiếu</summary><p class="help-text">Chỉ xác nhận tại đây sau khi đã đối chiếu tiền thực nhận và chứng từ của đúng đơn hàng. Thao tác này ghi nhận thanh toán thủ công; không truy vấn số dư ngân hàng và không chuyển tiền.</p><form class="configuration-form" data-payment-reconcile-form><div class="form-grid"><label>Kênh thanh toán trước<select name="provider"><option value="bank_transfer">Chuyển khoản ngân hàng</option><option value="momo">Ví điện tử MoMo</option><option value="zalopay">Ví điện tử ZaloPay</option><option value="vnpay">Cổng VNPAY</option></select></label><label>Mã đơn / Nội dung giao dịch<input name="orderNumber" required maxlength="120" placeholder="VD: GAERU GR-20261027-ABCDE12345"></label><label>Số tiền giao dịch (₫)<input name="amountVnd" type="number" required min="1" max="2000000000" placeholder="Nhập đúng tổng tiền đơn"></label><label>Mã giao dịch tham chiếu<input name="providerTransactionId" maxlength="120" placeholder="Mã GD ngân hàng / ví (tùy chọn)"></label></div><div class="configuration-reauth"><p>Xác nhận bằng mật khẩu và mã xác thực hiện tại của chủ doanh nghiệp.</p><div class="form-grid"><label>Mật khẩu hiện tại<input name="password" type="password" autocomplete="current-password" required maxlength="200"></label><label>Mã xác thực / mã dự phòng<input name="factorCode" autocomplete="one-time-code" maxlength="32"></label></div><button type="button" data-config-email>Gửi mã qua email</button></div><div class="configuration-actions"><button type="submit" class="primary-button">Xác nhận đã đối chiếu và nhận tiền</button><p role="status" data-reconcile-result></p></div></form></details>';
+ const reconcileHtml='<details class="configuration-panel" id="config-panel-payment-reconcile"><summary>Xác nhận thanh toán sau đối chiếu</summary><p class="help-text">Chỉ xác nhận tại đây sau khi đã đối chiếu tiền thực nhận và chứng từ của đúng đơn hàng. Thao tác này ghi nhận thanh toán thủ công; không truy vấn số dư ngân hàng và không chuyển tiền.</p><form class="configuration-form" data-payment-reconcile-form><div class="form-grid"><label>Kênh thanh toán trước<select name="provider"><option value="bank_transfer">Chuyển khoản ngân hàng</option><option value="momo">Ví điện tử MoMo</option><option value="zalopay">ZaloPay (giao dịch cũ)</option><option value="vnpay">VNPAY (giao dịch cũ)</option></select></label><label>Mã đơn / Nội dung giao dịch<input name="orderNumber" required maxlength="120" placeholder="VD: GAERU GR-20261027-ABCDE12345"></label><label>Số tiền giao dịch (₫)<input name="amountVnd" type="number" required min="1" max="2000000000" placeholder="Nhập đúng tổng tiền đơn"></label><label>Mã giao dịch tham chiếu<input name="providerTransactionId" maxlength="120" placeholder="Mã GD ngân hàng / ví (tùy chọn)"></label></div><div class="configuration-reauth"><input type="text" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0"><p>Xác nhận bằng mật khẩu và mã xác thực hiện tại của chủ doanh nghiệp.</p><div class="form-grid"><label>Mật khẩu hiện tại<input name="password" type="password" autocomplete="current-password" required maxlength="200"></label><label>Mã xác thực / mã dự phòng<input name="factorCode" autocomplete="one-time-code" maxlength="32"></label></div><button type="button" data-config-email>Gửi mã qua email</button></div><div class="configuration-actions"><button type="submit" class="primary-button">Xác nhận đã đối chiếu và nhận tiền</button><p role="status" data-reconcile-result></p></div></form></details>';
 
- const momoRefundHtml='<details class="configuration-panel" id="config-panel-momo-refund"><summary>Hoàn tiền qua API MoMo (Toàn phần / Một phần)</summary><p class="help-text">Gửi lệnh hoàn tiền trực tiếp tới MoMo (<code>POST /v2/gateway/api/refund</code>) cho đơn MoMo đã thanh toán thành công và có mã giao dịch số (<code>transId</code>). Mỗi lệnh tạo mã hoàn tiền mới tách biệt mã đơn gốc; với thẻ ATM nội địa MoMo yêu cầu hoàn tối thiểu 10.000 ₫.</p><form class="configuration-form" data-momo-refund-form><div class="form-grid"><label>Mã đơn hàng MoMo<input name="orderNumber" required maxlength="80" placeholder="VD: GR-20261126-ABCDE12345"></label><label>Số tiền hoàn (₫)<input name="amountVnd" type="number" required min="1000" max="50000000" placeholder="Từ 1.000 đến 50.000.000"></label><label style="grid-column:1/-1">Lý do hoàn tiền<input name="description" maxlength="255" placeholder="VD: Khách trả hàng / hủy đơn trước khi giao"></label></div><div class="configuration-reauth"><p>Xác nhận bằng mật khẩu và mã xác thực hiện tại của chủ doanh nghiệp.</p><div class="form-grid"><label>Mật khẩu hiện tại<input name="password" type="password" autocomplete="current-password" required maxlength="200"></label><label>Mã xác thực / mã dự phòng<input name="factorCode" autocomplete="one-time-code" maxlength="32"></label></div><button type="button" data-config-email>Gửi mã qua email</button></div><div class="configuration-actions"><button type="submit" class="primary-button">Gửi lệnh hoàn tiền MoMo</button><button type="button" class="secondary-button" data-momo-refund-refresh>Tải lại lịch sử hoàn tiền</button><p role="status" data-momo-refund-result></p></div></form><div data-momo-refund-list style="margin-top:14px;"></div></details>';
+ const momoRefundHtml='<details class="configuration-panel" id="config-panel-momo-refund"><summary>Hoàn tiền qua API MoMo (Toàn phần / Một phần)</summary><p class="help-text">Gửi lệnh hoàn tiền trực tiếp tới MoMo (<code>POST /v2/gateway/api/refund</code>) cho đơn MoMo đã thanh toán thành công và có mã giao dịch số (<code>transId</code>). Mỗi lệnh tạo mã hoàn tiền mới tách biệt mã đơn gốc; với thẻ ATM nội địa MoMo yêu cầu hoàn tối thiểu 10.000 ₫.</p><form class="configuration-form" data-momo-refund-form><div class="form-grid"><label>Mã đơn hàng MoMo<input name="orderNumber" required maxlength="80" placeholder="VD: GR-20261126-ABCDE12345"></label><label>Số tiền hoàn (₫)<input name="amountVnd" type="number" required min="1000" max="50000000" placeholder="Từ 1.000 đến 50.000.000"></label><label style="grid-column:1/-1">Lý do hoàn tiền<input name="description" maxlength="255" placeholder="VD: Khách trả hàng / hủy đơn trước khi giao"></label></div><div class="configuration-reauth"><input type="text" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0"><p>Xác nhận bằng mật khẩu và mã xác thực hiện tại của chủ doanh nghiệp.</p><div class="form-grid"><label>Mật khẩu hiện tại<input name="password" type="password" autocomplete="current-password" required maxlength="200"></label><label>Mã xác thực / mã dự phòng<input name="factorCode" autocomplete="one-time-code" maxlength="32"></label></div><button type="button" data-config-email>Gửi mã qua email</button></div><div class="configuration-actions"><button type="submit" class="primary-button">Gửi lệnh hoàn tiền MoMo</button><button type="button" class="secondary-button" data-momo-refund-refresh>Tải lại lịch sử hoàn tiền</button><p role="status" data-momo-refund-result></p></div></form><div data-momo-refund-list style="margin-top:14px;"></div></details>';
 
  root.innerHTML=introHtml+'<div class="payment-channel-grid">'+cardsHtml+'</div>'+reconcileHtml+momoRefundHtml;
  void loadMomoRefunds();
@@ -523,10 +489,10 @@ function form(id){
  const testBtnHtml=id==='misa'?'<button type="button" class="secondary-button" data-misa-test disabled>Kiểm tra MISA chưa được hỗ trợ</button><p>Phát hành hóa đơn điện tử đang khóa; hồ sơ nội bộ vẫn được giữ.</p>':id.startsWith('shipping_')
   ?'<button type="button" class="secondary-button" data-shipping-test="'+id.slice(9)+'">Kiểm tra kết nối đã lưu</button>'
   :paymentIds.has(id)&&id!=='payments'
-  ?'<button type="button" class="secondary-button" data-payment-test="'+(id==='vnpay'?'vnpay':id.slice(8))+'">Kiểm tra kết nối đã lưu</button>'
+  ?'<button type="button" class="secondary-button" data-payment-test="'+id.slice(8)+'">Kiểm tra kết nối đã lưu</button>'
   :'';
 
- const markup='<form class="configuration-form" data-config-form="'+id+'" data-version="'+record.version+'"><div class="form-grid">'+(id==='payment_cod'?'<div style="grid-column:1/-1;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;padding:10px 14px;border-radius:10px;font-size:12.5px;line-height:1.6;margin-bottom:6px;"><strong>✓ COD Toàn quốc:</strong> GAERU chấp nhận thanh toán khi nhận hàng trên toàn quốc. Cấu hình mức phí hoặc miễn phí COD toàn quốc tại mục <strong>Thanh toán &amp; giao hàng</strong>.</div>':'')+(fields[id]||[]).map(([name,label,type])=>'<label>'+label+'<input name="'+name+'" type="'+(type||'text')+'" maxlength="'+(type==='password'?2000:500)+'" '+(type==='password'?'autocomplete="new-password" placeholder="'+((name==='webhookSecret'?v.webhookSecretConfigured:name==='customerPassword'?v.customerPasswordConfigured:v.secretConfigured)?'Đã lưu · để trống để giữ khóa':'Nhập khóa bí mật')+'"':'value="'+esc(values[name])+'"'+(fieldPlaceholders[id]?.[name]?' placeholder="'+esc(fieldPlaceholders[id][name])+'"':''))+(id==='security'?(name==='idleMinutes'?' min="5" max="60"':' min="1" max="8"'):id==='payment_cod'&&name==='maxAmountVnd'?' min="100000" max="2000000000"':'')+'></label>').join('')+(id==='shipping_jt'?'<label>Môi trường J&T<select name="environment"><option value="sandbox">Thử nghiệm</option><option value="production" '+(v.environment==='production'?'selected':'')+'>Chính thức</option></select></label><label>Người trả cước theo hợp đồng<select name="payType"><option value="">Chọn theo hợp đồng J&T</option>'+[['PP_PM','Người gửi · trả theo kỳ'],['PP_CASH','Người gửi · trả ngay'],['CC_CASH','Người nhận · trả ngay']].map(([key,label])=>'<option value="'+key+'" '+(v.payType===key?'selected':'')+'>'+label+'</option>').join('')+'</select></label><label>Hình thức gửi<select name="serviceType"><option value="1">Lấy tại kho</option><option value="6" '+(v.serviceType===6?'selected':'')+'>Gửi tại bưu cục</option></select></label>':'')+(id==='operations'?'<label class="operation-switch"><input type="checkbox" name="ordersEnabled" '+(values.ordersEnabled?'checked':'')+'> Tiếp nhận đơn đặt hàng trực tuyến</label>':'')+(['vnpay','payment_momo','payment_zalopay'].includes(id)?'<label>Môi trường<select name="environment"><option value="sandbox">Thử nghiệm</option><option value="production" '+(v.environment==='production'?'selected':'')+'>Chính thức</option></select></label>'+(id==='payment_momo'?'<label>Chế độ cổng MoMo<select name="requestType"><option value="captureWallet" '+(v.requestType!=='payWithMethod'?'selected':'')+'>Ví MoMo, AIO QR &amp; Ví Trả Sau (captureWallet)</option><option value="payWithMethod" '+(v.requestType==='payWithMethod'?'selected':'')+'>All-in-One: Ví MoMo + ATM + Visa/Master/JCB (payWithMethod)</option></select></label>':'')+'<label><input type="checkbox" name="enabled" '+(v.enabled?'checked':'')+'> Cho phép sử dụng '+titles[id]+'</label>':'')+(['payment_cod','payment_bank_transfer'].includes(id)?'<label><input type="checkbox" name="enabled" '+(values.enabled?'checked':'')+'> Cho phép sử dụng '+titles[id]+'</label>':'')+(id==='misa'?'<label>Môi trường kết nối<select name="environment"><option value="sandbox" '+(values.environment!=='production'?'selected':'')+'>Thử nghiệm (Sandbox)</option><option value="production" '+(values.environment==='production'?'selected':'')+'>Chính thức (Production)</option></select></label><label class="operation-switch"><input type="checkbox" name="autoIssue" '+(values.autoIssue?'checked':'')+'> Lưu tùy chọn xuất tự động (chưa hoạt động)</label><label class="operation-switch"><input type="checkbox" name="enabled" '+(values.enabled?'checked':'')+'> Lưu yêu cầu bật MISA (chưa xác minh, chưa phát hành)</label>':'')+'</div>'+(id!=='profile'?'<div class="configuration-reauth"><p>Xác nhận bằng mật khẩu và mã xác thực hiện tại của chủ doanh nghiệp.</p><div class="form-grid"><label>Mật khẩu hiện tại<input name="password" type="password" autocomplete="current-password" required maxlength="200"></label><label>Mã xác thực / mã dự phòng<input name="factorCode" autocomplete="one-time-code" maxlength="32"></label></div><button type="button" data-config-email>Gửi mã qua email</button></div>':'<p class="help-text">Thông tin hồ sơ không thay đổi tên đăng nhập hoặc liên hệ khôi phục đã xác minh.</p>')+'<div class="configuration-actions">'+testBtnHtml+'<button type="submit" class="primary-button">Lưu '+esc(titles[id].toLowerCase())+'</button><p role="status" aria-live="polite"></p></div></form>';
+ const markup='<form class="configuration-form" data-config-form="'+id+'" data-version="'+record.version+'"><div class="form-grid">'+(id==='payment_cod'?'<div style="grid-column:1/-1;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;padding:10px 14px;border-radius:10px;font-size:12.5px;line-height:1.6;margin-bottom:6px;"><strong>✓ COD Toàn quốc:</strong> GAERU chấp nhận thanh toán khi nhận hàng trên toàn quốc. Cấu hình mức phí hoặc miễn phí COD toàn quốc tại mục <strong>Thanh toán &amp; giao hàng</strong>.</div>':'')+(fields[id]||[]).map(([name,label,type])=>'<label>'+label+'<input name="'+name+'" type="'+(type||'text')+'" maxlength="'+(type==='password'?2000:500)+'" '+(type==='password'?'autocomplete="new-password" placeholder="'+((name==='webhookSecret'?v.webhookSecretConfigured:v.secretConfigured)?'Đã lưu · để trống để giữ khóa':'Nhập khóa bí mật')+'"':'value="'+esc(values[name])+'"'+(fieldPlaceholders[id]?.[name]?' placeholder="'+esc(fieldPlaceholders[id][name])+'"':''))+(id==='security'?(name==='idleMinutes'?' min="5" max="60"':' min="1" max="8"'):id==='payment_cod'&&name==='maxAmountVnd'?' min="100000" max="2000000000"':'')+'></label>').join('')+(id==='operations'?'<label class="operation-switch"><input type="checkbox" name="ordersEnabled" '+(values.ordersEnabled?'checked':'')+'> Tiếp nhận đơn đặt hàng trực tuyến</label>':'')+(['payment_momo'].includes(id)?'<label>Môi trường<select name="environment"><option value="sandbox">Thử nghiệm</option><option value="production" '+(v.environment==='production'?'selected':'')+'>Chính thức</option></select></label>'+(id==='payment_momo'?'<label>Chế độ cổng MoMo<select name="requestType"><option value="captureWallet" '+(v.requestType!=='payWithMethod'?'selected':'')+'>Ví MoMo, AIO QR &amp; Ví Trả Sau (captureWallet)</option><option value="payWithMethod" '+(v.requestType==='payWithMethod'?'selected':'')+'>All-in-One: Ví MoMo + ATM + Visa/Master/JCB (payWithMethod)</option></select></label>':'')+'<label><input type="checkbox" name="enabled" '+(v.enabled?'checked':'')+'> Cho phép sử dụng '+titles[id]+'</label>':'')+(['payment_cod','payment_bank_transfer'].includes(id)?'<label><input type="checkbox" name="enabled" '+(values.enabled?'checked':'')+'> Cho phép sử dụng '+titles[id]+'</label>':'')+(id==='misa'?'<label>Môi trường kết nối<select name="environment"><option value="sandbox" '+(values.environment!=='production'?'selected':'')+'>Thử nghiệm (Sandbox)</option><option value="production" '+(values.environment==='production'?'selected':'')+'>Chính thức (Production)</option></select></label><label class="operation-switch"><input type="checkbox" name="autoIssue" '+(values.autoIssue?'checked':'')+'> Lưu tùy chọn xuất tự động (chưa hoạt động)</label><label class="operation-switch"><input type="checkbox" name="enabled" '+(values.enabled?'checked':'')+'> Lưu yêu cầu bật MISA (chưa xác minh, chưa phát hành)</label>':'')+'</div>'+(id!=='profile'?'<div class="configuration-reauth"><input type="text" autocomplete="username" tabindex="-1" aria-hidden="true" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0"><p>Xác nhận bằng mật khẩu và mã xác thực hiện tại của chủ doanh nghiệp.</p><div class="form-grid"><label>Mật khẩu hiện tại<input name="password" type="password" autocomplete="current-password" required maxlength="200"></label><label>Mã xác thực / mã dự phòng<input name="factorCode" autocomplete="one-time-code" maxlength="32"></label></div><button type="button" data-config-email>Gửi mã qua email</button></div>':'<p class="help-text">Thông tin hồ sơ không thay đổi tên đăng nhập hoặc liên hệ khôi phục đã xác minh.</p>')+'<div class="configuration-actions">'+testBtnHtml+'<button type="submit" class="primary-button">Lưu '+esc(titles[id].toLowerCase())+'</button><p role="status" aria-live="polite"></p></div></form>';
  return markup;
 }
 
@@ -700,14 +666,10 @@ document.addEventListener('submit',async e=>{
    if(name==='tokenExpiresAt'){values[name]=value.trim()?new Date(value.trim()).toISOString():null;continue;}
    values[name]=type==='number'?Number(value):value;
   }
-    if(id==='shipping_jt'){
-   values.protocol='jt-vn-open-platform-v1';values.environment=f.elements.environment.value;
-   values.serviceType=Number(f.elements.serviceType.value);if(f.elements.payType.value)values.payType=f.elements.payType.value;
-  }
   if(id==='operations'){
    values.ordersEnabled=f.elements.ordersEnabled?f.elements.ordersEnabled.checked:false;
   }
-  if(['vnpay','payment_momo','payment_zalopay','misa'].includes(id)){
+  if(['payment_momo','misa'].includes(id)){
    if(f.elements.environment)values.environment=f.elements.environment.value;
    if(f.elements.enabled)values.enabled=f.elements.enabled.checked;
   }
@@ -725,13 +687,11 @@ document.addEventListener('submit',async e=>{
    if(typeof values.branch==='string')values.branch=values.branch.trim();
    if(typeof values.transferSyntax==='string')values.transferSyntax=values.transferSyntax.trim();
   }
-  if(id==='vnpay'&&typeof values.tmnCode==='string')values.tmnCode=values.tmnCode.trim();
   if(id==='payment_momo'){
    if(typeof values.partnerCode==='string')values.partnerCode=values.partnerCode.trim();
    if(typeof values.accessKey==='string')values.accessKey=values.accessKey.trim();
    if(f.elements.requestType)values.requestType=f.elements.requestType.value;
   }
-  if(id==='payment_zalopay'&&typeof values.appId==='string')values.appId=values.appId.trim();
 
   const record=data?.records?.[id]||{version:0,data:{}};
   const curVersion=Number(f.dataset.version||record.version||0);
@@ -743,30 +703,9 @@ document.addEventListener('submit',async e=>{
    return;
   }
 
-  if(id==='vnpay'){
-   if(!values.tmnCode||!/^[a-zA-Z0-9]{8}$/.test(values.tmnCode)){
-    if(f.elements.tmnCode&&typeof f.elements.tmnCode.focus==='function')f.elements.tmnCode.focus();
-    showMsg('Mã website VNPAY (TmnCode) cần đúng 8 ký tự chữ hoặc số (VD: GAERUVN1).',true);
-    if(button)button.disabled=false;
-    return;
-   }
-   if(!curVersion&&!values.hashSecret){
-    if(f.elements.hashSecret&&typeof f.elements.hashSecret.focus==='function')f.elements.hashSecret.focus();
-    showMsg('Vui lòng nhập khóa bí mật (Hash Secret) cho lần cấu hình đầu tiên.',true);
-    if(button)button.disabled=false;
-    return;
-   }
-  }
   if(id==='payment_momo'){
    if(!curVersion&&!values.secretKey){
     showMsg('Vui lòng nhập Secret Key MoMo cho lần cấu hình đầu tiên.',true);
-    if(button)button.disabled=false;
-    return;
-   }
-  }
-  if(id==='payment_zalopay'){
-   if(!curVersion&&(!values.key1||!values.key2)){
-    showMsg('Vui lòng nhập Key 1 và Key 2 ZaloPay cho lần cấu hình đầu tiên.',true);
     if(button)button.disabled=false;
     return;
    }
@@ -917,7 +856,7 @@ document.addEventListener('click',async event=>{
  if(!button)return;
  const target=button.dataset.configOpen;
  await admin.activateView(target==='logistics'?'logistics':paymentIds.has(target)?'payments':(target.startsWith('shipping_')?'shipping':'settings'));
- const panelId=target==='payments'?'config-panel-vnpay':'config-panel-'+target;
+ const panelId=target==='payments'?'config-panel-payment_cod':'config-panel-'+target;
  const panel=document.getElementById(panelId);
  if(panel){
   panel.open=true;

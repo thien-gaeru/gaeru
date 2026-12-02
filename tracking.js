@@ -396,7 +396,7 @@
         if(copyWhBtn){copyWhBtn.addEventListener('click',function(){if(typeof navigator!=='undefined'&&navigator.clipboard?.writeText){navigator.clipboard.writeText(copyWhBtn.getAttribute('data-rma-copy')||'').then(function(){copyWhBtn.textContent='✓ Đã chép';setTimeout(function(){copyWhBtn.textContent='Sao chép địa chỉ';},1600);}).catch(function(){});}});}
         if(!['resolved','rejected'].includes(r.status)){
           const inbound=document.createElement('form');
-          const presetCarriers=['Viettel Post','SPX Express','GHN','J&T Express','GHTK'];
+          const presetCarriers=['Viettel Post','SPX Express','GHN','GHTK'];
           inbound.innerHTML='<div style="margin-top:12px;"><span style="display:block;font-size:13px;font-weight:600;margin-bottom:6px;">Chọn nhanh đơn vị vận chuyển</span><div class="rma-carrier-pills">'+presetCarriers.map(function(c){return '<button type="button" class="rma-carrier-pill" data-carrier-pick="'+escapeHtml(c)+'">'+escapeHtml(c)+'</button>';}).join('')+'</div><div class="rma-form-grid"><label>Hãng vận chuyển<input name="carrier" required minlength="2" maxlength="60" placeholder="VD: Viettel Post"></label><label>Mã vận đơn gửi về kho<div class="tracking-input-wrap"><input name="tracking" required minlength="4" maxlength="60" placeholder="Nhập hoặc dán mã vận đơn"><button type="button" class="tracking-inline-btn" data-tracking-paste="tracking">Dán</button></div></label></div><button type="submit" class="button button-blue">Cập nhật vận đơn gửi về</button><p role="status" style="font-size:13px;margin:8px 0 0;"></p></div>';
           inbound.elements.carrier.value=r.inbound.carrier||'';inbound.elements.tracking.value=r.inbound.trackingNumber||'';
           bindPasteButtons(inbound);

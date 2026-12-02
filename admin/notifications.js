@@ -411,7 +411,7 @@
     }
   });
 
-  window.GAERUNotifications={load};
+  window.GAERUNotifications={load,unsubscribePush:()=>syncWebPushSubscription(false).catch(()=>false)};
   let poll,permHookBound=false;
   const tryInitNotificationPermission=()=>{
     if(!admin.can('dashboard.read'))return;

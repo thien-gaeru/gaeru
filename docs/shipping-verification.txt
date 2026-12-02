@@ -10,4 +10,4 @@ https://partner2.viettelpost.vn/document/environment-parameter
 https://partner2.viettelpost.vn/document/token-authen
 Public documentation source was read on 2026-10-26. No live token was used in local tests.
 
-J&T verification remains unavailable until its partner-specific contract is confirmed; no connection success is guessed. Verification does not create shipments, labels, update delivery fees or automatically enable a carrier for checkout.
+J&T was retired and is no longer a verification target. Verification does not create shipments, labels, update delivery fees or automatically enable a carrier for checkout.

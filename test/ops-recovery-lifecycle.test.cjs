@@ -38,10 +38,11 @@ flock(){ return 0; }
 pgrep(){ printf 123; }
 kill(){ if [ "$SCENARIO" = hup-failure ]; then return 9; fi; return 0; }
 env(){
-  if printf '%s' "$*" | grep -q 'createRequire' && [ "\${GAERU_STAGE:-}" != '' ] && [ "\${!#}" = "$GAERU_STAGE" ]; then
+  if [[ " $* " == *" node - "* ]] && [ "\${GAERU_STAGE:-}" != '' ] && [[ " $* " == *" $GAERU_STAGE/node_modules "* ]]; then
     grep -Fq "0750 $GAERU_STAGE" ${quote(root+'/chmod-calls')} || return 66
     grep -Eq "(root|www-data):www-data $GAERU_STAGE" ${quote(root+'/chown-calls')} || return 67
   fi
+  if [ "$SCENARIO" = cache-invalid ] && [[ " $* " == *" node - ${posix(f.cache)} "* ]]; then return 65; fi
   if printf '%s' "$*" | grep -q 'npm ci'; then
     if [ "$SCENARIO" = npm-failure ]; then return 42; fi
     mkdir -p "$GAERU_STAGE/node_modules/fixture-dep" || return 1
@@ -131,8 +132,8 @@ test('host tracker permits only the trusted storage root alias and rejects neste
  }
 });
 
-for(const scenario of ['success','cache-copy-failure','npm-failure','swap-failure','hup-failure','stale-worker','health-failure','host-after-activation-failure','interrupt-after-old-move','already-stopped']){
- test('release lifecycle: '+scenario,t=>{assert.ok(fs.existsSync(BASH),'Bash is required for operational release tests');const f=fixture(t),r=run(f,scenario);assert.equal(r.error,undefined,r.stderr);if(['success','already-stopped'].includes(scenario)){assert.equal(r.status,0,r.stderr);consistent(f,'two');}else{assert.notEqual(r.status,0,r.stdout);consistent(f,'one');if(!['cache-copy-failure','npm-failure'].includes(scenario)){assert.match(r.stderr,/RECOVERY_VERIFIED=/,r.stderr);recoveryOwnership(f);}}if(scenario==='host-after-activation-failure')assert.equal(fs.readFileSync(path.join(f.dir,'etc/init/node-app.conf'),'utf8'),'config');});
+for(const scenario of ['success','cache-invalid','cache-copy-failure','npm-failure','swap-failure','hup-failure','stale-worker','health-failure','host-after-activation-failure','interrupt-after-old-move','already-stopped']){
+ test('release lifecycle: '+scenario,t=>{assert.ok(fs.existsSync(BASH),'Bash is required for operational release tests');const f=fixture(t),r=run(f,scenario);assert.equal(r.error,undefined,r.stderr);if(['success','already-stopped','cache-invalid'].includes(scenario)){assert.equal(r.status,0,r.stderr);consistent(f,'two');}else{assert.notEqual(r.status,0,r.stdout);consistent(f,'one');if(!['cache-copy-failure','npm-failure'].includes(scenario)){assert.match(r.stderr,/RECOVERY_VERIFIED=/,r.stderr);recoveryOwnership(f);}}if(scenario==='host-after-activation-failure')assert.equal(fs.readFileSync(path.join(f.dir,'etc/init/node-app.conf'),'utf8'),'config');});
 }
 for(const scenario of ['recovery-move-failure','recovery-health-failure','denied-stop']){
  test('release lifecycle preserves recovery assets: '+scenario,t=>{const f=fixture(t),r=run(f,scenario);assert.notEqual(r.status,0);assert.match(r.stderr,/RECOVERY_FAILED: preserve/,r.stderr);const backups=fs.readdirSync(f.releases).filter(n=>n.startsWith('.gaeru-recovery.'));assert.equal(backups.length,1);assert.equal(fs.readFileSync(path.join(f.releases,backups[0],'source/src/app.js'),'utf8'),'one');if(scenario==='recovery-move-failure')assert.equal(fs.readFileSync(path.join(f.releases,backups[0],'node_modules/fixture-dep/version'),'utf8'),'one');});

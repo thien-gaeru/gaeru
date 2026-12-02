@@ -1254,7 +1254,7 @@ function buildShippingAnswer({ webKnowledge, space }) {
     : isRemote
       ? 'dự kiến **3–5 ngày** làm việc (khu vực huyện đảo / vùng sâu vùng xa)'
       : 'dự kiến **1–2 ngày** (nội thành HN/HCM), **2–4 ngày** (tỉnh/thành khác), **3–5 ngày** (vùng xa/huyện đảo)';
-  const carriers = 'Viettel Post / SPX / J&T Express';
+  const carriers = 'Viettel Post / SPX';
   const inspectNote = 'được **mở hộp đồng kiểm ngoại quan** trước khi thanh toán (không cắm thử)';
 
   if (rates && typeof rates === 'object' && Object.keys(rates).length > 0) {
@@ -1293,20 +1293,18 @@ function buildPaymentMethodsAnswer({ webKnowledge = null } = {}) {
     ? webKnowledge.enabledPaymentMethods
     : null;
   if (!methods) {
-    return '**Phương thức thanh toán:** COD (tiền mặt khi nhận sau khi đồng kiểm ngoại quan), VietQR (xác nhận tự động), VNPAY, MoMo và ZaloPay (hiển thị theo các kênh đang mở tại trang Thanh toán).';
+    return '**Phương thức thanh toán:** COD (tiền mặt khi nhận sau khi đồng kiểm ngoại quan), VietQR (xác nhận tự động) và MoMo (hiển thị theo các kênh đang mở tại trang Thanh toán).';
   }
   const labelMap = {
     cod: '**COD** (tiền mặt khi nhận hàng sau khi đồng kiểm ngoại quan)',
     bank_transfer: '**Chuyển khoản VietQR** (xác nhận tự động)',
-    vnpay: '**VNPAY**',
-    momo: '**Ví MoMo**',
-    zalopay: '**ZaloPay**'
+    momo: '**Ví MoMo**'
   };
   const activeLabels = methods.map(id => labelMap[id]).filter(Boolean);
   if (methods.length === 1 && methods[0] === 'cod') {
     return (
       '**Phương thức thanh toán đang mở tại gaeru.com:** Thanh toán khi nhận hàng (**COD** — tiền mặt khi nhận sau khi đồng kiểm ngoại quan).\n' +
-      '- *(Các kênh thanh toán trực tuyến như VietQR, VNPAY, MoMo, ZaloPay sẽ hiển thị tự động tại trang Thanh toán ngay khi cửa hàng kích hoạt).* '
+      '- *(Các kênh thanh toán trực tuyến như VietQR và MoMo sẽ hiển thị tự động tại trang Thanh toán ngay khi cửa hàng kích hoạt).* '
     ).trim();
   }
   if (activeLabels.length > 0) {

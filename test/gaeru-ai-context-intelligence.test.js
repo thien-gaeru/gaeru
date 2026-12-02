@@ -386,15 +386,16 @@ test('Audit P1-P3 fixes: P185 grouped under Ghi hình (video), dynamic live paym
   assert.match(codOnlyPay.answer, /COD/i);
   assert.match(codOnlyPay.answer, /khi cửa hàng kích hoạt/i);
 
-  // When VietQR + VNPAY are enabled alongside COD, GAERU AI announces all active channels
+  // Only active channels appear even with stale provider data
   const multiPay = await generateGaeruAiResponse({
     question: 'có hỗ trợ thanh toán chuyển khoản không?',
     catalog: FULL_CATALOG,
-    webKnowledge: { enabledPaymentMethods: ['cod', 'bank_transfer', 'vnpay'] }
+    webKnowledge: { enabledPaymentMethods: ['cod', 'bank_transfer', 'momo', 'vnpay', 'zalopay'] }
   });
   assert.match(multiPay.answer, /COD/i);
   assert.match(multiPay.answer, /Chuyển khoản VietQR/i);
-  assert.match(multiPay.answer, /VNPAY/i);
+  assert.match(multiPay.answer, /MoMo/i);
+  assert.doesNotMatch(multiPay.answer, /VNPAY/i);
   assert.ok(!multiPay.answer.includes('ZaloPay'));
 
   // 2. P3-B: Compact product intro card keeps Android OTG/USB-Debug/third-party apps + Buy CTA while staying concise

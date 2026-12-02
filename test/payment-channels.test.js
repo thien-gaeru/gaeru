@@ -74,7 +74,8 @@ test('official wallet creation, callback integrity, disabled pending channels an
   }
   throw Error('Unexpected provider request '+url);
  };
- const app=createApp({config:{NODE_ENV:'test',SESSION_SECRET:randomBytes(48).toString('hex'),ADMIN_USERNAME:'payment-owner',ADMIN_PASSWORD_HASH:bcrypt.hashSync(ownerPassword,4),PUBLIC_BASE_URL:'https://gaeru.com',STORE_ORDERS_ENABLED:true,paymentFetcher:fetcher},pool,sessionStore:new session.MemoryStore()});
+ const sessionSecret=randomBytes(48).toString('hex');
+ const app=createApp({config:{NODE_ENV:'test',SESSION_SECRET:sessionSecret,ADMIN_USERNAME:'payment-owner',ADMIN_PASSWORD_HASH:bcrypt.hashSync(ownerPassword,4),PUBLIC_BASE_URL:'https://gaeru.com',STORE_ORDERS_ENABLED:true,paymentFetcher:fetcher},pool,sessionStore:new session.MemoryStore()});
  const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
  t.after(()=>new Promise(r=>server.close(r)));
  const base='http://127.0.0.1:'+server.address().port;let cookie='',csrf='';
@@ -92,16 +93,18 @@ test('official wallet creation, callback integrity, disabled pending channels an
  await api('/api/csrf');assert.equal((await api('/api/auth/login','POST',{username:'payment-owner',password:ownerPassword})).status,200);
  assert.equal((await api('/api/gaeru_ceo/owner/payments')).data.channels.every(c=>c.verified===false),true);
  assert.equal((await save('payment_bank_transfer',{bankName:'Techcombank',accountNumber:'190388889999',accountHolder:'CONG TY GAERU',branch:'Hà Nội',transferSyntax:'GAERU {MA_DON}',enabled:true})).status,200);
- assert.equal((await save('vnpay',{tmnCode:'GAERU123',hashSecret:'vnpay-fixture-secret',environment:'sandbox',enabled:true})).status,200);
+ assert.equal((await save('vnpay',{tmnCode:'GAERU123',hashSecret:'vnpay-fixture-secret',environment:'sandbox',enabled:true})).status,404);
  const savedMomo=await save('payment_momo',momoSettings);assert.equal(savedMomo.status,200);assert.equal(savedMomo.data.data.secretConfigured,true);assert.ok(!savedMomo.text.includes(momoSettings.secretKey));
- const savedZalo=await save('payment_zalopay',zaloSettings);assert.equal(savedZalo.status,200);assert.ok(!savedZalo.text.includes(zaloSettings.key1));assert.ok(!savedZalo.text.includes(zaloSettings.key2));
- for(const [id,version] of [['cod',0],['bank_transfer',1],['vnpay',1],['momo',1],['zalopay',1]]){
+ assert.equal((await save('payment_zalopay',zaloSettings)).status,404);
+ const { writeRecord } = require('../src/admin-configuration');
+ await writeRecord(pool,{SESSION_SECRET:sessionSecret,NODE_ENV:'test'},'payment_zalopay',zaloSettings,0,{username:'fixture-owner'});
+ for(const [id,version] of [['cod',0],['bank_transfer',1],['momo',1]]){
   const checked=await api('/api/gaeru_ceo/owner/payments/'+id+'/test','POST',{version,password:ownerPassword});
   assert.equal(checked.status,200,JSON.stringify(checked.data));assert.equal(checked.data.verified,false,id);
  }
  await pool.query(`UPDATE payment_channel_connections SET verified_at=now(),last_method='gateway_handshake' WHERE channel_id IN ('vnpay','momo','zalopay')`);
  const listed=await api('/api/gaeru_ceo/owner/payments');assert.ok(listed.data.channels.every(c=>c.verified===false),'legacy public-probe evidence must remain unverified');
- const publicSettings=await api('/api/settings/public');assert.deepEqual(publicSettings.data.paymentMethods,['cod','bank_transfer','vnpay','momo','zalopay']);
+ const publicSettings=await api('/api/settings/public');assert.deepEqual(publicSettings.data.paymentMethods,['cod','bank_transfer','momo']);
  assert.equal(publicSettings.data.bankTransfer.accountNumber,'190388889999');
 
  // A definite provider rejection must roll back all local side effects.
@@ -137,12 +140,16 @@ test('official wallet creation, callback integrity, disabled pending channels an
  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM audit_events WHERE action='payment.momo.callback' AND entity_id=$1`,[momoOrder.id])).rows[0].n,1);
  const evidence=(await api('/api/gaeru_ceo/owner/payments')).data.channels.find(c=>c.id==='momo');assert.equal(evidence.enabled,false);assert.equal(evidence.verified,true);assert.equal(evidence.callbackVerified,true);
 
- const createdZalo=await api('/api/orders','POST',orderBody('zalopay'));assert.equal(createdZalo.status,201,JSON.stringify(createdZalo.data));
- assert.equal(createdZalo.data.paymentUrl,'https://qcgateway.zalopay.vn/openinapp?order=provider-issued-zalo-session');
- const zaloOrder=createdZalo.data.order;
- const zaloAttempt=(await pool.query('SELECT provider_request_id FROM payment_attempts WHERE order_id=$1',[zaloOrder.id])).rows[0];
- const zaloRequest=providerCreates.find(c=>c.provider==='zalopay').body;
- assert.equal(zaloAttempt.provider_request_id,zaloRequest.app_trans_id);assert.match(zaloAttempt.provider_request_id,new RegExp('^\\d{6}_'+zaloOrder.orderNumber+'$'));
+ const beforeRetiredCheckout=await snapshot();
+ for (const method of ['vnpay','zalopay']) assert.equal((await api('/api/orders','POST',orderBody(method))).status,400);
+ assert.deepEqual(await snapshot(),beforeRetiredCheckout);
+ const zaloOrder=(await pool.query(`INSERT INTO orders
+   (order_number,customer_name,email,phone,address,city,payment_method,subtotal_vnd,total_vnd)
+   VALUES ('GR-20261201-LEGACYZALO','Fixture','zalo@example.invalid','0900000000','Fixture','Hà Nội','zalopay',200000,200000)
+   RETURNING id,order_number AS "orderNumber",total_vnd AS "totalVnd"`)).rows[0];
+ const zaloAttempt={provider_request_id:'261201_'+zaloOrder.orderNumber};
+ await pool.query(`INSERT INTO payment_attempts(order_id,provider,transaction_ref,amount_vnd,provider_request_id,expires_at)
+   VALUES ($1,'zalopay',$2,$3,$4,now()+interval '15 minutes')`, [zaloOrder.id,zaloOrder.orderNumber,zaloOrder.totalVnd,zaloAttempt.provider_request_id]);
  const officialReturn=await api('/api/payments/zalopay/return?'+new URLSearchParams({apptransid:zaloAttempt.provider_request_id,status:'1',checksum:'display-only-fixture'}));
  assert.equal(officialReturn.status,302);
  const returnUrl=new URL(officialReturn.headers.get('location'),'https://gaeru.com');
@@ -160,10 +167,10 @@ test('official wallet creation, callback integrity, disabled pending channels an
  const bankOrder=bankOrderResponse.data.order;assert.equal(bankOrderResponse.data.bankTransfer.transferContent,'GAERU '+bankOrder.orderNumber);
  const manual=await api('/api/gaeru_ceo/owner/payments/reconcile','POST',{provider:'bank_transfer',orderNumber:'Chuyen khoan GAERU '+bankOrder.orderNumber,amountVnd:bankOrder.totalVnd,providerTransactionId:'FT-FIXTURE-001',password:ownerPassword});
  assert.equal(manual.status,200,JSON.stringify(manual.data));assert.deepEqual(await state(bankOrder),{status:'processing',payment_status:'paid'});
- assert.equal(providerCreates.filter(c=>c.provider==='momo').length,2);assert.equal(providerCreates.filter(c=>c.provider==='zalopay').length,1);
+ assert.equal(providerCreates.filter(c=>c.provider==='momo').length,2);assert.equal(providerCreates.filter(c=>c.provider==='zalopay').length,0);
 });
 
-test('admin payment workspace renders all six channels and dispatches connection tests',async()=>{
+test('admin payment workspace renders only active channels and dispatches connection tests',async()=>{
  const fs=require('node:fs'),vm=require('node:vm');
  const records={
   payment_cod:{version:1,data:{enabled:true,maxAmountVnd:50000000,instructions:'COD'}},
@@ -192,7 +199,7 @@ test('admin payment workspace renders all six channels and dispatches connection
  const context={window:{GAERUAdmin:admin},document:{addEventListener:(t,fn)=>(listeners[t]||=[]).push(fn),querySelector:s=>s==='#payment-configuration'?root:null,getElementById:()=>null}};
  vm.runInNewContext(fs.readFileSync(require.resolve('../admin/configuration.js'),'utf8'),context);
  await context.window.GAERUConfiguration.mountPayments();
- for(const id of ['cod','bank_transfer','vnpay','momo','zalopay']){
+ for(const id of ['cod','bank_transfer','momo']){
   assert.match(root.innerHTML,new RegExp(`data-payment-test="${id}"`));
   assert.match(root.innerHTML,new RegExp(`data-payment-enable="${id}"`));
  }

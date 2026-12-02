@@ -1,5 +1,7 @@
 # J&T Việt Nam Open Platform — trạng thái tích hợp ngày 03/11/2026
 
+> Hồ sơ lịch sử. GAERU đã gỡ kết nối J&T khỏi hoạt động vận chuyển và giữ dữ liệu vận đơn cũ để đối chiếu.
+
 Đã tìm và đọc được tài liệu công khai của chính J&T Việt Nam. Không cần lấy giao thức Indonesia để suy luận giao thức Việt Nam. Nội dung trang dùng JavaScript; lần kiểm tra này đọc HTML và các bundle tài liệu đang được HTML công khai tham chiếu. Không đăng nhập, không dùng khóa tài khoản GAERU và không gọi API nghiệp vụ của hãng.
 
 ## Nguồn first-party

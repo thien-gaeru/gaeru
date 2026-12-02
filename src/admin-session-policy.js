@@ -19,7 +19,7 @@ function adminSessionPolicy(req, _res, next) {
   }
   // Background refreshes must not count as a person's activity. The UI sends
   // /api/auth/activity for real keyboard and click interactions.
-  const passive = req.method === 'GET' && /^\/api\/gaeru_ceo\/(?:notifications|care-requests|orders|summary|traffic-summary|shopping-chat|realtime-sse|realtime)(?:\/|$)/.test(pathname);
+  const passive = req.method === 'GET' && (req.get?.('x-gaeru-passive') === '1' || /^\/api\/gaeru_ceo\/(?:notifications|care-requests|orders|summary|traffic-summary|system-health|shopping-chat|realtime-sse|realtime)(?:\/|$)/.test(pathname));
   if (!passive) req.session.adminLastSeenAt = now;
   next();
 }

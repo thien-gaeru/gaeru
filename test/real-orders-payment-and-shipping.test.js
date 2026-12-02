@@ -2,7 +2,7 @@
  * @file real-orders-payment-and-shipping.test.js
  * Comprehensive reality test suite for GAERU:
  * - Real order creation workflows
- * - All payment methods: COD, VietQR Bank Transfer, VNPAY, MoMo, ZaloPay
+ * - All payment methods: COD, VietQR Bank Transfer, MoMo
  * - Shipping carrier selection: Shopee Express (SPX), Viettel Post
  * - Invoicing, shipping labels, co-inspection (đồng kiểm), and warranty auto-activation
  */
@@ -49,7 +49,7 @@ async function createTestDb() {
   };
 }
 
-test('Real Order Flow: Complete testing of COD, VietQR, VNPAY, MoMo, ZaloPay & Shipping (SPX, Viettel)', { timeout: 90000 }, async (t) => {
+test('Real Order Flow: Complete testing of COD, VietQR, MoMo & Shipping (SPX, Viettel)', { timeout: 90000 }, async (t) => {
   const pool = await createTestDb();
   await migrateDatabase(pool);
 
@@ -243,7 +243,7 @@ test('Real Order Flow: Complete testing of COD, VietQR, VNPAY, MoMo, ZaloPay & S
     { id: 'spx', name: 'Shopee Express' },
     { id: 'viettel', name: 'Viettel Post' }
   ]);
-  assert.deepEqual(publicSettings.data.paymentMethods, ['cod', 'bank_transfer', 'vnpay', 'momo', 'zalopay']);
+  assert.deepEqual(publicSettings.data.paymentMethods, ['cod', 'bank_transfer', 'momo']);
   assert.equal(publicSettings.data.bankTransfer.accountNumber, '0829191080');
 
   // =========================================================================
@@ -375,84 +375,7 @@ test('Real Order Flow: Complete testing of COD, VietQR, VNPAY, MoMo, ZaloPay & S
   assert.ok(postPaymentLabel.data.includes('0&nbsp;₫') || postPaymentLabel.data.includes('0 ₫'));
 
   // =========================================================================
-  // TEST CASE 3: ĐẶT HÀNG CỔNG THANH TOÁN VNPAY & XÁC THỰC WEBHOOK IPN
-  // =========================================================================
-  const vnpayOrderPayload = {
-    customer: {
-      name: 'Hoàng Minh Đức',
-      email: 'duc.hoang@example.test',
-      phone: '0966334455',
-      address: 'Số 120 Bạch Đằng, Quận Hải Châu',
-      city: 'Đà Nẵng',
-      note: ''
-    },
-    paymentMethod: 'vnpay',
-    shippingCarrierId: 'spx',
-    expectedShippingFeeVnd: 30000,
-    items: [{ variantId: varLightning.id, quantity: 1 }] // 299.000₫
-  };
-
-  const vnpayOrderRes = await customer.call('/api/orders', 'POST', vnpayOrderPayload);
-  assert.equal(vnpayOrderRes.status, 201, 'VNPAY order creation should succeed');
-  const vnpayOrder = vnpayOrderRes.data.order;
-  assert.equal(vnpayOrder.totalVnd, 329000);
-  assert.ok(vnpayOrderRes.data.paymentUrl, 'Must return signed paymentUrl for VNPAY');
-
-  const paymentUrl = new URL(vnpayOrderRes.data.paymentUrl);
-  assert.equal(paymentUrl.searchParams.get('vnp_TxnRef'), vnpayOrder.orderNumber);
-  assert.equal(paymentUrl.searchParams.get('vnp_Amount'), '32900000'); // 329.000 x 100
-  assert.ok(paymentUrl.searchParams.get('vnp_SecureHash'), 'Must contain cryptographic HMAC-SHA512 hash');
-
-  // Giả lập Webhook IPN từ VNPAY về máy chủ
-  const ipnParams = {
-    vnp_TmnCode: vnpaySettings.tmnCode,
-    vnp_Amount: '32900000',
-    vnp_BankCode: 'NCB',
-    vnp_BankTranNo: 'VNP14567890',
-    vnp_CardType: 'ATM',
-    vnp_PayDate: formatVnpayDate(new Date()),
-    vnp_OrderInfo: `Thanh toan don hang ${vnpayOrder.orderNumber}`,
-    vnp_TransactionNo: '14567890',
-    vnp_ResponseCode: '00',
-    vnp_TransactionStatus: '00',
-    vnp_TxnRef: vnpayOrder.orderNumber
-  };
-
-  // 1. Thử IPN giả mạo chữ ký (Checksum Failure)
-  const fakeHashParams = new URLSearchParams({ ...ipnParams, vnp_SecureHash: '0'.repeat(128) });
-  const fakeIpnRes = await fetch(`${base}/api/payments/vnpay/ipn?${fakeHashParams.toString()}`);
-  assert.equal(fakeIpnRes.status, 200);
-  const fakeIpnData = await fakeIpnRes.json();
-  assert.equal(fakeIpnData.RspCode, '97', 'Tampered signature must return Checksum failed (97)');
-
-  // 2. Thử IPN sai lệch số tiền (Amount mismatch)
-  const sortedBadParams = new URLSearchParams(Object.entries({ ...ipnParams, vnp_Amount: '100000' }).sort(([a], [b]) => a.localeCompare(b)));
-  const badAmountHash = createHmac('sha512', vnpaySettings.hashSecret).update(sortedBadParams.toString(), 'utf8').digest('hex');
-  const badAmountRes = await fetch(`${base}/api/payments/vnpay/ipn?${sortedBadParams.toString()}&vnp_SecureHash=${badAmountHash}`);
-  assert.equal(badAmountRes.status, 200);
-  const badAmountData = await badAmountRes.json();
-  assert.equal(badAmountData.RspCode, '04', 'Mismatched amount must return Invalid amount (04)');
-
-  // 3. IPN hợp lệ chuẩn mật mã SHA-512
-  const sortedGoodParams = new URLSearchParams(Object.entries(ipnParams).sort(([a], [b]) => a.localeCompare(b)));
-  const goodHash = createHmac('sha512', vnpaySettings.hashSecret).update(sortedGoodParams.toString(), 'utf8').digest('hex');
-  const validIpnRes = await fetch(`${base}/api/payments/vnpay/ipn?${sortedGoodParams.toString()}&vnp_SecureHash=${goodHash}`);
-  assert.equal(validIpnRes.status, 200);
-  const validIpnData = await validIpnRes.json();
-  assert.equal(validIpnData.RspCode, '00', 'Valid VNPAY IPN must return Confirm Success (00)');
-
-  // Xác minh đơn hàng tự động chuyển sang paid và processing
-  const vnpayDbCheck = (await pool.query('SELECT status, payment_status FROM orders WHERE id=$1', [vnpayOrder.id])).rows[0];
-  assert.equal(vnpayDbCheck.payment_status, 'paid');
-  assert.equal(vnpayDbCheck.status, 'processing');
-
-  // 4. Kiểm tra tính Idempotent (gọi lại lần 2 không lặp tiền)
-  const repeatIpnRes = await fetch(`${base}/api/payments/vnpay/ipn?${sortedGoodParams.toString()}&vnp_SecureHash=${goodHash}`);
-  const repeatIpnData = await repeatIpnRes.json();
-  assert.equal(repeatIpnData.RspCode, '02', 'Repeated IPN must return Order already confirmed (02)');
-
-  // =========================================================================
-  // TEST CASE 4: ĐẶT HÀNG VÍ ĐIỆN TỬ MOMO VÀ ZALOPAY
+  // TEST CASE 3: ĐẶT HÀNG VÍ ĐIỆN TỬ MOMO
   // =========================================================================
   // 4A. Ví MoMo
   const momoOrderPayload = {
@@ -502,57 +425,7 @@ test('Real Order Flow: Complete testing of COD, VietQR, VNPAY, MoMo, ZaloPay & S
   assert.equal(momoDbCheck.payment_status, 'paid');
   assert.equal(momoDbCheck.status, 'processing');
 
-  // 4B. Ví ZaloPay
-  const zaloOrderPayload = {
-    customer: {
-      name: 'Vũ Quốc Anh',
-      email: 'quocanh.vu@example.test',
-      phone: '0933445566',
-      address: 'Số 200 Nguyễn Thị Minh Khai',
-      city: 'Hồ Chí Minh',
-      note: ''
-    },
-    paymentMethod: 'zalopay',
-    shippingCarrierId: 'spx',
-    expectedShippingFeeVnd: 25000,
-    items: [{ variantId: varSingle.id, quantity: 1 }] // 159.000₫ -> Tổng 184.000₫
-  };
-  const zaloRes = await customer.call('/api/orders', 'POST', zaloOrderPayload);
-  assert.equal(zaloRes.status, 201);
-  const zaloOrder = zaloRes.data.order;
-  assert.ok(zaloRes.data.paymentUrl.includes('zalo-token'));
-
-  // Lấy app_trans_id chính xác từ payment_attempts
-  const zaloAttempt = (await pool.query('SELECT provider_request_id FROM payment_attempts WHERE transaction_ref=$1 AND provider=$2', [zaloOrder.orderNumber, 'zalopay'])).rows[0];
-  const appTransId = zaloAttempt.provider_request_id;
-
-  const zaloDataString = JSON.stringify({
-    app_id: 2554,
-    app_trans_id: appTransId,
-    app_time: Date.now(),
-    app_user: 'gaeru',
-    amount: 184000,
-    embed_data: '{}',
-    item: '[]',
-    zp_trans_id: 8877665544,
-    server_time: Date.now(),
-    channel: 38
-  });
-  const zaloMac = createHmac('sha256', zaloSettings.key2).update(zaloDataString).digest('hex');
-
-  const zaloIpnRes = await fetch(`${base}/api/payments/zalopay/ipn`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ data: zaloDataString, mac: zaloMac, type: 1 })
-  });
-  assert.equal(zaloIpnRes.status, 200);
-  const zaloIpnData = await zaloIpnRes.json();
-  assert.equal(zaloIpnData.return_code, 1, 'ZaloPay IPN return_code must be 1 (success)');
-  const zaloDbCheck = (await pool.query('SELECT status, payment_status FROM orders WHERE id=$1', [zaloOrder.id])).rows[0];
-  assert.equal(zaloDbCheck.payment_status, 'paid');
-
-  // =========================================================================
-  // TEST CASE 5: KIỂM SOÁT BIÊN & BẢO VỆ NGHIỆP VỤ (Edge Cases & Safety Guards)
+  // TEST CASE 4: KIỂM SOÁT BIÊN & BẢO VỆ NGHIỆP VỤ (Edge Cases & Safety Guards)
   // =========================================================================
   // 5A. Hạn mức COD (vượt 50.000.000₫)
   const hugeCodRes = await customer.call('/api/orders', 'POST', {
@@ -568,10 +441,10 @@ test('Real Order Flow: Complete testing of COD, VietQR, VNPAY, MoMo, ZaloPay & S
   const invalidCarrierRes = await customer.call('/api/orders', 'POST', {
     customer: codOrderPayload.customer,
     paymentMethod: 'cod',
-    shippingCarrierId: 'jt', // Chưa bật
+    shippingCarrierId: 'jt', // Đã ngừng hỗ trợ
     items: [{ variantId: varTypeC.id, quantity: 1 }]
   });
-  assert.equal(invalidCarrierRes.status, 409, 'Disabled or invalid carrier must be rejected with 409');
+  assert.equal(invalidCarrierRes.status, 400, 'Retired carrier must be rejected before creating an order');
 
   // 5C. Tỉnh thành chưa cấu hình phí (khi không cấu hình Toàn quốc)
   await pool.query(
@@ -597,7 +470,7 @@ test('Real Order Flow: Complete testing of COD, VietQR, VNPAY, MoMo, ZaloPay & S
   assert.ok(outOfStockRes.data.error.includes('hiện chỉ còn 49 sản phẩm'));
 
   // 5E. Không cho phép chuyển đơn đã thanh toán về chưa thanh toán
-  const tamperPaymentRes = await admin.call(`/api/gaeru_ceo/orders/${vnpayOrder.id}`, 'PATCH', {
+  const tamperPaymentRes = await admin.call(`/api/gaeru_ceo/orders/${momoOrder.id}`, 'PATCH', {
     paymentStatus: 'pending'
   });
   assert.equal(tamperPaymentRes.status, 409, 'Paid orders cannot be reverted to unpaid');

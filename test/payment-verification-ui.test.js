@@ -33,7 +33,7 @@ async function fixture({ result={verified:false,reachable:true,method:'gateway_r
   await context.window.GAERUConfiguration.mountPayments();
   const modal=document.createElement('div');
   modal.className='config-modal-dialog';
-  modal.innerHTML='<form data-version="1"><input name="password" value="fresh-password"><input name="factorCode" value="123456"><button type="button" data-payment-test="vnpay">Kiểm tra</button></form><p class="config-modal-status" data-modal-status></p>';
+  modal.innerHTML='<form data-version="1"><input name="password" value="fresh-password"><input name="factorCode" value="123456"><button type="button" data-payment-test="momo">Kiểm tra</button></form><p class="config-modal-status" data-modal-status></p>';
   document.body.append(modal);
   const form=modal.querySelector('form');
   const elements=Object.fromEntries([...form.querySelectorAll('input')].map(input=>[input.name,input]));
@@ -49,11 +49,10 @@ test('payment cards distinguish configuration, reachability, authenticated proof
   assert.match(card('cod').textContent,/Đã kiểm tra cấu hình/);
   assert.doesNotMatch(card('bank_transfer').textContent,/Đã xác minh tài khoản/);
   assert.match(card('bank_transfer').textContent,/đối chiếu thủ công/i);
-  assert.match(card('vnpay').textContent,/Liên lạc được.*Chưa xác minh/);
-  assert.doesNotMatch(card('vnpay').textContent,/Đã xác minh tài khoản/);
+  assert.equal(card('vnpay'),null);
+  assert.equal(card('zalopay'),null);
   assert.match(card('momo').textContent,/Đã xác thực API.*Chưa kiểm tra phản hồi/);
-  assert.match(card('zalopay').textContent,/Đã xác thực phản hồi thanh toán/);
-  assert.match(f.document.querySelector('.payment-hub-stats').textContent,/Đã có bằng chứng xác thực:\s*2/);
+  assert.match(f.document.querySelector('.payment-hub-stats').textContent,/Đã có bằng chứng xác thực:\s*1/);
   assert.doesNotMatch(f.document.querySelector('#config-panel-payment-reconcile').textContent,/Webhook.*Chuyển khoản ngân hàng/);
 });
 

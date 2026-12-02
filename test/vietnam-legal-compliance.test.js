@@ -42,7 +42,8 @@ test('Payment policy transparently discloses authorized VN payment methods and s
   const html = fs.readFileSync(path.join(ROOT_DIR, 'payment.html'), 'utf8');
   assert.ok(html.includes('COD'), 'Must support COD');
   assert.ok(html.includes('VietQR'), 'Must support automated VietQR bank transfer');
-  assert.ok(html.includes('VNPAY'), 'Must support VNPAY');
+  assert.ok(html.includes('MoMo'), 'Payment policy lists the active online wallet');
+  assert.doesNotMatch(html, /VNPAY|ZaloPay/i);
   assert.ok(html.includes('PCI-DSS') || html.includes('TLS 1.3'), 'Must declare payment data security standards');
 });
 

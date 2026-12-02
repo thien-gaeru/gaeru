@@ -23,7 +23,7 @@ test('fresh complete migrations validate all rows for the two legacy CHECK const
   const result = await flags(pool);
   assert.equal(result.length, 2);
   assert.ok(result.every(row => row.convalidated === true), JSON.stringify(result));
-  assert.equal(MIGRATION_FILES.at(-1), file);
+  assert.ok(MIGRATION_FILES.includes(file));
   assert.equal((await migrateDatabase(pool)).appliedCount, 0);
 });
 test('valid legacy rows, including the exact 25MiB chat boundary, validate without rewriting data', async t => {

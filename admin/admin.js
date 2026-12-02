@@ -52,8 +52,8 @@ const orderTransitions = {
   processing: ["shipped", "cancelled"], shipped: ["completed"], completed: [], cancelled: []
 };
 const paymentAttemptLabels = {
-  pending: "Đang chờ VNPAY xác nhận giao dịch.",
-  failed: "Giao dịch VNPAY chưa thành công; khách có thể cần đặt lại đơn."
+  pending: "Đang chờ cổng thanh toán xác nhận giao dịch.",
+  failed: "Giao dịch trực tuyến chưa thành công; khách có thể cần đặt lại đơn."
 };
 const formatPrice = (value) => value == null ? "Chưa xác định" : `${new Intl.NumberFormat("vi-VN").format(value)} ₫`;
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
@@ -84,18 +84,29 @@ function friendlyHttpStatusMessage(status) {
   return `Không thể hoàn tất yêu cầu (${status}).`;
 }
 
+let syncPassiveDispatch = false;
+function callPassively(fn) {
+  const prev = syncPassiveDispatch;
+  syncPassiveDispatch = true;
+  try { return fn(); }
+  finally { syncPassiveDispatch = prev; }
+}
+
 async function request(url, options = {}) {
   const method = String(options.method || "GET").toUpperCase();
   const headers = new Headers(options.headers || {});
   if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
   if (method !== "GET") headers.set("X-CSRF-Token", state.csrfToken);
+  const isPassiveGet = method === "GET" && Boolean(options.passive || options.gaeruBackground || syncPassiveDispatch);
+  if (isPassiveGet) headers.set("X-GAERU-Passive", "1");
+  const fetchOpts = isPassiveGet ? { ...options, gaeruBackground: true } : options;
   const signal = options.signal || (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(30000) : undefined);
-  let response = await fetch(url, { ...options, headers, credentials: "same-origin", ...(signal ? { signal } : {}) });
+  let response = await fetch(url, { ...fetchOpts, headers, credentials: "same-origin", ...(signal ? { signal } : {}) });
   // Safe single automatic retry ONLY for idempotent GET on transient upstream 502/503/504
   if (method === "GET" && [502, 503, 504].includes(response.status) && !options._retried) {
     await new Promise((resolve) => setTimeout(resolve, 450));
     const retrySignal = options.signal || (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(30000) : undefined);
-    response = await fetch(url, { ...options, headers, credentials: "same-origin", ...(retrySignal ? { signal: retrySignal } : {}) });
+    response = await fetch(url, { ...fetchOpts, headers, credentials: "same-origin", ...(retrySignal ? { signal: retrySignal } : {}) });
   }
   if (response.status === 204) return null;
   const body = await response.json().catch(() => ({}));
@@ -199,8 +210,21 @@ function checkProductAddedNotice() {
 let adminRealtimeStream = null;
 let realtimeReconnectTimer = null;
 let realtimeDebounceTimer = null;
+let realtimeHadDisconnected = false;
+let realtimeReconnectAttempts = 0;
+let realtimeConnectedState = false;
+const pendingRealtimeEvents = new Set();
 const recentRealtimeEvents = new Map();
 const recentLocalOrderActions = new Map();
+
+function isRealtimeConnected() {
+  return Boolean(
+    realtimeConnectedState &&
+    adminRealtimeStream &&
+    adminRealtimeStream.readyState === 1 &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false)
+  );
+}
 
 function markLocalOrderAction(orderRef) {
   if (orderRef) recentLocalOrderActions.set(String(orderRef), Date.now());
@@ -227,17 +251,27 @@ function isDuplicateRealtimeEvent(key, ttlMs = 3500) {
 }
 
 function setRealtimeBadge(status, label) {
+  realtimeConnectedState = status === 'live';
+  const resolvedLabel = label || (status === 'live' ? 'Realtime LIVE' : 'Đang kết nối lại...');
   const badge = document.getElementById('admin-realtime-badge');
-  if (!badge) return;
-  badge.classList.toggle('is-live', status === 'live');
-  badge.classList.toggle('is-reconnecting', status !== 'live');
-  const labelEl = badge.querySelector('.realtime-label');
-  if (labelEl) labelEl.textContent = label || (status === 'live' ? 'Realtime LIVE' : 'Đang kết nối lại...');
+  if (badge) {
+    badge.classList.toggle('is-live', status === 'live');
+    badge.classList.toggle('is-reconnecting', status !== 'live');
+    const labelEl = badge.querySelector('.realtime-label');
+    if (labelEl) labelEl.textContent = resolvedLabel;
+  }
+  if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    document.dispatchEvent(new CustomEvent('gaeru:admin-realtime-state', {
+      detail: { status, connected: status === 'live', label: resolvedLabel }
+    }));
+  }
 }
 
 function stopAdminRealtime() {
   clearTimeout(realtimeReconnectTimer);
   clearTimeout(realtimeDebounceTimer);
+  pendingRealtimeEvents.clear();
+  realtimeConnectedState = false;
   if (adminRealtimeStream) {
     try { adminRealtimeStream.close(); } catch (_) {}
     adminRealtimeStream = null;
@@ -254,8 +288,13 @@ function handleRealtimeEvent(event, data = {}) {
   ).trim();
   const orderTag = resolvedOrderNumber ? ` #${resolvedOrderNumber}` : '';
   const normEvent = event === 'shopping_chat:message' ? 'chat:message' : event;
-  const dedupeKey = `${normEvent}:${resolvedOrderNumber || resolvedOrderId || data.sku || data.careId || data.threadId || ''}`;
-  if (isDuplicateRealtimeEvent(dedupeKey)) return;
+  const entityKey = resolvedOrderNumber || resolvedOrderId || data.sku || data.careId || data.threadId || data.customerId || '';
+  const detailKey = data.messageId || data.status || (Array.isArray(data.tags) ? data.tags.join(',') : '') || data.updatedAt || '';
+  if (entityKey || detailKey) {
+    const dedupeKey = `${normEvent}:${entityKey}:${detailKey}`;
+    const ttl = normEvent === 'chat:message' || normEvent === 'care:message' ? 1200 : 3500;
+    if (isDuplicateRealtimeEvent(dedupeKey, ttl)) return;
+  }
 
   // 1. Popup toast for important live events
   if (event === 'order:new') {
@@ -292,48 +331,82 @@ function handleRealtimeEvent(event, data = {}) {
     if (window.GAERUNotify?.toast) {
       window.GAERUNotify.toast(`🔄 Yêu cầu Đổi trả / Hoàn tiền mới${orderTag}!`, 'info');
     }
+  } else if (event === 'payment:alert') {
+    if (window.GAERUNotify?.toast) {
+      window.GAERUNotify.toast(`💳 Cảnh báo thanh toán${orderTag}: ${data.message || 'Cần kiểm tra đối soát.'}`, 'warning');
+    }
   } else if (event === 'inventory:update') {
     if (data.lowStock && window.GAERUNotify?.toast) {
       window.GAERUNotify.toast(`⚠️ Cảnh báo: Tồn kho SKU ${data.sku || ''} đã xuống mức tối thiểu!`, 'warning');
     }
   }
 
-  // 2. Instant live refresh of data without any full page reload
+  // 2. Instant live refresh of data without losing earlier burst events in debounce window
+  pendingRealtimeEvents.add(normEvent);
   clearTimeout(realtimeDebounceTimer);
-  realtimeDebounceTimer = setTimeout(async () => {
+  realtimeDebounceTimer = setTimeout(() => {
+    const batch = [...pendingRealtimeEvents];
+    pendingRealtimeEvents.clear();
+    if (!state.session || !batch.length) return;
+    const hasEvent = (pred) => batch.some(pred);
     try {
-      if (!state.session) return;
-      loadSummary().catch(() => {});
-      if (window.GAERUNotifications?.load) window.GAERUNotifications.load().catch(() => {});
+      callPassively(() => {
+        loadSummary().catch(() => {});
+        if (window.GAERUNotifications?.load) window.GAERUNotifications.load().catch(() => {});
 
-      const activeBtn = document.querySelector('[data-view].is-active');
-      const currentView = activeBtn?.dataset?.view;
-      if (currentView === 'overview') {
-        loadSystemHealth().catch(() => {});
-      } else if (currentView === 'orders' && (event.startsWith('order:') || event.startsWith('after_sales:') || event === 'cache:invalidated')) {
-        loadOrders(state.orderPage, { background: true }).catch(() => {});
-        if (event.startsWith('after_sales:') && window.GAERUAfterSales?.load) window.GAERUAfterSales.load().catch(() => {});
-      } else if (currentView === 'inventory' && (event.startsWith('inventory:') || event === 'cache:invalidated')) {
-        if (window.GAERUEnterprise?.loadView) window.GAERUEnterprise.loadView('inventory').catch(() => {});
-      } else if (currentView === 'care' && (event.startsWith('care:') || event === 'cache:invalidated')) {
-        (window.GAERUCare?.refreshLive || window.GAERUCare?.load)?.().catch(() => {});
-      } else if (currentView === 'shopping-chat' && (event.includes('chat') || event === 'cache:invalidated')) {
-        if (window.GAERUShoppingChat?.load) window.GAERUShoppingChat.load().catch(() => {});
-      } else if (currentView === 'warranty' && (event === 'notification:refresh' || event === 'cache:invalidated')) {
-        if (window.GAERUWarranty?.load) window.GAERUWarranty.load().catch(() => {});
-      } else if (currentView === 'after-sales' && (event.startsWith('after_sales:') || event === 'cache:invalidated')) {
-        if (window.GAERUAfterSales?.load) window.GAERUAfterSales.load().catch(() => {});
-      } else if (currentView === 'products' && (event.startsWith('product:') || event === 'cache:invalidated')) {
-        const query = document.querySelector('#product-search')?.value?.trim() || '';
-        loadProducts(query).catch(() => {});
-      }
+        const activeBtn = document.querySelector('[data-view].is-active');
+        const currentView = activeBtn?.dataset?.view;
+        if (currentView === 'overview') {
+          loadSystemHealth().catch(() => {});
+        } else if (currentView === 'orders' && hasEvent(ev => ev.startsWith('order:') || ev.startsWith('after_sales:') || ev === 'payment:alert' || ev === 'cache:invalidated')) {
+          loadOrders(state.orderPage, { background: true }).catch(() => {});
+          if (hasEvent(ev => ev.startsWith('after_sales:') || ev === 'cache:invalidated') && window.GAERUAfterSales?.load) window.GAERUAfterSales.load().catch(() => {});
+        } else if (currentView === 'inventory' && hasEvent(ev => ev.startsWith('inventory:') || ev.startsWith('stock:') || ev === 'order:new' || ev === 'cache:invalidated')) {
+          if (window.GAERUEnterprise?.loadView) window.GAERUEnterprise.loadView('inventory').catch(() => {});
+        } else if (currentView === 'care' && hasEvent(ev => ev.startsWith('care:') || ev === 'cache:invalidated')) {
+          (window.GAERUCare?.refreshLive || window.GAERUCare?.load)?.().catch(() => {});
+        } else if (currentView === 'shopping-chat' && hasEvent(ev => ev.includes('chat') || ev === 'cache:invalidated')) {
+          if (window.GAERUShoppingChat?.load) window.GAERUShoppingChat.load().catch(() => {});
+        } else if (currentView === 'warranty' && hasEvent(ev => ev.startsWith('warranty:') || ev === 'notification:refresh' || ev === 'cache:invalidated')) {
+          if (window.GAERUWarranty?.load) window.GAERUWarranty.load().catch(() => {});
+        } else if (currentView === 'after-sales' && hasEvent(ev => ev.startsWith('after_sales:') || ev === 'cache:invalidated')) {
+          if (window.GAERUAfterSales?.load) window.GAERUAfterSales.load().catch(() => {});
+        } else if (currentView === 'products' && hasEvent(ev => ev.startsWith('product:') || ev.startsWith('inventory:') || ev.startsWith('stock:') || ev === 'cache:invalidated')) {
+          const query = document.querySelector('#product-search')?.value?.trim() || '';
+          loadProducts(query).catch(() => {});
+        } else if (currentView === 'customers' && hasEvent(ev => ev.startsWith('customer:') || ev === 'order:new' || ev === 'cache:invalidated')) {
+          loadCustomers(state.customerPage).catch(() => {});
+        } else if (currentView === 'loyalty' && hasEvent(ev => ev.startsWith('loyalty:') || ev.startsWith('customer:') || ev === 'cache:invalidated')) {
+          loadLoyaltyPolicy().catch(() => {});
+        } else if (currentView === 'marketing' && hasEvent(ev => ev === 'marketing:update' || ev === 'cache:invalidated')) {
+          if (window.GAERUMarketing?.load) window.GAERUMarketing.load().catch(() => {});
+        }
+      });
     } catch (_) {}
   }, 250);
+}
+
+function scheduleRealtimeReconnect(customDelayMs) {
+  clearTimeout(realtimeReconnectTimer);
+  const backoff = customDelayMs != null
+    ? customDelayMs
+    : Math.min(30000, 2000 * 2 ** Math.min(realtimeReconnectAttempts++, 3)) + Math.floor(Math.random() * 1000);
+  realtimeReconnectTimer = setTimeout(() => {
+    if (state.session && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+      initAdminRealtime();
+    }
+  }, backoff);
 }
 
 function initAdminRealtime() {
   if (!state.session || typeof window === 'undefined') return;
   stopAdminRealtime();
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    realtimeHadDisconnected = true;
+    setRealtimeBadge('reconnecting', 'Mất mạng · Chờ kết nối...');
+    return;
+  }
 
   if (typeof EventSource !== 'function') {
     setRealtimeBadge('live', 'Tự cập nhật Live');
@@ -343,7 +416,12 @@ function initAdminRealtime() {
   try {
     adminRealtimeStream = new EventSource('/api/gaeru_ceo/realtime-sse');
     adminRealtimeStream.onopen = () => {
+      realtimeReconnectAttempts = 0;
       setRealtimeBadge('live', 'Realtime LIVE');
+      if (realtimeHadDisconnected) {
+        realtimeHadDisconnected = false;
+        handleRealtimeEvent('cache:invalidated', { tags: ['sse-reconnect'], updatedAt: Date.now() });
+      }
     };
     adminRealtimeStream.onmessage = (e) => {
       try {
@@ -355,7 +433,8 @@ function initAdminRealtime() {
     const sseEvents = [
       'order:new', 'order:update', 'order:delete', 'inventory:update', 'stock:update',
       'care:update', 'care:message', 'chat:message', 'chat:update', 'shopping_chat:message',
-      'after_sales:new', 'after_sales:update', 'marketing:update',
+      'after_sales:new', 'after_sales:update', 'marketing:update', 'payment:alert',
+      'customer:new', 'customer:update', 'product:update', 'warranty:new', 'warranty:update',
       'notification:refresh', 'cache:invalidated', 'config:update'
     ];
 
@@ -370,6 +449,16 @@ function initAdminRealtime() {
       });
     }
 
+    adminRealtimeStream.addEventListener('shutdown', () => {
+      realtimeHadDisconnected = true;
+      setRealtimeBadge('reconnecting', 'Máy chủ đang làm mới...');
+      if (adminRealtimeStream) {
+        try { adminRealtimeStream.close(); } catch (_) {}
+        adminRealtimeStream = null;
+      }
+      scheduleRealtimeReconnect(1000 + Math.floor(Math.random() * 1500));
+    });
+
     adminRealtimeStream.addEventListener('session-expired', () => {
       stopAdminRealtime();
       if (state.session) {
@@ -379,29 +468,49 @@ function initAdminRealtime() {
     });
 
     adminRealtimeStream.onerror = () => {
-      setRealtimeBadge('reconnecting', 'Đang kết nối lại...');
+      realtimeHadDisconnected = true;
+      setRealtimeBadge('reconnecting', typeof navigator !== 'undefined' && navigator.onLine === false ? 'Mất mạng · Chờ kết nối...' : 'Đang kết nối lại...');
       if (adminRealtimeStream) {
         try { adminRealtimeStream.close(); } catch (_) {}
         adminRealtimeStream = null;
       }
-      clearTimeout(realtimeReconnectTimer);
-      realtimeReconnectTimer = setTimeout(() => {
-        if (state.session) initAdminRealtime();
-      }, 5000);
+      scheduleRealtimeReconnect();
     };
   } catch (err) {
+    realtimeHadDisconnected = true;
     setRealtimeBadge('reconnecting', 'Đang kết nối lại...');
-    clearTimeout(realtimeReconnectTimer);
-    realtimeReconnectTimer = setTimeout(() => {
-      if (state.session) initAdminRealtime();
-    }, 8000);
+    scheduleRealtimeReconnect(5000);
   }
 }
 
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', stopAdminRealtime);
   window.addEventListener('pageshow', (event) => {
-    if (event?.persisted && state.session && !adminRealtimeStream) initAdminRealtime();
+    if (event?.persisted && state.session && !adminRealtimeStream) {
+      realtimeHadDisconnected = true;
+      initAdminRealtime();
+    }
+  });
+  window.addEventListener('offline', () => {
+    if (!state.session) return;
+    realtimeHadDisconnected = true;
+    setRealtimeBadge('reconnecting', 'Mất mạng · Chờ kết nối...');
+    if (adminRealtimeStream) {
+      try { adminRealtimeStream.close(); } catch (_) {}
+      adminRealtimeStream = null;
+    }
+  });
+  window.addEventListener('online', () => {
+    if (!state.session) return;
+    realtimeReconnectAttempts = 0;
+    initAdminRealtime();
+  });
+  document.addEventListener?.('visibilitychange', () => {
+    if (!document.hidden && state.session && !isRealtimeConnected()) {
+      realtimeHadDisconnected = true;
+      realtimeReconnectAttempts = 0;
+      initAdminRealtime();
+    }
   });
 }
 
@@ -1656,7 +1765,7 @@ function renderOrders() {
     const optionMarkup = [order.status, ...allowed].map((key) => `<option value="${escapeHtml(key)}">${escapeHtml(labels[key] || key)}</option>`).join("");
     const paymentStatus = order.paymentStatus === "paid" ? "Đã thanh toán" : Number(order.receivedVnd) > 0 ? "Đã thu một phần" : "Chưa thanh toán";
     const gatewayName = { vnpay: "VNPAY", momo: "MoMo", zalopay: "ZaloPay" }[order.paymentProvider || order.paymentMethod] || "cổng thanh toán";
-    const paymentNote = ["vnpay", "momo", "zalopay"].includes(order.paymentProvider) ? (order.paymentAttemptStatus === "pending" && !isLiveVnpayAttempt(order) ? `Phiên thanh toán ${gatewayName} đã hết hạn; kiểm tra đối soát trước khi xử lý đơn.` : paymentAttemptLabels[order.paymentAttemptStatus]) : "";
+    const paymentNote = ["vnpay", "momo", "zalopay"].includes(order.paymentProvider) ? (order.paymentAttemptStatus === "pending" && !isLiveVnpayAttempt(order) ? `Phiên thanh toán ${gatewayName} đã hết hạn; kiểm tra đối soát trước khi xử lý đơn.` : order.paymentAttemptStatus === "pending" ? `Đang chờ ${gatewayName} xác nhận giao dịch.` : order.paymentAttemptStatus === "failed" ? `Giao dịch ${gatewayName} chưa thành công; khách có thể cần đặt lại đơn.` : paymentAttemptLabels[order.paymentAttemptStatus]) : "";
     const reconcileErrorWarning = order.paymentStatusCheckError === "PAYMENT_QUERY_REFUNDED"
       ? "⚠️ Giao dịch MoMo đã phát sinh hoàn tiền trên cổng; cần đối soát thủ công trên MoMo Business."
       : (order.paymentStatusCheckError && !["PAYMENT_QUERY_UNRESOLVED", "PAYMENT_SESSION_EXPIRED"].includes(order.paymentStatusCheckError) && order.paymentStatus !== "paid"
@@ -2306,11 +2415,21 @@ document.querySelector("#logout-button").addEventListener("click", async (event)
   if (logoutBtn?.disabled) return;
   setButtonBusy(logoutBtn, true, "Đang thoát…");
   try {
+    await window.GAERUNotifications?.unsubscribePush?.().catch(() => {});
     await request("/api/auth/logout", { method: "POST", body: "{}" });
   } catch (error) {
     showGlobal(error.message, true);
   } finally {
     state.session = null;
+    state.customers = [];
+    state.orders = [];
+    state.products = [];
+    state.selectedOrders?.clear?.();
+    state.openOrders?.clear?.();
+    for (const sel of ["#customer-list", "#order-list", "#product-list"]) {
+      const el = document.querySelector(sel);
+      if (el) el.innerHTML = "";
+    }
     stopAdminRealtime();
     document.dispatchEvent(new CustomEvent("gaeru:admin-logout"));
     const copilotModal = document.getElementById("gaeru-ai-modal");
@@ -2486,7 +2605,7 @@ document.querySelector("#product-list").addEventListener("click", async (event) 
     if(!ok)return;
     setButtonBusy(recover,true,purge?'Đang xóa…':'Đang khôi phục…');
     try{await request('/api/gaeru_ceo/products/'+encodeURIComponent(product.id)+(purge?'/permanent':'/restore'),{method:purge?'DELETE':'POST',body:JSON.stringify(purge?{version:product.version,confirmation:product.slug}:{version:product.version,activate})});await Promise.all([loadProducts(document.querySelector('#product-search').value.trim()),loadSummary()]);showGlobal(purge?'Đã xóa vĩnh viễn sản phẩm.':activate?'Đã khôi phục và kích hoạt sản phẩm.':'Đã khôi phục về bản nháp.');}
-    catch(error){showGlobal(error.message,true);setButtonBusy(recover,false);}return;
+    catch(error){showGlobal(error.message,true);}finally{if(recover.isConnected)setButtonBusy(recover,false);}return;
   }
   const toggleVisibility=event.target.closest('[data-toggle-visibility]');
   if(toggleVisibility){
@@ -2515,7 +2634,7 @@ document.querySelector("#product-list").addEventListener("click", async (event) 
       }
       await Promise.all([loadProducts(document.querySelector('#product-search').value.trim()),loadSummary()]);
       showGlobal(res.message||(setActive?'Đã hiển thị sản phẩm trên cửa hàng.':'Đã ẩn sản phẩm khỏi cửa hàng.'));
-    }catch(error){showGlobal(error.message,true);setButtonBusy(toggleVisibility,false);}
+    }catch(error){showGlobal(error.message,true);}finally{if(toggleVisibility.isConnected)setButtonBusy(toggleVisibility,false);}
     return;
   }
   const remove=event.target.closest('[data-delete-product]');
@@ -2533,7 +2652,7 @@ document.querySelector("#product-list").addEventListener("click", async (event) 
       if(state.currentProduct?.id===product.id){state.currentProduct=null;document.querySelector('#product-editor').hidden=true;}
       await Promise.all([loadProducts(document.querySelector('#product-search').value.trim()),loadSummary()]);
       showGlobal('Đã xóa sản phẩm khỏi danh mục. Lịch sử đơn hàng và kho được giữ lại.');
-    }catch(error){showGlobal(error.message,true);setButtonBusy(remove,false);}
+    }catch(error){showGlobal(error.message,true);}finally{if(remove.isConnected)setButtonBusy(remove,false);}
     return;
   }
   const button = event.target.closest("[data-edit-product]");
@@ -2928,15 +3047,24 @@ document.querySelector("#customer-list").addEventListener("click", async (event)
       const id = permDeleteBtn.dataset.customerPermanentDelete;
       const customer = state.customers.find(entry => entry.id === id);
       if (!customer) return;
+      const searchEl = document.querySelector("#customer-search");
+      const savedSearch = searchEl ? searchEl.value : "";
       state.customerDeletePending = true;
       let deleted = false;
       try {
         const password = await window.GAERUNotify.prompt(
           `Xóa vĩnh viễn tài khoản ${customer.fullName} (${customer.email})?\nHồ sơ tài khoản sẽ bị xóa và không thể khôi phục. Dữ liệu nhận dạng trong đơn hàng sẽ được ẩn danh.\n\nNhập mật khẩu quản trị viên để xác thực.`,
           "",
-          { danger: true, isPassword: true, title: "Xóa vĩnh viễn tài khoản", confirmText: "Tiếp tục xác thực", keepBackgroundVisible: true }
+          { danger: true, isPassword: true, usernameHint: state.session?.username || "", title: "Xóa vĩnh viễn tài khoản", confirmText: "Tiếp tục xác thực", keepBackgroundVisible: true }
         );
+        if (searchEl && searchEl.value !== savedSearch && document.activeElement !== searchEl) {
+          window.clearTimeout(state.customerSearchTimer);
+          searchEl.value = savedSearch;
+        }
         if (!password?.trim()) return;
+        setButtonBusy(permDeleteBtn, true, "Đang xác thực…");
+        const csrf = await request("/api/csrf");
+        if (csrf?.csrfToken) state.csrfToken = csrf.csrfToken;
         const proof = await permanentDeletionProof(password);
         if (!proof) return;
         setButtonBusy(permDeleteBtn, true, "Đang xóa…");
@@ -3048,12 +3176,12 @@ document.querySelector("#btn-refresh-health")?.addEventListener("click", async (
   }
 });
 
-window.GAERUAdmin = Object.freeze({ loadSettings, loadSystemHealth, request, confirmProductAction, confirmOrderPermanentDeletion, handleOrderPermanentDeleteUI, async refreshSession(){await showAdmin(await request('/api/auth/me'));}, setCsrf(value){state.csrfToken=value;}, can, showGlobal, clearStaleGlobalError, setButtonBusy, lockOrderDialog, showProductAddedPopup, activateView, refreshCurrentView, initAdminRealtime, stopAdminRealtime, get user() { return state.session; } });
+window.GAERUAdmin = Object.freeze({ loadSettings, loadSystemHealth, request, confirmProductAction, confirmOrderPermanentDeletion, handleOrderPermanentDeleteUI, async refreshSession(){await showAdmin(await request('/api/auth/me'));}, setCsrf(value){state.csrfToken=value;}, can, showGlobal, clearStaleGlobalError, setButtonBusy, lockOrderDialog, showProductAddedPopup, activateView, refreshCurrentView, initAdminRealtime, stopAdminRealtime, isRealtimeConnected, get user() { return state.session; } });
 initialize();
 
-document.querySelector('#customer-list').addEventListener('submit',async e=>{if(!e.target.matches('[data-customer-restore]'))return;e.preventDefault();const form=e.target,button=form.querySelector('button[type="submit"],button');if(!button||button.disabled||form.dataset.saving==='1')return;form.dataset.saving='1';setButtonBusy(button,true,'Đang khôi phục…');try{await request('/api/gaeru_ceo/customers/'+form.dataset.customerRestore+'/restore',{method:'POST',body:JSON.stringify({reason:form.elements.reason.value})});await loadCustomers();showGlobal('Đã khôi phục tài khoản.');}catch(error){form.querySelector('[role=status]').textContent=error.message;setButtonBusy(button,false);}finally{delete form.dataset.saving;}});
+document.querySelector('#customer-list').addEventListener('submit',async e=>{if(!e.target.matches('[data-customer-restore]'))return;e.preventDefault();const form=e.target,button=form.querySelector('button[type="submit"],button');if(!button||button.disabled||form.dataset.saving==='1')return;if(!form.reportValidity())return;form.dataset.saving='1';setButtonBusy(button,true,'Đang khôi phục…');try{await request('/api/gaeru_ceo/customers/'+encodeURIComponent(form.dataset.customerRestore)+'/restore',{method:'POST',body:JSON.stringify({reason:form.elements.reason.value})});await loadCustomers();showGlobal('Đã khôi phục tài khoản.');}catch(error){form.querySelector('[role=status]').textContent=error.message;}finally{delete form.dataset.saving;if(button.isConnected)setButtonBusy(button,false);}});
 
-document.querySelector('#customer-list').addEventListener('submit',async e=>{if(!e.target.matches('[data-customer-delete]'))return;e.preventDefault();const form=e.target,button=form.querySelector('button[type="submit"],button');if(!button||button.disabled||form.dataset.saving==='1')return;if(!form.reportValidity())return;form.dataset.saving='1';setButtonBusy(button,true,'Đang gửi…');try{await request('/api/gaeru_ceo/customers/'+form.dataset.customerDelete+'/delete',{method:'POST',body:JSON.stringify({reason:form.elements.reason.value,confirmed:form.elements.confirmed.checked})});await loadCustomers();showGlobal('Đã gửi email xác nhận xóa; tài khoản vẫn hoạt động đến khi khách xác nhận.');}catch(error){form.querySelector('[role=status]').textContent=error.message;setButtonBusy(button,false);}finally{delete form.dataset.saving;}});
+document.querySelector('#customer-list').addEventListener('submit',async e=>{if(!e.target.matches('[data-customer-delete]'))return;e.preventDefault();const form=e.target,button=form.querySelector('button[type="submit"],button');if(!button||button.disabled||form.dataset.saving==='1')return;if(!form.reportValidity())return;form.dataset.saving='1';setButtonBusy(button,true,'Đang gửi…');try{await request('/api/gaeru_ceo/customers/'+encodeURIComponent(form.dataset.customerDelete)+'/delete',{method:'POST',body:JSON.stringify({reason:form.elements.reason.value,confirmed:form.elements.confirmed.checked})});await loadCustomers();showGlobal('Đã gửi email xác nhận xóa; tài khoản vẫn hoạt động đến khi khách xác nhận.');}catch(error){form.querySelector('[role=status]').textContent=error.message;}finally{delete form.dataset.saving;if(button.isConnected)setButtonBusy(button,false);}});
 
 function renderOrderOverview(counts) {
   const tabs = [['','Tất cả'],['payment_pending','Đơn chờ thanh toán'],['pending','Chờ xác nhận'],['ready_to_ship','Đang xử lý'],['shipped','Đang giao'],['completed','Hoàn tất'],['cancelled_or_returned','Hủy & hoàn trả']];
@@ -3172,7 +3300,9 @@ function confirmOrderPermanentDeletion(order) {
     const customer = order?.customerName ? (order.customerName + (order.phone ? ' (' + order.phone + ')' : '')) : '';
     const total = order?.totalVnd != null ? formatPrice(order.totalVnd) : '';
 
-    dialog.innerHTML = '<h2 id="order-delete-title" style="color:#b42318;margin-top:0">Xác nhận xóa vĩnh viễn đơn hàng</h2>' +
+    const usernameHint = (typeof state !== 'undefined' && state?.session?.username) || '';
+    dialog.innerHTML = '<form autocomplete="off" novalidate data-no-action-feedback style="margin:0">' +
+      '<h2 id="order-delete-title" style="color:#b42318;margin-top:0">Xác nhận xóa vĩnh viễn đơn hàng</h2>' +
       '<div style="background:#fef3f2;border:1px solid #fecdca;border-radius:10px;padding:12px;margin:12px 0;font-size:13px;color:#b42318;line-height:1.5">' +
         '<strong>⚠️ CẢNH BÁO QUẢN TRỊ TỐI CAO:</strong><br>' +
         'Đơn hàng sẽ bị xóa hoàn toàn khỏi hệ thống, giải phóng tồn kho (nếu đơn chưa hủy), và các khoản thu liên quan sẽ <strong>tự động loại khỏi dữ liệu doanh số và lịch sử đơn hàng</strong>.<br>' +
@@ -3185,8 +3315,9 @@ function confirmOrderPermanentDeletion(order) {
       '</div>' +
       '<label style="display:block;margin:14px 0 6px;font-size:13px;font-weight:600">' +
         'Nhập chính xác mã đơn <span style="color:#b42318">' + escapeHtml(orderNumber) + '</span> để kích hoạt xóa:' +
-        '<input type="text" data-order-delete-input autocomplete="off" placeholder="' + escapeHtml(orderNumber) + '" style="margin-top:6px;width:100%;box-sizing:border-box">' +
+        '<input type="text" data-order-delete-input autocomplete="off" data-lpignore="true" data-1p-ignore="true" spellcheck="false" placeholder="' + escapeHtml(orderNumber) + '" style="margin-top:6px;width:100%;box-sizing:border-box">' +
       '</label>' +
+      '<input type="text" autocomplete="username" tabindex="-1" aria-hidden="true" value="' + escapeHtml(usernameHint) + '" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">' +
       '<label style="display:block;margin:14px 0 6px;font-size:13px;font-weight:600">' +
         'Mật khẩu quản trị viên để xác thực:' +
         '<input type="password" data-order-delete-password autocomplete="current-password" placeholder="Nhập mật khẩu quản trị viên..." style="margin-top:6px;width:100%;box-sizing:border-box">' +
@@ -3194,7 +3325,7 @@ function confirmOrderPermanentDeletion(order) {
       '<div class="enterprise-confirm-actions" style="margin-top:20px;display:flex;justify-content:flex-end;gap:10px">' +
         '<button type="button" data-order-delete-cancel autofocus>Quay lại</button>' +
         '<button type="button" class="danger-button" data-order-delete-accept disabled style="background:#d92d20;color:#fff;border-color:#d92d20">Xác nhận xóa vĩnh viễn</button>' +
-      '</div>';
+      '</div></form>';
 
     let done = false;
     function finish(value) {
@@ -3212,6 +3343,13 @@ function confirmOrderPermanentDeletion(order) {
     const passInput = dialog.querySelector('[data-order-delete-password]');
     const acceptBtn = dialog.querySelector('[data-order-delete-accept]');
     const cancelBtn = dialog.querySelector('[data-order-delete-cancel]');
+    const innerForm = dialog.querySelector('form');
+    if (innerForm) {
+      innerForm.addEventListener('submit', event => {
+        event.preventDefault();
+        if (acceptBtn && !acceptBtn.disabled) acceptBtn.onclick?.();
+      });
+    }
 
     if (input && acceptBtn) {
       input.addEventListener('input', () => {
@@ -3261,16 +3399,30 @@ async function permanentDeletionProof(password) {
   if (method !== 'app' && method !== 'email') throw new Error('Không xác định được phương thức xác thực. Vui lòng thử lại.');
   if (!window.GAERUNotify?.prompt) throw new Error('Không thể mở hộp thoại bảo mật. Vui lòng tải lại trang.');
   const email = method === 'email';
-  const challenge = email ? await request('/api/account-security/authorize', {
-    method: 'POST', body: JSON.stringify({ password })
-  }) : null;
+  let challenge = null;
+  let emailFallbackOnly = false;
+  if (email) {
+    try {
+      challenge = await request('/api/account-security/authorize', {
+        method: 'POST', body: JSON.stringify({ password })
+      });
+    } catch (error) {
+      if (error?.status === 503 || error?.code === 'SMTP_UNAVAILABLE' || /gửi email|máy chủ thư|smtp/i.test(String(error?.message || ''))) {
+        emailFallbackOnly = true;
+      } else {
+        throw error;
+      }
+    }
+  }
   const code = await window.GAERUNotify.prompt(
-    email ? 'Nhập mã đã gửi qua email hoặc mã dự phòng.' : 'Nhập mã từ ứng dụng xác thực hoặc mã dự phòng.', '',
+    emailFallbackOnly
+      ? 'Máy chủ gửi email tạm thời gián đoạn. Vui lòng nhập mã khôi phục dự phòng (backup code) để tiếp tục.'
+      : email ? 'Nhập mã đã gửi qua email hoặc mã dự phòng.' : 'Nhập mã từ ứng dụng xác thực hoặc mã dự phòng.', '',
     { title: 'Xác thực hai yếu tố để xóa vĩnh viễn', inputLabel: 'Mã xác thực hoặc mã dự phòng', autocomplete: 'one-time-code',
       danger: true, confirmText: 'Xác thực & Xóa', keepBackgroundVisible: true }
   );
   if (!code?.trim()) return null;
-  return { password, factorCode: code.trim(), ...(challenge ? { factorChallengeId: challenge.challengeId } : {}) };
+  return { password, factorCode: code.trim(), ...(challenge?.challengeId ? { factorChallengeId: challenge.challengeId } : {}) };
 }
 
 async function handleOrderPermanentDeleteUI(orderId) {

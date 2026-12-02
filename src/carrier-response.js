@@ -7,7 +7,6 @@ function succeeded(carrier, value) {
   if (value.success === false || (value.error !== undefined && ![false, 0, '', null].includes(value.error))) return false;
   if (['failed', 'error', 'failure', 'unauthorized'].includes(String(value.status).toLowerCase())) return false;
   if (carrier === 'viettel') return value.status === 200 && (value.error === undefined || [false, 0, '', null].includes(value.error));
-  if (carrier === 'jt') return ['1', 1].includes(value.code);
   const validCodes = carrier === 'spx' ? ['0', 0, '200', 200] : [];
   if (value.code !== undefined) return validCodes.includes(value.code);
   return validCodes.length > 0 && (value.success === true || value.status === 'success');

@@ -42,9 +42,9 @@ test('private configuration is owner-only, encrypted, versioned, reauthenticated
  assert.equal((await api('/api/gaeru_ceo/owner/configuration/profile','PUT',{version:0,data:profile})).status,409);
  const row=(await pool.query("SELECT setting_value FROM store_settings WHERE setting_key='private_admin:profile'")).rows[0];assert.ok(!JSON.stringify(row).includes('Owner Test'));
  const payment={tmnCode:'TEST1234',hashSecret:'private-vnpay-test-secret',environment:'sandbox',enabled:true};
- assert.equal((await api('/api/gaeru_ceo/owner/configuration/vnpay','PUT',{version:0,data:payment,password:'wrong'})).status,403);
- r=await api('/api/gaeru_ceo/owner/configuration/vnpay','PUT',{version:0,data:payment,password:'Owner-settings-password'});assert.equal(r.status,200);assert.equal(r.data.data.secretConfigured,true);assert.ok(!JSON.stringify(r.data).includes(payment.hashSecret));
- r=await api('/api/settings/public');assert.equal(r.status,200);assert.ok(r.data.paymentMethods.includes('vnpay'));assert.ok(!JSON.stringify(r.data).includes(payment.hashSecret));
+ assert.equal((await api('/api/gaeru_ceo/owner/configuration/vnpay','PUT',{version:0,data:payment,password:'wrong'})).status,404);
+ r=await api('/api/gaeru_ceo/owner/configuration/vnpay','PUT',{version:0,data:payment,password:'Owner-settings-password'});assert.equal(r.status,404);assert.ok(!JSON.stringify(r.data).includes(payment.hashSecret));
+ r=await api('/api/settings/public');assert.equal(r.status,200);assert.ok(!r.data.paymentMethods.includes('vnpay'));assert.ok(!JSON.stringify(r.data).includes(payment.hashSecret));
  r=await api('/api/gaeru_ceo/owner/configuration');assert.equal(r.data.records.profile.data.fullName,'Owner Test');assert.ok(!JSON.stringify(r.data).includes(payment.hashSecret));
  const audits=(await pool.query('SELECT * FROM audit_events')).rows;assert.ok(!JSON.stringify(audits).includes(payment.hashSecret));
  assert.equal((await api('/api/gaeru_ceo/owner/configuration/security','PUT',{version:0,data:{idleMinutes:5,absoluteHours:2},password:'Owner-settings-password'})).status,200);

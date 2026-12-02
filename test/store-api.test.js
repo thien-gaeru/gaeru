@@ -74,7 +74,7 @@ test("order schema validates guest checkout and rejects zero quantities", () => 
       address: "12 Nguyen Trai",
       city: "Ninh Binh"
     },
-    paymentMethod: "vnpay",
+    paymentMethod: "cod",
     items: [{ variantId: "4b4cfca4-96cd-47b1-a851-ed6f9944359f", quantity: 2 }]
   });
   assert.equal(valid.success, true);
@@ -120,7 +120,7 @@ test("order creation calculates shipping server-side from the selected province"
     shippingFeeVnd: 30000,
     totalVnd: 230000,
     status: "pending",
-    paymentMethod: "vnpay",
+    paymentMethod: "cod",
     createdAt: "2026-01-01T00:00:00.000Z"
   };
   const client = {
@@ -172,19 +172,18 @@ test("order creation calculates shipping server-side from the selected province"
         address: "12 Nguyen Trai",
         city: "Hà Nội"
       },
-      paymentMethod: "vnpay",
+      paymentMethod: "cod",
       items: [{ variantId, quantity: 2 }]
     })
   });
   assert.equal(response.status, 201);
   const body = await response.json();
   assert.equal(body.order.totalVnd, 230000);
-  assert.equal(new URL(body.paymentUrl).origin, "https://sandbox.vnpayment.vn");
+  assert.equal(body.paymentUrl, null);
   const insert = statements.find(({ sql }) => sql.startsWith("INSERT INTO orders"));
   assert.equal(insert.values[9], 30000);
   assert.equal(insert.values[10], 230000);
-  const paymentAttempt = statements.find(({ sql }) => sql.startsWith("INSERT INTO payment_attempts"));
-  assert.deepEqual(paymentAttempt.values, [createdOrder.id, createdOrder.orderNumber, 230000]);
+  assert.equal(statements.some(({ sql }) => sql.startsWith("INSERT INTO payment_attempts")), false);
   assert.equal(statements.some(({ sql }) => sql.startsWith("UPDATE product_variants SET stock_quantity")), true);
 });
 
@@ -450,7 +449,7 @@ test("order creation accepts a recipient city with a configured nationwide fee",
     shippingFeeVnd: 30000,
     totalVnd: 230000,
     status: "pending",
-    paymentMethod: "vnpay",
+    paymentMethod: "cod",
     createdAt: "2026-01-01T00:00:00.000Z"
   };
   const client = {
@@ -502,18 +501,17 @@ test("order creation accepts a recipient city with a configured nationwide fee",
         address: "12 Nguyen Trai",
         city: "Hà Nội"
       },
-      paymentMethod: "vnpay",
+      paymentMethod: "cod",
       items: [{ variantId, quantity: 2 }]
     })
   });
   assert.equal(response.status, 201);
   const body = await response.json();
   assert.equal(body.order.totalVnd, 230000);
-  assert.equal(new URL(body.paymentUrl).origin, "https://sandbox.vnpayment.vn");
+  assert.equal(body.paymentUrl, null);
   const insert = statements.find(({ sql }) => sql.startsWith("INSERT INTO orders"));
   assert.equal(insert.values[9], 30000);
   assert.equal(insert.values[10], 230000);
-  const paymentAttempt = statements.find(({ sql }) => sql.startsWith("INSERT INTO payment_attempts"));
-  assert.deepEqual(paymentAttempt.values, [createdOrder.id, createdOrder.orderNumber, 230000]);
+  assert.equal(statements.some(({ sql }) => sql.startsWith("INSERT INTO payment_attempts")), false);
   assert.equal(statements.some(({ sql }) => sql.startsWith("UPDATE product_variants SET stock_quantity")), true);
 });

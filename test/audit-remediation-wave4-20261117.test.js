@@ -20,7 +20,6 @@ const { IpcFanoutHub } = require('../src/lib/cluster-fanout');
 const { EdgePurgeService } = require('../src/lib/edge-purge');
 const {
   viettelAdapter,
-  jtAdapter,
   spxAdapter,
   applyViettelProvinceCatalogSnapshot,
   resolveViettelProvinceId
@@ -291,7 +290,7 @@ test('Wave 4.3: Replacement waybills suffix carrierOrderNumber after cancel and 
   assert.deepEqual(triedServices, ['LCOD', 'NCOD']);
   assert.equal(res.carrierOrderId, 'GR-NLP-1-R2');
 
-  // Verify J&T & SPX propagate carrierOrderNumber accurately too
+  // Verify SPX propagate carrierOrderNumber accurately too
   const spxCalls = [];
   const spxRes = await spxAdapter.createWaybill(
     { accountId: 'SPX1', secret: 'sec' },
@@ -306,44 +305,6 @@ test('Wave 4.3: Replacement waybills suffix carrierOrderNumber after cancel and 
   assert.equal(spxCalls[0].order_id, 'GR-1-R2');
   assert.equal(spxRes.carrierOrderId, 'GR-1-R2');
 
-  // J&T payload verification
-  const jtBodies = [];
-  const jtRes = await jtAdapter.createWaybill(
-    {
-      protocol: 'jt-vn-open-platform-v1',
-      environment: 'sandbox',
-      accountId: 'VIP1',
-      partnerCode: '90000000000000001',
-      customerPassword: '00000000000000000000000000000000',
-      secret: 'jt-sec',
-      serviceType: 1,
-      payType: 'PP_PM',
-      pickupName: 'GAERU',
-      pickupPhone: '0900000000',
-      pickupAddress: '10 Pho Hue',
-      pickupProvince: 'Hà Nội',
-      pickupArea: 'Hai Bà Trưng'
-    },
-    {
-      orderNumber: 'GR-2',
-      carrierOrderNumber: 'GR-2-R3',
-      weightGrams: 300,
-      subtotalVnd: 200000,
-      codAmountVnd: 200000,
-      items: [{ productName: 'GAERU K9', variantName: 'Type-C', quantity: 1, priceVnd: 200000 }],
-      receiver: { name: 'Khach', mobile: '0900000000', address: '20 Nguyen Hue', prov: 'Hồ Chí Minh', area: 'Quận 1' }
-    },
-    {
-      fetcher: async (_url, opts) => {
-        const params = new URLSearchParams(opts.body);
-        const biz = JSON.parse(params.get('bizContent'));
-        jtBodies.push(biz);
-        return new Response(JSON.stringify({ code: '1', data: { txlogisticId: biz.txlogisticId, billCode: 'JT999', inquiryFee: 20000, codFee: 0, insuranceFee: 0 } }));
-      }
-    }
-  );
-  assert.equal(jtBodies[0].txlogisticId, 'GR-2-R3');
-  assert.equal(jtRes.carrierOrderId, 'GR-2-R3');
 });
 
 test('Wave 4.4: After-exchange return eligibility and finance retained clawback revenue reconcile cleanly', async (t) => {

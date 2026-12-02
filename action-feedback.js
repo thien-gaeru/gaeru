@@ -461,8 +461,25 @@
       backdrop.setAttribute('aria-labelledby', titleId);
       backdrop.setAttribute('aria-describedby', messageId);
 
-      const card = document.createElement('div');
+      const modalCtx = current || (active.size === 1 ? [...active][0] : null);
+      const pausedAction = modalCtx && !modalCtx.responses.length ? modalCtx : null;
+      if (pausedAction) {
+        pausedAction.modalOpen = true;
+        pausedAction.button.classList?.remove?.('gaeru-action-busy');
+        for (const [name, value] of [['aria-busy', pausedAction.busy], ['aria-disabled', pausedAction.disabled]]) {
+          if (value === null) pausedAction.button.removeAttribute?.(name);
+          else pausedAction.button.setAttribute?.(name, value);
+        }
+        pausedAction.spinner?.remove?.();
+        pausedAction.started = false;
+      }
+
+      const card = document.createElement('form');
       card.className = 'gaeru-modal-card gaeru-modal-' + type + (danger ? ' is-danger-card' : '');
+      card.setAttribute('autocomplete', 'off');
+      card.setAttribute('novalidate', '');
+      card.setAttribute('data-no-action-feedback', '');
+      if (card.style) card.style.margin = '0';
 
       const escModal = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
       let inputSection = '';
@@ -470,7 +487,11 @@
         const inputType = isPassword ? 'password' : 'text';
         const label = opts.inputLabel || (isPassword ? 'Mật khẩu hiện tại' : title);
         const autocomplete = opts.autocomplete || (isPassword ? 'current-password' : 'off');
-        inputSection = `<div class="gaeru-modal-input-wrap"><input class="gaeru-modal-input" type="${inputType}" aria-label="${escModal(label)}" value="${escModal(defaultValue)}" placeholder="${escModal(placeholder)}" autocomplete="${escModal(autocomplete)}" /></div>`;
+        const userAnchor = isPassword
+          ? `<input type="text" autocomplete="username" tabindex="-1" aria-hidden="true" data-no-action-feedback value="${escModal(opts.usernameHint || '')}" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0" />`
+          : '';
+        const extraAttrs = isPassword ? '' : ' data-lpignore="true" data-1p-ignore="true" spellcheck="false"';
+        inputSection = `<div class="gaeru-modal-input-wrap">${userAnchor}<input class="gaeru-modal-input" type="${inputType}" aria-label="${escModal(label)}" value="${escModal(defaultValue)}" placeholder="${escModal(placeholder)}" autocomplete="${escModal(autocomplete)}"${extraAttrs} /></div>`;
       }
 
       const isAlert = mode === 'alert';
@@ -484,8 +505,8 @@
         </div>
         ${inputSection}
         <div class="gaeru-modal-actions">
-          ${!isAlert ? `<button type="button" class="gaeru-modal-btn gaeru-modal-btn-cancel">${escModal(cancelText)}</button>` : ''}
-          <button type="button" class="gaeru-modal-btn gaeru-modal-btn-confirm ${danger ? 'is-danger' : 'is-primary'}">${escModal(confirmText)}</button>
+          ${!isAlert ? `<button type="button" class="gaeru-modal-btn gaeru-modal-btn-cancel" data-no-action-feedback>${escModal(cancelText)}</button>` : ''}
+          <button type="button" class="gaeru-modal-btn gaeru-modal-btn-confirm ${danger ? 'is-danger' : 'is-primary'}" data-no-action-feedback>${escModal(confirmText)}</button>
         </div>
       `;
 
@@ -516,6 +537,15 @@
         if (resolved) return;
         resolved = true;
         if (input && isPassword) input.value = '';
+        if (pausedAction) {
+          pausedAction.modalOpen = false;
+          try {
+            pausedAction.before = new Map([...document.querySelectorAll(statusSelector)].map(node => [node, text(node)]));
+          } catch (_) {}
+          if ((mode === 'confirm' && result === false) || (mode === 'prompt' && result === null)) {
+            pausedAction.cancelled = true;
+          }
+        }
         document.removeEventListener('keydown', onKeyDown, true);
         try { backdrop.removeAttribute('open'); } catch (_) {}
         backdrop.remove();
@@ -535,6 +565,10 @@
         else cleanup(undefined);
       };
 
+      card.onsubmit = (e) => {
+        e.preventDefault();
+        handleConfirm();
+      };
       if (confirmBtn) confirmBtn.onclick = handleConfirm;
       if (cancelBtn) cancelBtn.onclick = handleCancel;
 
@@ -579,14 +613,12 @@
       };
       document.addEventListener('keydown', onKeyDown, true);
 
-      setTimeout(() => {
-        if (input && typeof input.focus === 'function') {
-          input.focus();
-          try { input.select(); } catch (_) {}
-        } else if (confirmBtn && typeof confirmBtn.focus === 'function') {
-          confirmBtn.focus();
-        }
-      }, 30);
+      if (input) {
+        input.focus?.({ preventScroll: true });
+        if (defaultValue && input.value === String(defaultValue)) input.select?.();
+      } else {
+        confirmBtn?.focus?.({ preventScroll: true });
+      }
     });
   }
 
@@ -608,7 +640,7 @@
   }
 
   function start(ctx) {
-    if (!ctx.pending || ctx.started) return;
+    if (!ctx.pending || ctx.started || ctx.modalOpen) return;
     ctx.started = true;
     buttons.set(ctx.button, ctx);
     ctx.button.classList.add('gaeru-action-busy');
@@ -660,8 +692,8 @@
       } catch (_) {}
     }
 
-    // If an explicit notification was already dispatched during this action, skip automatic toast
-    if (ctx.notified) return;
+    // If an explicit notification was already dispatched or user cancelled modal without mutating, skip automatic toast
+    if (ctx.notified || (ctx.cancelled && !ctx.responses.length && !ctx.error && !ctx.networkError)) return;
 
     // Passive background indicators (polling/live-sync labels) must never surface as action toasts
     const isPassiveStatus = node => Boolean(
@@ -964,10 +996,11 @@
   window.fetch = async (input, options = {}) => {
     const method = (options.method || input?.method || 'GET').toUpperCase();
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, location.href);
-    const ctx = current || (active.size === 1 ? [...active][0] : null);
+    const candidateCtx = current || (active.size === 1 ? [...active][0] : null);
+    const ctx = candidateCtx && (!candidateCtx.modalOpen || current === candidateCtx) ? candidateCtx : null;
     const mutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
     const track = !options.gaeruBackground && ctx && url.origin === location.origin && url.pathname.startsWith('/api/') && (current || mutation);
-    if (track) begin(ctx);
+    if (track) { ctx.cancelled = false; begin(ctx); }
     try {
       const response = await fetchRequest(input, options);
       if (track) {

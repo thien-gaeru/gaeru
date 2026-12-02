@@ -1323,9 +1323,9 @@ test('U19: migrateDatabase with lockTimeoutMs on snapshot of 250 historical carr
 });
 
 // ============================================================================
-// U20: Checkout across COD, Bank Transfer, VNPAY, MoMo & ZaloPay preserves stock, receipts & outbox
+// U20: Checkout across COD, Bank Transfer & MoMo preserves stock, receipts & outbox
 // ============================================================================
-test('U20: Checkout across COD, Bank Transfer, VNPAY, MoMo and ZaloPay preserves inventory, payment_attempts, receipts and email outbox', async () => {
+test('U20: Checkout across COD, Bank Transfer and MoMo preserves inventory, payment_attempts, receipts and email outbox', async () => {
   const { pool, base, momoSettings } = shared;
   const prod = (
     await pool.query(
@@ -1371,7 +1371,7 @@ test('U20: Checkout across COD, Bank Transfer, VNPAY, MoMo and ZaloPay preserves
   await guestApi('/api/csrf');
 
   const createdOrders = {};
-  const methods = ['cod', 'bank_transfer', 'vnpay', 'momo', 'zalopay'];
+  const methods = ['cod', 'bank_transfer', 'momo'];
   for (let idx = 0; idx < methods.length; idx++) {
     const method = methods[idx];
     const r = await guestApi('/api/orders', 'POST', {
@@ -1391,12 +1391,10 @@ test('U20: Checkout across COD, Bank Transfer, VNPAY, MoMo and ZaloPay preserves
     createdOrders[method] = r.data;
   }
 
-  assert.match(createdOrders.vnpay.paymentUrl, /vnpayment\.vn/);
   assert.match(createdOrders.momo.paymentUrl, /momo\.vn/);
-  assert.match(createdOrders.zalopay.paymentUrl, /zalopay\.vn/);
 
   const stockAfter = (await pool.query('SELECT stock_quantity FROM product_variants WHERE id = $1', [variant.id])).rows[0].stock_quantity;
-  assert.equal(stockAfter, 15, 'U20: 5 orders across 5 payment methods reserved exact 5 units');
+  assert.equal(stockAfter, 17, 'U20: three active payment methods reserved exactly three units');
 
   const momoOrder = createdOrders.momo.order;
   const momoAttempt = (await pool.query('SELECT provider_request_id FROM payment_attempts WHERE order_id = $1', [momoOrder.id])).rows[0];

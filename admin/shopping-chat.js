@@ -299,13 +299,19 @@
   window.GAERUShoppingChat={load};
   const updateAdminLiveStatus=(text)=>{const isRealtime=String(text||'').includes('SSE')||String(text||'').includes('Thời gian thực');const badge=root.querySelector('[data-admin-chat-live]');const label=root.querySelector('[data-admin-chat-live-text]');if(badge){badge.classList.toggle('is-fallback',!isRealtime);badge.title=isRealtime?'Thời gian thực (SSE 0ms)':(text||'Tự cập nhật');}if(label){label.textContent=isRealtime?'Trực tuyến':(String(text||'').includes('Mất')?'Mất mạng':'Đang kết nối');}};
   let adminChatPoll=null;
+  const syncChatLiveBadge=()=>{
+    if(!admin.user||root.hidden)return;
+    if(typeof navigator!=='undefined'&&navigator.onLine===false){updateAdminLiveStatus('Mất kết nối mạng');return;}
+    if(admin.isRealtimeConnected?.()){updateAdminLiveStatus('Thời gian thực (SSE)');return;}
+    if(typeof EventSource==='function')updateAdminLiveStatus('Đang kết nối');
+  };
   const syncChatStream=()=>{
     const activeStream=Boolean(admin.user&&admin.can('customers.read')&&!root.hidden);
     if(activeStream){
       const hasSharedAdminSse=typeof EventSource==='function';
-      if(hasSharedAdminSse)updateAdminLiveStatus('Thời gian thực (SSE)');
+      syncChatLiveBadge();
       if(!adminChatPoll){
-        const pollOpts={streamUrl:'/api/gaeru_ceo/realtime-sse',delay:hasSharedAdminSse?20000:5000,active:()=>!root.hidden&&admin.can('customers.read'),run:load,status:hasSharedAdminSse?()=>{}:updateAdminLiveStatus};
+        const pollOpts={streamUrl:'/api/gaeru_ceo/realtime-sse',delay:hasSharedAdminSse?20000:5000,active:()=>!root.hidden&&admin.can('customers.read'),run:load,status:hasSharedAdminSse?()=>{syncChatLiveBadge();}:updateAdminLiveStatus};
         if(hasSharedAdminSse)pollOpts.streamUrl=null;
         adminChatPoll=window.GAERUCareLive.poll(pollOpts);
       }else if(!hasSharedAdminSse){
@@ -319,5 +325,6 @@
   new MutationObserver(syncChatStream).observe(root,{attributes:true,attributeFilter:['hidden']});
   syncChatStream();
   document.addEventListener('gaeru:admin-ready',syncChatStream);
+  document.addEventListener('gaeru:admin-realtime-state',syncChatLiveBadge);
   document.addEventListener('gaeru:admin-logout',()=>{adminChatPoll?.stop?.();adminChatPoll=null;client?.stop?.();client=null;});
 })();

@@ -19,7 +19,7 @@ const INTERNAL_AI_INTENT_PROTOTYPES = Object.freeze([
   },
   {
     key: 'shipping_status',
-    text: 'Tình trạng vận chuyển giao hàng vận đơn bưu cục Viettel Post J&T Express đơn nào đang giao chậm hoàn hàng'
+    text: 'Tình trạng vận chuyển giao hàng vận đơn bưu cục Viettel Post SPX đơn nào đang giao chậm hoàn hàng'
   },
   {
     key: 'customers_insights',

@@ -121,7 +121,7 @@ test('global error handler preserves 501, turns ZodError into 400 without schema
   assert.equal(fav.status, 200);
 
   // 2. Public webhooks must return 501 (not 500) for unapproved channels and 400 (not 500) for invalid params
-  for (const path501 of ['/api/shipping/jt/webhook', '/api/marketplace/shopee/webhook', '/api/marketplace/tiktok/webhook']) {
+  for (const path501 of ['/api/marketplace/shopee/webhook', '/api/marketplace/tiktok/webhook']) {
     const r = await fetch(`${baseUrl}${path501}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -129,7 +129,7 @@ test('global error handler preserves 501, turns ZodError into 400 without schema
     });
     assert.equal(r.status, 501, `${path501} expected 501, got ${r.status}`);
   }
-  for (const path400 of ['/api/shipping/viettelpost/webhook', '/api/shipping/unknowncarrier/webhook', '/api/marketplace/tiki/webhook']) {
+  for (const path400 of ['/api/shipping/jt/webhook', '/api/shipping/viettelpost/webhook', '/api/shipping/unknowncarrier/webhook', '/api/marketplace/tiki/webhook']) {
     const r = await fetch(`${baseUrl}${path400}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

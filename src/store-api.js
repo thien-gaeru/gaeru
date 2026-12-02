@@ -8,7 +8,8 @@ const { z } = require("zod");
 const { requireAdmin, requireCsrf } = require("./security");
 const { requirePermission } = require("./staff-access");
 const { withTransaction } = require("./db");
-const { buildVnpayPaymentUrl, verifyVnpayQuery } = require("./vnpay");
+const { verifyVnpayQuery } = require("./vnpay");
+const { activeChannelIds } = require("./payment-channels");
 const { decoratePublicProductImages } = require("./lib/public-image-urls");
 const { checkCustomerPhoneStatus, checkCustomerRegEmailStatus } = require("./customer-lifecycle");
 const { getFreshData, stockMap, isValidOrderQuantity, reserveStock, releaseStock, seedStock, flushAllCache, invalidateTags } = require("./cache");
@@ -41,13 +42,13 @@ const orderSchema = z.object({
     note: z.string().trim().max(1000).default("")
   }),
   cartSource:z.enum(["cart","direct"]).optional(),
-  shippingCarrierId:z.enum(['viettel','jt','spx']).optional(),
+  shippingCarrierId:z.enum(['viettel','spx']).optional(),
   expectedShippingFeeVnd:z.number().int().min(0).max(1000000000).optional(),
   expectedSubtotalVnd:z.number().int().min(0).max(2000000000).optional(),
   voucherCode: z.string().trim().toUpperCase().max(40).optional(),
   loyaltyPointsToRedeem: z.number().int().min(0).max(2000000000).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/).optional(),
-  paymentMethod: z.enum(["cod", "bank_transfer", "vnpay", "momo", "zalopay"]),
+  paymentMethod: z.enum(activeChannelIds),
   items: z.array(z.object({
     variantId: z.string().uuid(),
     quantity: z.number().int().min(1).max(99),
@@ -512,7 +513,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         const resolvedVnpayCallbackConfig = resolvedPaymentChannels?.callbackConfigs?.vnpay || resolvedVnpayConfig;
         cachedStoreConfig = {
           ordersEnabled: resolvedOrdersEnabled,
-          vnpayConfig: resolvedVnpayConfig,
           paymentChannels: resolvedPaymentChannels,
           vnpayCallbackConfig: resolvedVnpayCallbackConfig
         };
@@ -613,7 +613,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     try {
       const cfg = await resolveStorePaymentConfig();
       req.ordersEnabled = cfg.ordersEnabled;
-      req.vnpayConfig = cfg.vnpayConfig;
       req.paymentChannels = cfg.paymentChannels;
       req.vnpayCallbackConfig = cfg.vnpayCallbackConfig;
       next();
@@ -883,7 +882,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         ...(shippingChoices ? { shippingCarriers: shippingCarriers || [] } : {}),
         shippingNote: settings.shipping_note || "",
         shippingRates: settings.shipping_rates || {},
-        paymentMethods: req.paymentChannels?.methods || ["cod", ...(req.vnpayConfig ? ["vnpay"] : [])],
+        paymentMethods: (req.paymentChannels?.methods || ["cod"]).filter(method => activeChannelIds.includes(method)),
         ...(req.paymentChannels?.bankTransfer ? { bankTransfer: req.paymentChannels.bankTransfer } : {}),
         ...(req.paymentChannels?.cod ? { cod: req.paymentChannels.cod } : {}),
         ...(req.paymentChannels?.momo ? { momo: req.paymentChannels.momo } : {}),
@@ -1242,10 +1241,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
   router.post('/payments/:provider/ipn',handleGatewayIpn);
   router.post('/payments/bank_transfer/webhook',(req,res,next)=>{req.params.provider='bank_transfer';return handleGatewayIpn(req,res,next);});
 
-  function vietnamYyMmDd(timeMs) {
-    return new Date(timeMs + 7 * 60 * 60 * 1000).toISOString().slice(2, 10).replaceAll("-", "");
-  }
-
   function vietnamYyyyMmDd(timeMs = Date.now()) {
     return new Date(timeMs + 7 * 60 * 60 * 1000).toISOString().slice(0, 10).replaceAll("-", "");
   }
@@ -1454,13 +1449,10 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       if (!parsed.success) {
         return res.status(400).json({ error: "Thông tin đặt hàng chưa hợp lệ.", details: parsed.error.issues });
       }
-      if (parsed.data.paymentMethod === "vnpay" && !req.vnpayConfig) {
-        return res.status(503).json({ error: "VNPAY chưa được cấu hình trên máy chủ." });
-      }
       if (req.paymentChannels && !req.paymentChannels.methods.includes(parsed.data.paymentMethod)) {
         return res.status(503).json({ error: "Phương thức thanh toán đã chọn hiện chưa khả dụng." });
       }
-      if (!req.paymentChannels && ["bank_transfer", "momo", "zalopay"].includes(parsed.data.paymentMethod)) {
+      if (!req.paymentChannels && ["bank_transfer", "momo"].includes(parsed.data.paymentMethod)) {
         return res.status(503).json({ error: "Kênh thanh toán chưa được cấu hình trên máy chủ." });
       }
 
@@ -1593,7 +1585,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       }
 
       let order;
-      if (["momo", "zalopay"].includes(parsed.data.paymentMethod)) {
+      if (parsed.data.paymentMethod === "momo") {
         // GAERU-010: 3-Phase Non-Blocking Gateway Checkout
         await releaseExpiredCheckoutIntents(pool);
 
@@ -1618,13 +1610,11 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           });
 
           const intentNow = Date.now();
-          if (parsed.data.paymentMethod === 'momo' && (calc.finalTotal < 1000 || calc.finalTotal > 50000000)) {
+          if (calc.finalTotal < 1000 || calc.finalTotal > 50000000) {
             throw Object.assign(new Error('MoMo hỗ trợ thanh toán từ 1.000 ₫ đến 50.000.000 ₫. Vui lòng chọn phương thức khác.'), { status: 400 });
           }
           const orderNumber = `GR-${vietnamYyyyMmDd(intentNow)}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
-          const providerRequestId = parsed.data.paymentMethod === "zalopay"
-            ? `${vietnamYyMmDd(intentNow)}_${orderNumber}`
-            : orderNumber;
+          const providerRequestId = orderNumber;
 
           let heldLoyaltyPoints = 0;
           let heldLoyaltyExpiresAt = null;
@@ -2013,16 +2003,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           throw phase3Err;
         }
       } else {
-        // Local payment methods (COD, bank_transfer, VNPAY URL signing): fast local transaction with sequential discounts (GAERU-006)
+        // Local payment methods (COD and bank transfer): fast local transaction with sequential discounts (GAERU-006)
         order = await withTransaction(pool, async (client) => {
-          if (parsed.data.paymentMethod === "vnpay" && getVnpayConfig) {
-            await client.query("SELECT pg_advisory_xact_lock(hashtext('gaeru:vnpay-config'))");
-            req.vnpayConfig = await getVnpayConfig(client);
-            if (!req.vnpayConfig) {
-              throw Object.assign(new Error("VNPAY vừa ngừng khả dụng. Vui lòng chọn phương thức khác."), { status: 409 });
-            }
-          }
-
           const calc = await prepareCartAndDiscounts(client, {
             parsedData: parsed.data,
             sortedEntries,
@@ -2116,7 +2098,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             }
           }
 
-          let paymentUrl = null;
           let bankTransfer = null;
           if (parsed.data.paymentMethod === "bank_transfer") {
             const channelConfig = req.paymentChannels?.configs?.bank_transfer;
@@ -2131,17 +2112,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             bankTransfer = require("./payment-channels").formatBankTransferInstructions(channelConfig, {
               orderNumber: createdOrder.orderNumber,
               amountVnd: createdOrder.totalVnd
-            });
-          } else if (parsed.data.paymentMethod === "vnpay") {
-            await client.query(
-              `INSERT INTO payment_attempts (order_id, provider, transaction_ref, amount_vnd, expires_at)
-               VALUES ($1, 'vnpay', $2, $3, now() + interval '15 minutes')`,
-              [createdOrder.id, createdOrder.orderNumber, createdOrder.totalVnd]
-            );
-            paymentUrl = buildVnpayPaymentUrl(req.vnpayConfig, {
-              amountVnd: createdOrder.totalVnd,
-              txnRef: createdOrder.orderNumber,
-              ipAddress: req.ip
             });
           }
 
@@ -2165,7 +2135,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
                 quantity
               }))
             },
-            paymentUrl,
+            paymentUrl: null,
             ...(bankTransfer ? { bankTransfer } : {})
           });
         });
@@ -2298,29 +2268,30 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       const pageSize = 25;
       const values = [query];
       const where = `($1::text = '' OR c.full_name ILIKE '%' || $1 || '%' OR c.email ILIKE '%' || $1 || '%' OR c.phone ILIKE '%' || $1 || '%')`;
-      const counts=(await pool.query(`SELECT COUNT(*) FILTER(WHERE c.email_verified_at IS NOT NULL)::int AS verified,COUNT(*) FILTER(WHERE c.email_verified_at IS NULL)::int AS unverified FROM customers c WHERE ${where}`,values)).rows[0]||{verified:0,unverified:0};
-      const statusCounts = (await pool.query(`
-        SELECT
-          COUNT(*)::int AS all,
-          COUNT(*) FILTER(WHERE c.active = true AND c.deleted_at IS NULL AND (c.phone_invalid_at IS NULL OR c.phone_invalid_at > now() - interval '12 hours') AND (c.reg_email_failed_at IS NULL OR c.reg_email_failed_at > now() - interval '12 hours'))::int AS active,
-          COUNT(*) FILTER(WHERE c.active = true AND c.deleted_at IS NULL AND ((c.phone_invalid_at IS NOT NULL AND c.phone_invalid_at > now() - interval '12 hours') OR (c.reg_email_failed_at IS NOT NULL AND c.reg_email_failed_at > now() - interval '12 hours')))::int AS warning,
-          COUNT(*) FILTER(WHERE c.active = false AND c.deleted_at IS NULL)::int AS locked,
-          COUNT(*) FILTER(WHERE (c.lock_reason = 'spam_email' OR c.lock_reason = 'invalid_phone_timeout' OR c.lock_reason = 'reg_email_failed_timeout') AND c.deleted_at IS NULL)::int AS spam,
-          COUNT(*) FILTER(WHERE c.deleted_at IS NOT NULL)::int AS trash
-        FROM customers c WHERE ${where}`, values)).rows[0] || { all: 0, active: 0, warning: 0, locked: 0, spam: 0, trash: 0 };
+      const warningCond = `(c.phone_invalid_at IS NOT NULL OR (c.reg_email_failed_at IS NOT NULL AND c.google_id IS NULL))`;
       let statusWhere = '';
       if (status === 'trash') {
         statusWhere = ' AND c.deleted_at IS NOT NULL';
       } else if (status === 'active') {
-        statusWhere = " AND c.active = true AND c.deleted_at IS NULL AND (c.phone_invalid_at IS NULL OR c.phone_invalid_at > now() - interval '12 hours') AND (c.reg_email_failed_at IS NULL OR c.reg_email_failed_at > now() - interval '12 hours')";
+        statusWhere = ` AND c.active = true AND c.deleted_at IS NULL AND NOT ${warningCond}`;
       } else if (status === 'warning') {
-        statusWhere = " AND c.active = true AND c.deleted_at IS NULL AND ((c.phone_invalid_at IS NOT NULL AND c.phone_invalid_at > now() - interval '12 hours') OR (c.reg_email_failed_at IS NOT NULL AND c.reg_email_failed_at > now() - interval '12 hours'))";
+        statusWhere = ` AND c.active = true AND c.deleted_at IS NULL AND ${warningCond}`;
       } else if (status === 'locked') {
         statusWhere = ' AND c.active = false AND c.deleted_at IS NULL';
       } else if (status === 'spam') {
         statusWhere = " AND (c.lock_reason = 'spam_email' OR c.lock_reason = 'invalid_phone_timeout' OR c.lock_reason = 'reg_email_failed_timeout') AND c.deleted_at IS NULL";
       }
       const verifiedWhere=verification==='verified'?' AND c.email_verified_at IS NOT NULL':verification==='unverified'?' AND c.email_verified_at IS NULL':'';
+      const counts=(await pool.query(`SELECT COUNT(*) FILTER(WHERE c.email_verified_at IS NOT NULL)::int AS verified,COUNT(*) FILTER(WHERE c.email_verified_at IS NULL)::int AS unverified FROM customers c WHERE ${where}${statusWhere}`,values)).rows[0]||{verified:0,unverified:0};
+      const statusCounts = (await pool.query(`
+        SELECT
+          COUNT(*)::int AS all,
+          COUNT(*) FILTER(WHERE c.active = true AND c.deleted_at IS NULL AND NOT ${warningCond})::int AS active,
+          COUNT(*) FILTER(WHERE c.active = true AND c.deleted_at IS NULL AND ${warningCond})::int AS warning,
+          COUNT(*) FILTER(WHERE c.active = false AND c.deleted_at IS NULL)::int AS locked,
+          COUNT(*) FILTER(WHERE (c.lock_reason = 'spam_email' OR c.lock_reason = 'invalid_phone_timeout' OR c.lock_reason = 'reg_email_failed_timeout') AND c.deleted_at IS NULL)::int AS spam,
+          COUNT(*) FILTER(WHERE c.deleted_at IS NOT NULL)::int AS trash
+        FROM customers c WHERE ${where}${verifiedWhere}`, values)).rows[0] || { all: 0, active: 0, warning: 0, locked: 0, spam: 0, trash: 0 };
       const filterTotalRes = await pool.query(`SELECT COUNT(*)::int AS total FROM customers c WHERE ${where}${statusWhere}${verifiedWhere}`, values);
       const total = filterTotalRes.rows[0]?.total || 0;
       const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -2349,10 +2320,10 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         });
         return {
           ...row,
-          phoneWarning: phoneCheck.isWarning,
+          phoneWarning: phoneCheck.isWarning || (Boolean(row.active) && phoneCheck.isExpired),
           phoneWarningHours: phoneCheck.remainingHours,
           phoneWarningExpiresAt: phoneCheck.warningExpiresAt,
-          regEmailWarning: regEmailCheck.isWarning,
+          regEmailWarning: regEmailCheck.isWarning || (Boolean(row.active) && regEmailCheck.isExpired),
           regEmailWarningHours: regEmailCheck.remainingHours,
           regEmailWarningExpiresAt: regEmailCheck.warningExpiresAt
         };
@@ -3037,7 +3008,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       ga_measurement_id: (typeof settings.ga_measurement_id === "string" && settings.ga_measurement_id.trim())
         ? settings.ga_measurement_id.trim()
         : (config?.GA_MEASUREMENT_ID || ""),
-      paymentMethods: req.paymentChannels?.methods || ["cod", ...(req.vnpayConfig ? ["vnpay"] : [])]
+      paymentMethods: (req.paymentChannels?.methods || ["cod"]).filter(method => activeChannelIds.includes(method))
     });
   });
 

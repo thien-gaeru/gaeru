@@ -193,10 +193,11 @@ test('P0-3: Hardware guides, policy alignment (7-day 1:1, COD inspection, region
   assert.ok(warRes.answer.includes('1 đổi 1 trong 7 ngày'));
   assert.ok(!warRes.answer.includes('30 ngày'));
 
-  // Regional shipping to Hanoi = 1-2 days + J&T Express included
+  // Regional shipping to Hanoi = 1-2 days + active carriers only
   const hnShip = await generateGaeruAiResponse({ question: 'giao về Hà Nội mấy ngày nhận được', catalog: FULL_CATALOG });
   assert.ok(hnShip.answer.includes('1–2 ngày'));
-  assert.ok(hnShip.answer.includes('J&T Express'));
+  assert.ok(hnShip.answer.includes('Viettel Post'));
+  assert.ok(!hnShip.answer.includes('J&T Express'));
 
   // K9 1 mic vs 2 mic compares K9 variants internally (NOT K9 vs M3 vs G1)
   const k9Cmp = await generateGaeruAiResponse({ question: 'K9 1 mic với 2 mic khác nhau gì', catalog: FULL_CATALOG });

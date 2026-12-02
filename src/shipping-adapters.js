@@ -1,4 +1,3 @@
-const jtVietnam = require('./jt-vietnam');
 const carrierResponse = require('./carrier-response');
 const { readBoundedJson, readBoundedText } = require('./lib/http-response');
 
@@ -325,97 +324,6 @@ function normalizeCarrierStatus(carrierId, rawStatus) {
   }
   return 'pending';
 }
-
-// -----------------------------------------------------------------------------
-// 1. J&T Express Adapter (VIP / OpenAPI)
-// -----------------------------------------------------------------------------
-const jtAdapter = {
-  createDigest: jtVietnam.headerDigest,
-
-  async createWaybill(settings, orderData, options = {}) {
-    const identity = jtVietnam.businessIdentity(settings);
-    const sender = jtVietnam.address({ name: settings.pickupName, mobile: settings.pickupPhone,
-      address: settings.pickupAddress, prov: settings.pickupProvince, area: settings.pickupArea }, 'người gửi');
-    const receiver = jtVietnam.address(orderData.receiver, 'người nhận');
-    const txlogisticId = jtVietnam.text(orderData.carrierOrderNumber || orderData.orderNumber, 'mã đơn hàng', 100);
-    if (!['PP_PM', 'PP_CASH', 'CC_CASH'].includes(settings.payType) || ![1, 6].includes(settings.serviceType)) {
-      throw jtVietnam.fail('Chọn phương thức trả cước và hình thức lấy hàng J&T trước khi tạo vận đơn.', 409);
-    }
-    const weight = Number(orderData.weightGrams) / 1000;
-    const goodsValue = Number(orderData.subtotalVnd);
-    const codMoney = Number(orderData.codAmountVnd);
-    if (!Number.isFinite(weight) || weight < 0.01 || weight > 999 || !Number.isSafeInteger(goodsValue) || goodsValue < 0 || goodsValue > 30000000 || !Number.isSafeInteger(codMoney) || codMoney < 0) {
-      throw jtVietnam.fail('Kiểm tra cân nặng, giá trị hàng hóa và tiền thu hộ J&T; chưa gửi yêu cầu.', 400);
-    }
-    if (!Array.isArray(orderData.items) || !orderData.items.length) throw jtVietnam.fail('J&T cần danh sách hàng hóa thực tế.', 400);
-    const items = orderData.items.map(item => {
-      const quantity = Number(item.quantity), price = Number(item.priceVnd);
-      if (!Number.isSafeInteger(quantity) || quantity < 1 || !Number.isSafeInteger(price) || price < 0) throw jtVietnam.fail('Thông tin hàng hóa J&T chưa hợp lệ.', 400);
-      const itemName = jtVietnam.text([item.productName, item.variantName].filter(Boolean).join(' - '), 'tên hàng hóa', 100);
-      return { itemName, englishName: itemName, number: String(quantity), itemValue: String(price) };
-    });
-    const business = { ...identity, txlogisticId, orderType: 1, selfAddress: 0, serviceType: settings.serviceType,
-      payType: settings.payType, productType: 'EXPRESS', goodsType: 'bm000010', deliveryType: 1,
-      sender, receiver, items, packageInfo: { weight: String(weight) }, isInsured: 0, goodsValue,
-      codMoney: String(codMoney), ...(orderData.note ? { remark: jtVietnam.text(orderData.note, 'ghi chú', 200) } : {}) };
-    const response = await jtVietnam.request(settings, 'create', business, options);
-    jtVietnam.assertOrderEcho(response.data, txlogisticId, { required: true });
-    const trackingNumber = carrierResponse.trackingNumber(response.data?.billCode, 'jt');
-    const fees = [response.data.inquiryFee, response.data.codFee, response.data.insuranceFee];
-    const amounts = fees.map(value => carrierResponse.fee(value));
-    const total = amounts.every(value => value !== null) ? amounts.reduce((sum, value) => sum + value, 0) : null;
-    const shippingFeeVnd = total === null ? null : carrierResponse.fee(total);
-    // Printing is a signed POST operation. Never fabricate an unauthenticated URL.
-    return { success: true, carrierId: 'jt', carrierName: CARRIER_NAMES.jt, trackingNumber,
-      carrierOrderId: txlogisticId, shippingFeeVnd, estimatedDelivery: null, labelUrl: null,
-      rawResponse: { code: response.code, data: { billCode: trackingNumber, txlogisticId, inquiryFee: amounts[0], codFee: amounts[1], insuranceFee: amounts[2] } } };
-  },
-
-  async cancelWaybill(settings, { trackingNumber, carrierOrderId, reason = 'Chủ shop hủy' }, options = {}) {
-    const txlogisticId = jtVietnam.text(carrierOrderId, 'mã đơn hàng của shop', 100);
-    const billCode = carrierResponse.trackingNumber(trackingNumber, 'jt');
-    const response = await jtVietnam.request(settings, 'cancel', { ...jtVietnam.businessIdentity(settings), txlogisticId,
-      billCode, reason: jtVietnam.text(reason, 'lý do hủy', 200) }, options);
-    jtVietnam.assertOrderEcho(response.data, txlogisticId, { required: true });
-    if (response.data.billCode !== undefined && String(response.data.billCode) !== billCode) throw jtVietnam.fail('J&T trả mã vận đơn hủy khác yêu cầu. Đối soát tại hãng.', 502, { ambiguous: true });
-    return { success: true, cancelled: true, message: 'J&T đã xác nhận hủy đúng mã đơn.' };
-  },
-
-  async queryTracking(settings, { trackingNumber, carrierOrderId }, options = {}) {
-    const billCodes = carrierResponse.trackingNumber(trackingNumber, 'jt');
-    const business = { ...jtVietnam.businessIdentity(settings), billCodes,
-      txlogisticId: carrierOrderId ? jtVietnam.text(carrierOrderId, 'mã đơn hàng', 100) : '' };
-    const response = await jtVietnam.request(settings, 'tracking', business, options);
-    const row = Array.isArray(response.data) ? response.data.find(item => String(item?.billCode) === billCodes) : null;
-    if (!row || !Array.isArray(row.details)) throw jtVietnam.fail('J&T chưa trả hành trình khớp mã vận đơn được hỏi.', 502);
-    const details = row.details.filter(item => item && typeof item === 'object').sort((a, b) => String(b.scanTime || '').localeCompare(String(a.scanTime || '')));
-    const latest = details[0] || {};
-    // VN sample uses 100/94 while the same portal FAQ uses 113/112. Until the
-    // contracted status map is accepted, show raw data without auto-settling COD.
-    return { success: true, carrierId: 'jt', trackingNumber: billCodes, carrierStatusRaw: String(latest.scanTypeCode ?? ''),
-      status: 'pending', statusMappingVerified: false, statusDescription: String(latest.desc || latest.scanTypeName || 'Chưa có hành trình'),
-      history: details.map(item => ({ timestamp: item.scanTime || null, status: 'pending', rawStatus: String(item.scanTypeCode ?? ''),
-        location: String(item.scanNetworkName || ''), description: String(item.desc || item.scanTypeName || '') })) };
-  },
-
-  async quoteShippingFee(settings, orderData, options = {}) {
-    const identity = jtVietnam.businessIdentity(settings);
-    const sender = jtVietnam.address({ name: settings.pickupName, mobile: settings.pickupPhone,
-      address: settings.pickupAddress, prov: settings.pickupProvince, area: settings.pickupArea }, 'người gửi');
-    const receiver = jtVietnam.address(orderData.receiver, 'người nhận');
-    const weight = Number(orderData.weightGrams) / 1000;
-    const goodsValue = Number(orderData.totalVnd), codMoney = Number(orderData.codAmountVnd ?? 0);
-    if (!Number.isFinite(weight) || weight < 0.01 || weight > 999 || !Number.isSafeInteger(goodsValue) || goodsValue < 0 || goodsValue > 30000000 || !Number.isSafeInteger(codMoney) || codMoney < 0) throw jtVietnam.fail('Thông tin kiện hàng báo giá J&T chưa hợp lệ.', 400);
-    const location = ({ prov, city, area }) => ({ prov, ...(city ? { city } : {}), area });
-    const response = await jtVietnam.request(settings, 'quote', { ...identity, weight, selfAddress: 0, isInsured: 0,
-      productType: 'EXPRESS', goodsType: 'bm000010', goodsValue, codMoney: String(codMoney),
-      sender: location(sender), receiver: location(receiver) }, options);
-    const fees = [response.data?.price, response.data?.codFee, response.data?.insuranceFee].map(value => carrierResponse.fee(value, { required: true }));
-    return { success: true, carrierId: 'jt', carrierName: CARRIER_NAMES.jt,
-      feeVnd: carrierResponse.fee(fees.reduce((sum, value) => sum + value, 0), { required: true }),
-      estimatedDays: null, carrierService: 'J&T EXPRESS' };
-  }
-};
 
 // -----------------------------------------------------------------------------
 // 2. Viettel Post Adapter
@@ -878,13 +786,12 @@ const spxAdapter = {
 };
 
 const adapters = {
-  jt: jtAdapter,
   viettel: viettelAdapter,
   spx: spxAdapter
 };
 
 function getAdapter(carrierId) {
-  const adapter = adapters[carrierId];
+  const adapter = Object.hasOwn(adapters, carrierId) && adapters[carrierId];
   if (!adapter) throw fail(`Chưa hỗ trợ adapter cho hãng vận chuyển: ${carrierId}`, 400);
   return adapter;
 }
@@ -900,7 +807,6 @@ module.exports = {
   computeCarrierShipmentPricing,
   getAdapter,
   adapters,
-  jtAdapter,
   viettelAdapter,
   spxAdapter,
   viettelTokenCache,

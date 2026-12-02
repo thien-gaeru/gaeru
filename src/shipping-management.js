@@ -464,6 +464,7 @@ async function cancelWaybill(pool, config, { orderId, reason = 'Chủ shop hủy
     if (s.status === 'cancel_reconciliation_required') {
       throw fail('Vận đơn đang có xung đột trạng thái hủy/giao hàng; cần đối soát thủ công trên hệ thống hãng.', 409);
     }
+    getAdapter(s.carrier_id);
     const carrierRecord = await readRecord(client, config, 'shipping_' + s.carrier_id);
     const updated = (await client.query(
       `UPDATE carrier_shipments
@@ -1497,7 +1498,7 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
 }
 
 async function handleCarrierWebhook(pool, config, carrierId, payload, { headers = {}, rawBody = null, actor = { username: 'carrier_webhook', source: 'webhook' } } = {}) {
-  if (carrierId === 'jt') throw fail('Webhook J&T Việt Nam chưa được nghiệm thu chữ ký và bảng trạng thái. Không tự cập nhật đơn hàng.', 501);
+  getAdapter(carrierId);
   // Never accept public delivery/payment changes without a configured credential.
   {
     const carrierRecord = await readRecord(pool, config, 'shipping_' + carrierId, { strict: true });
@@ -1578,12 +1579,6 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     webhookDesc = vtp.NOTE || vtp.STATUS_NAME || webhookDesc;
     providerEventId = vtp.EVENT_ID || vtp.event_id || payload.event_id || null;
     rawEventTime = vtp.ORDER_STATUSDATE || vtp.DATE || vtp.timestamp || payload.timestamp || null;
-  } else if (carrierId === 'jt') {
-    trackingNumber = payload.billcode || payload.mailno;
-    carrierOrderId = payload.txlogisticid;
-    rawStatus = payload.scantype || payload.status;
-    providerEventId = payload.event_id || payload.id || null;
-    rawEventTime = payload.scantime || payload.timestamp || null;
   } else if (carrierId === 'spx') {
     trackingNumber = payload.tracking_number;
     rawStatus = payload.status;
@@ -1872,7 +1867,7 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
           throw fail('Tham số forceRetry đã bị vô hiệu hóa để bảo vệ đối soát vận đơn. Chỉ chủ doanh nghiệp được mở khóa qua quy trình đối soát có xác thực mật khẩu.', 403);
         }
         const { carrierId, autoShip } = z.object({
-          carrierId: z.enum(['viettel', 'jt', 'spx']).optional(),
+          carrierId: z.enum(['viettel', 'spx']).optional(),
           autoShip: z.boolean().optional()
         }).parse(req.body || {});
 
@@ -2123,7 +2118,7 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
     rateLimit({ ...require('./security-hardening').sharedStore(pool, config, 'shipping-webhook'), windowMs: 60000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false }),
     async (req, res, next) => {
       try {
-        const carrierId = z.enum(['viettel', 'jt', 'spx']).parse(req.params.carrier);
+        const carrierId = z.enum(['viettel', 'spx']).parse(req.params.carrier);
         const result = await handleCarrierWebhook(pool, config, carrierId, req.body || {}, {
           headers: req.headers,
           rawBody: req.rawBody,
@@ -2142,7 +2137,7 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
     async (req, res, next) => {
       try {
         const schema = z.object({
-          carrierId: z.enum(['viettel', 'jt', 'spx']).optional(),
+          carrierId: z.enum(['viettel', 'spx']).optional(),
           city: z.string().trim().min(1).max(120),
           district: z.string().trim().max(120).optional(),
           address: z.string().trim().max(500).optional(),

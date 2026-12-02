@@ -677,26 +677,26 @@ restore_media_code() {
   # Resolve/install dependencies before stopping the app or overwriting code.
   # A network/npm failure therefore leaves the running release untouched.
   /usr/local/sbin/ubuntu-mount.sh
-  local chroot_dir lock_sha="" stamp_file stage_dir=""
+  local chroot_dir lock_sha="" stage_dir=""
   chroot_dir=$(resolve_chroot)
   local package_dir="${tmp_dir}/packages"
   mkdir "$package_dir"
   tar -xzf "$archive" -C "$package_dir" --no-same-owner --no-same-permissions \
     userdata/storage/apps/gaeru/package.json userdata/storage/apps/gaeru/package-lock.json
   lock_sha=$(sha256sum "$package_dir/userdata/storage/apps/gaeru/package-lock.json" | awk '{print $1}')
-  stamp_file="/userdata/storage/apps/gaeru/node_modules/.gaeru-lock-sha256"
-  if [ ! -d /userdata/storage/apps/gaeru/node_modules/express ] || [ ! -f "$stamp_file" ] || [ "$(cat "$stamp_file" 2>/dev/null || true)" != "$lock_sha" ]; then
-    stage_dir=$(mktemp -d /userdata/storage/apps/.gaeru-npm-stage.XXXXXX)
-    GAERU_TMP_CLEANUP_DIRS+=("$stage_dir")
-    cp "$package_dir/userdata/storage/apps/gaeru/package.json" "$package_dir/userdata/storage/apps/gaeru/package-lock.json" "$stage_dir/"
-    chown -R 33:33 "$stage_dir"
-    local chroot_stage="${stage_dir#/userdata}"
-    say "Staging ARM64 Node.js production dependencies (npm ci --omit=dev) matching package-lock.json..."
-    env -u LD_PRELOAD chroot "$chroot_dir" runuser -u www-data -- /usr/bin/env -u LANGUAGE HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
-      bash -euo pipefail -c "cd '$chroot_stage' && npm ci --omit=dev --ignore-scripts --no-audit --no-fund && node -e \"require('express'); require('pg');\""
-    printf '%s\n' "$lock_sha" > "$stage_dir/node_modules/.gaeru-lock-sha256"
-    chown 33:33 "$stage_dir/node_modules/.gaeru-lock-sha256"
-  fi
+  # Restore can target older releases or an incomplete installation. Stage a new
+  # production-only tree rather than trusting the dependency tree being replaced.
+  stage_dir=$(mktemp -d /userdata/storage/apps/.gaeru-npm-stage.XXXXXX)
+  GAERU_TMP_CLEANUP_DIRS+=("$stage_dir")
+  cp "$package_dir/userdata/storage/apps/gaeru/package.json" "$package_dir/userdata/storage/apps/gaeru/package-lock.json" "$stage_dir/"
+  : > "$stage_dir/.npm-global-empty"
+  chown -R 33:33 "$stage_dir"
+  local chroot_stage="${stage_dir#/userdata}"
+  say "Staging ARM64 Node.js production dependencies (npm ci --omit=dev) matching package-lock.json..."
+  env -u LD_PRELOAD chroot "$chroot_dir" runuser -u www-data -- /usr/bin/env -i LANG=C.UTF-8 HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+    bash -euo pipefail -c 'cd "$1" && npm ci --omit=dev --ignore-scripts --userconfig=/dev/null --globalconfig="$1/.npm-global-empty" --no-audit --no-fund && node -e "require(\"express\"); require(\"pg\");"' _ "$chroot_stage"
+  printf '%s\n' "$lock_sha" > "$stage_dir/node_modules/.gaeru-lock-sha256"
+  chown 33:33 "$stage_dir/node_modules/.gaeru-lock-sha256"
   if initctl status node-app APP=gaeru 2>/dev/null | grep -q 'start/running'; then
     RESTART_ON_EXIT=1
   fi

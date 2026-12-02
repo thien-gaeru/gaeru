@@ -453,11 +453,12 @@ function publishCareEvent(careId, event, data) {
 function publishChatEvent(threadId, event, data) {
   defaultHub.publish('shopping_chat:' + threadId, event, data);
   const safeAdminPayload = { threadId, ...redactAdminBroadcastPayload(data) };
+  if (event === 'chat:update') {
+    defaultHub.publish('admin', 'chat:update', { ...safeAdminPayload, type: 'chat:update' });
+    return;
+  }
   defaultHub.publish('admin', 'chat:message', safeAdminPayload);
   defaultHub.publish('admin', 'shopping_chat:message', safeAdminPayload);
-  if (event === 'chat:update') {
-    defaultHub.publish('admin', 'chat:update', safeAdminPayload);
-  }
 }
 
 // Danh sách client đang kết nối kênh Realtime Cache / Data SSE (/api/realtime)

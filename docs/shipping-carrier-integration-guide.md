@@ -1,6 +1,6 @@
 # Vận chuyển: ranh giới phần mềm và nghiệm thu đối tác
 
-Các adapter J&T, Viettel Post, GHN, GHTK và SPX có kiểm thử bằng phản hồi giả lập. Các bài này không tạo vận đơn thật, không xác nhận tài khoản được hãng cấp quyền, endpoint đúng gói dịch vụ, nhãn in hợp lệ hoặc phí thực tế. Không gọi đây là nghiệm thu đối tác.
+Các adapter Viettel Post và SPX có kiểm thử bằng phản hồi giả lập. Các bài này không tạo vận đơn thật, không xác nhận tài khoản được hãng cấp quyền, endpoint đúng gói dịch vụ, nhãn in hợp lệ hoặc phí thực tế. Không gọi đây là nghiệm thu đối tác.
 
 ## Tạo vận đơn và chống gửi lặp
 

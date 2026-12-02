@@ -498,10 +498,18 @@
     feedback.innerHTML = `<span style="color:#2563eb;">⏳ Đang phân giải mã [${escape(code)}]...</span>`;
 
     try {
-      // In packing tab with an active order loaded: treat scan as packing item
+      // In packing tab with an active order loaded: treat scan as packing item unless scanning the next order code
       if (state.activeTab === "packing" && state.currentOrder && state.verificationStatus !== "dispatched") {
-        await verifyPackScan(code);
-        return;
+        const upperCode = String(code || "").trim().toUpperCase();
+        const matchesChecklistItem = (state.currentChecklist || []).some(it =>
+          String(it.sku || "").trim().toUpperCase() === upperCode ||
+          (it.barcode && String(it.barcode).trim().toUpperCase() === upperCode)
+        );
+        const looksLikeOrderCode = /^GR-\d{8}-/i.test(upperCode);
+        if (matchesChecklistItem || !looksLikeOrderCode) {
+          await verifyPackScan(code);
+          return;
+        }
       }
 
       const canWriteScan = window.GAERUAdmin.can("inventory.write") || window.GAERUAdmin.can("orders.write");
@@ -737,6 +745,12 @@
     }
 
     const isAllScanned = state.currentChecklist.every(it => it.scannedQuantity >= it.requiredQuantity);
+    const progEl = viewPanel.querySelector("#pack-progress-text");
+    if (progEl) {
+      const totalReq = state.currentChecklist.reduce((s, it) => s + Number(it.requiredQuantity || 0), 0);
+      const totalScan = state.currentChecklist.reduce((s, it) => s + Math.min(Number(it.scannedQuantity || 0), Number(it.requiredQuantity || 0)), 0);
+      progEl.textContent = `${totalScan} / ${totalReq} món`;
+    }
 
     badge.innerHTML = state.verificationStatus === "dispatched"
       ? `<span style="background:#f3e8ff; color:#7e22ce; font-weight:700; font-size:13px; padding:4px 10px; border-radius:6px;">🚀 ĐÃ XUẤT KHO</span>`
@@ -1101,7 +1115,7 @@
   async function loadWarehouses() {
     try {
       const res = await window.GAERUAdmin.request(`/api/gaeru_ceo/warehouses`);
-      const whList = Array.isArray(res) ? res : res.warehouses || [];
+      const whList = (Array.isArray(res) ? res : res.warehouses || []).filter(w => w.active !== false);
       state.warehouses = whList;
       const opts = whList.map(w => `<option value="${escape(w.id)}">${escape(w.name)} (${escape(w.code)})</option>`).join("");
       const inSel = viewPanel.querySelector("#inbound-warehouse-select");

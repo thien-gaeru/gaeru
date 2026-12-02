@@ -285,7 +285,7 @@ async function loadLiveSiteFacts(pool, config = null) {
       const connMap = new Map(payConnRes.rows.map(r => [String(r.channel_id || ''), Boolean(r.enabled)]));
       const list = [];
       if (connMap.get('cod') !== false) list.push('cod');
-      for (const id of ['bank_transfer', 'vnpay', 'momo', 'zalopay']) {
+      for (const id of ['bank_transfer', 'momo']) {
         if (connMap.get(id) === true) list.push(id);
       }
       if (list.length > 0) resolvedPayMethods = list;

@@ -1,13 +1,13 @@
 # Tạo và xác minh thanh toán
 
-MoMo và ZaloPay tạo phiên ở máy chủ qua API chính thức. Checkout chỉ trả URL do nhà cung cấp gửi về sau khi xác nhận mã kết quả, merchant/request/số tiền khi có trường đối chiếu và host thanh toán được cho phép. Không tự ghép URL thay cho phiên thanh toán.
+MoMo tạo phiên ở máy chủ qua API chính thức. Checkout chỉ trả URL do nhà cung cấp gửi về sau khi xác nhận mã kết quả, merchant/request/số tiền khi có trường đối chiếu và host thanh toán được cho phép. Không tự ghép URL thay cho phiên thanh toán.
 
 ## Cấu hình và các kênh khả dụng
 
 - COD và chuyển khoản ngân hàng kiểm tra cấu hình tại chỗ; không gọi đây là xác minh tài khoản ngân hàng hoặc kết nối với hãng vận chuyển. Chuyển khoản cần chủ doanh nghiệp đối soát trước khi ghi nhận đã thu tiền.
-- VNPAY giữ luồng URL thanh toán có chữ ký và IPN. HTTP 200 của trang công khai chỉ chứng minh nhận được phản hồi HTTP, không xác thực merchant hoặc khóa.
+- VNPAY đã ngừng nhận giao dịch mới. IPN đã ký và trang kết quả chỉ phục vụ giao dịch đã phát sinh.
 - MoMo dùng POST `/v2/gateway/api/create` (`captureWallet` mặc định hoặc `payWithMethod` All-in-One), truy vấn `/v2/gateway/api/query`, hoàn tiền `/v2/gateway/api/refund`, tra cứu hoàn tiền `/v2/gateway/api/refund/query`, thông báo JSON có chữ ký đầy đủ 13 trường; xác nhận IPN khớp đơn bằng HTTP 204.
-- ZaloPay dùng POST `/v2/create`, truy vấn `/v2/query`, callback JSON có MAC và merchant khớp. `app_trans_id` lấy ngày theo múi giờ Việt Nam, được giữ trong payment attempt và dùng lại khi truy vấn/callback.
+- ZaloPay đã ngừng tạo phiên. Truy vấn và callback đã xác thực chỉ phục vụ đối soát giao dịch cũ. `app_trans_id` lấy ngày theo múi giờ Việt Nam, được giữ trong payment attempt và dùng lại khi truy vấn/callback.
 
 Khóa được lưu mã hóa trong cấu hình chủ hiện có. Không có biến môi trường mới để nhập khóa vào mã nguồn. Trên production không cho bật cấu hình sandbox. Không tự bật nhận đơn hoặc kênh thanh toán khi khởi động.
 

@@ -60,7 +60,8 @@ test('linear gateway reference validation preserves existing single-character, r
   assert.equal(calls,3,'invalid references are rejected before the provider boundary');
 });
 
-test('J&T Vietnam public signature contract uses binary MD5 bytes before Base64', () => {
-  const { jtAdapter } = require('../src/shipping-adapters');
-  assert.equal(jtAdapter.createDigest('a', 'bc'), 'kAFQmDzST7DWlj99KOF/cg==');
+test('retired J&T provider has no registered adapter or signing module', () => {
+  const { getAdapter } = require('../src/shipping-adapters');
+  assert.throws(() => getAdapter('jt'), { status: 400 });
+  assert.throws(() => require.resolve('../src/jt-vietnam'), { code: 'MODULE_NOT_FOUND' });
 });

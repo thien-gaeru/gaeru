@@ -17,6 +17,7 @@ const channels=Object.freeze({
  zalopay:{id:'zalopay',configId:'payment_zalopay',name:'Ví điện tử ZaloPay',prepaid:true}
 });
 const channelIds=Object.keys(channels);
+const activeChannelIds=Object.freeze(['cod','bank_transfer','momo']);
 const prepaidChannelIds=channelIds.filter(id=>channels[id].prepaid);
 const fail=(message,status=409)=>Object.assign(Error(message),{status});
 
@@ -561,15 +562,14 @@ async function recordGatewayEvidence(client,id,version,{method='signed_callback'
 }
 async function getCheckoutPaymentChannels(pool,config={},fallbackVnpay=null){
  const storedVnpay=await readChannelRecord(pool,config,'vnpay');
- const vnpayConfig=storedVnpay.version?await getVnpay(pool,config):(await getVnpay(pool,config))||fallbackVnpay||null;
  const callbackVnpay=await getVnpay(pool,config,{forCallback:true});
  const methods=[],configs={},callbackConfigs={},versions={};let bankTransfer=null,cod=null,momo=null;
  for(const id of channelIds){
   const record=await readChannelRecord(pool,config,id);versions[id]=record.version;
   if(id==='vnpay'){const callback=storedVnpay.version?callbackVnpay:callbackVnpay||fallbackVnpay;if(callback)callbackConfigs.vnpay=callback;}
   else if(isChannelConfigured(id,record,null))callbackConfigs[id]=record.data;
-  if(!availability(id,record,vnpayConfig,config).checkoutReady)continue;
-  methods.push(id);configs[id]=id==='vnpay'?vnpayConfig:record.data;
+  if(!activeChannelIds.includes(id)||!availability(id,record,null,config).checkoutReady)continue;
+  methods.push(id);configs[id]=record.data;
   if(id==='bank_transfer')bankTransfer=formatBankTransferInstructions(record.data);
   if(id==='cod')cod={maxAmountVnd:Number(record.data.maxAmountVnd||50000000),instructions:String(record.data.instructions||'')};
   if(id==='momo')momo={requestType:momoProtocol.normalizeRequestType(record.data.requestType),minAmountVnd:momoProtocol.MIN_AMOUNT,maxAmountVnd:momoProtocol.MAX_AMOUNT,cardMinAmountVnd:momoProtocol.ATM_MIN_AMOUNT};
@@ -632,14 +632,13 @@ async function verifyAndRecordPayment(pool,config,id,version,{fetcher,actor}={})
 
 async function listPaymentChannels(pool,config){
  const rows=(await pool.query('SELECT channel_id,config_version,verified_at,enabled,last_method,last_checked_at,reachable,verification_scope FROM payment_channel_connections')).rows;
- const vnpayConfig=await getVnpay(pool,config);
  const items=[];
- for(const id of channelIds){
+ for(const id of activeChannelIds){
   const meta=channels[id];
   const record=await readChannelRecord(pool,config,id);
   const row=rows.find(r=>r.channel_id===id);
   const current=row?.config_version===record.version;const verified=Boolean(row?.verified_at)&&current&&authenticatedProof(row.last_method,row.verification_scope);
-  const state=availability(id,record,vnpayConfig,config);const enabled=state.enabled;
+  const state=availability(id,record,null,config);const enabled=state.enabled;
   items.push({
    id,
    configId:meta.configId,
@@ -649,7 +648,7 @@ async function listPaymentChannels(pool,config){
    verified,
    verifiedAt:verified?row.verified_at:null,
    enabled,
-   configured:isChannelConfigured(id,record,vnpayConfig),
+   configured:isChannelConfigured(id,record,null),
    environment:record.data.environment||null,
    ...(id==='momo'?{requestType:momoProtocol.normalizeRequestType(record.data.requestType)}:{}),
     ...state,method:current?row.last_method:null,checkedAt:current?row.last_checked_at:null,reachable:current?row.reachable:null,verificationScope:verified?row.verification_scope:null,callbackVerified:verified&&row.last_method==='signed_callback'
@@ -659,12 +658,8 @@ async function listPaymentChannels(pool,config){
  return {
   channels:items,
   callbacks:{
-   vnpayReturn:new URL('/api/payments/vnpay/return',baseUrl).toString(),
-   vnpayIpn:new URL('/api/payments/vnpay/ipn',baseUrl).toString(),
    momoReturn:new URL('/api/payments/momo/return',baseUrl).toString(),
    momoIpn:new URL('/api/payments/momo/ipn',baseUrl).toString(),
-   zalopayReturn:new URL('/api/payments/zalopay/return',baseUrl).toString(),
-   zalopayIpn:new URL('/api/payments/zalopay/ipn',baseUrl).toString(),
    bankTransferWebhook:new URL('/api/payments/bank_transfer/webhook',baseUrl).toString()
   }
  };
@@ -672,7 +667,7 @@ async function listPaymentChannels(pool,config){
 
 function createPaymentAdmin(pool,config,{fetcher,finance}={}){
  const router=Router();
- const channelEnum=z.enum(['cod','bank_transfer','vnpay','momo','zalopay']);
+ const channelEnum=z.enum(activeChannelIds);
  router.use('/owner/payments',(req,res,next)=>req.admin?.role==='owner'&&req.admin?.source==='bootstrap'?next():res.status(403).json({error:'Chỉ chủ doanh nghiệp được thiết lập kênh thanh toán.'}));
  router.get('/owner/payments',async(_req,res,next)=>{
   try{
@@ -830,6 +825,7 @@ function createPaymentAdmin(pool,config,{fetcher,finance}={}){
 }
 
 module.exports={
+ activeChannelIds,
  channels,
  channelIds,
  prepaidChannelIds,

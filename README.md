@@ -8,7 +8,7 @@ Cửa hàng GAERU độc lập chạy bằng Node.js, Express và PostgreSQL th�
 
 - Cửa hàng công khai: trang chủ, danh mục, tìm kiếm, chi tiết sản phẩm, giỏ hàng và đặt hàng.
 - Giỏ hàng lưu trên trình duyệt; giá, phiên bản và tồn kho được đọc từ PostgreSQL.
-- Checkout có COD, chuyển khoản đối soát bởi chủ, VNPAY và client tạo phiên MoMo/ZaloPay phía máy chủ. Chỉ dùng URL thanh toán do provider trả về; callback được kiểm tra riêng. Xem [luồng thanh toán và ý nghĩa xác minh](docs/payment-providers.md). Kiểm thử provider hiện dùng mô phỏng; cần nghiệm thu merchant sandbox trước production. Phí giao hàng theo tỉnh/thành được áp dụng phía server.
+- Checkout có COD, chuyển khoản VietQR và phiên thanh toán MoMo do phía máy chủ tạo. Chỉ dùng URL thanh toán do provider trả về; callback được kiểm tra riêng. Xem [luồng thanh toán và ý nghĩa xác minh](docs/payment-providers.md). Kiểm thử provider hiện dùng mô phỏng; cần nghiệm thu merchant sandbox trước production. Phí giao hàng theo tỉnh/thành được áp dụng phía server.
 - Khu vực `/gaeru_ceo`: quản lý sản phẩm, phiên bản/SKU, giá, tồn kho; dashboard có số đơn cần xử lý, đơn chờ thanh toán và cảnh báo tồn thấp; tra cứu/lọc/phân trang lịch sử đơn, cập nhật trạng thái và cấu hình phí giao hàng theo tỉnh/thành.
 - Đăng nhập quản trị bằng mật khẩu băm; phiên lưu trong PostgreSQL, có CSRF token, giới hạn đăng nhập và giới hạn đặt hàng.
 - Khách hàng có thể đăng ký/đăng nhập bằng email và mật khẩu, lưu số điện thoại liên hệ; tài khoản chưa xác minh vẫn đăng nhập và mua hàng bình thường. Trong tài khoản, khách có thể yêu cầu gửi email xác minh với liên kết dùng một lần (hiệu lực 30 phút); trạng thái chưa xác minh biến mất sau khi xác nhận. Khôi phục mật khẩu đối chiếu email và số điện thoại rồi gửi liên kết dùng một lần qua email (hiệu lực 30 phút).
@@ -23,7 +23,7 @@ Mở `/gaeru_ceo` và đăng nhập bằng tài khoản đã cấu hình trên m
 - **Bảo toàn danh mục:** muốn ẩn hoặc xóa phiên bản đang bán cuối cùng, phải tạm ẩn sản phẩm trước. Phiên bản đã có trong đơn hàng được giữ lại để bảo toàn lịch sử; có thể tạm ẩn thay cho xóa.
 - **Đơn hàng:** kết hợp tìm kiếm, trạng thái xử lý, trạng thái thanh toán và phương thức thanh toán; mở chi tiết để xem liên hệ, địa chỉ, sản phẩm và tổng tiền. Phân trang giữ nguyên các bộ lọc đang chọn.
 - **Xử lý đơn:** giao diện chỉ cung cấp trạng thái hiện tại và các bước tiếp theo hợp lệ. COD chỉ được ghi nhận đã thu tiền khi hoàn tất giao hàng. Hủy đơn chưa thanh toán sẽ hoàn lại tồn kho một lần.
-- **Đối soát thanh toán:** trạng thái thanh toán trực tuyến (VNPAY, MoMo, ZaloPay) được cập nhật từ cổng thanh toán, không sửa thủ công. Đơn đã thanh toán không được chuyển về chưa thanh toán hoặc đổi phí giao hàng; cần xử lý hoàn tiền riêng trước khi hủy. Phí của phiên thanh toán đã tạo cũng được khóa.
+- **Đối soát thanh toán:** trạng thái thanh toán trực tuyến được cập nhật từ phản hồi đã xác thực. Đối soát thủ công theo chứng từ qua chức năng dành cho chủ doanh nghiệp. Đơn đã thanh toán không được chuyển về chưa thanh toán hoặc đổi phí giao hàng; cần xử lý hoàn tiền riêng trước khi hủy. Phí của phiên thanh toán đã tạo cũng được khóa.
 
 ## Yêu cầu
 
@@ -48,7 +48,7 @@ Lệnh cuối tạo giá trị ngẫu nhiên để đặt vào `SESSION_SECRET`.
 - `PGSSL=require` nếu dịch vụ PostgreSQL yêu cầu TLS có xác minh chứng chỉ (mặc định kích hoạt bộ mã hóa hiện đại và tự động đàm phán nâng cấp lên TLS 1.3 mới nhất, baseline tối thiểu TLS 1.2; có thể đặt `PGSSL_MIN_VERSION=TLSv1.3` để bắt buộc); nếu kết nối nội bộ không mã hóa, giữ `disable`.
 - `STORE_ORDERS_ENABLED=false` giữ checkout khóa theo mặc định. Chỉ bật thành `true` sau khi xác định và hoàn tất nghĩa vụ pháp lý hiện hành, xác minh chính sách/thông tin website khớp vận hành production, và kiểm thử end-to-end các phương thức thanh toán thật.
 - Để bật xác minh email và khôi phục mật khẩu khách hàng, cấu hình `PUBLIC_BASE_URL` (HTTPS origin) cùng `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` trong secrets của máy chủ. Nếu chưa cấu hình SMTP, khách vẫn đăng ký/đăng nhập và mua hàng được nhưng yêu cầu gửi email sẽ báo dịch vụ chưa sẵn sàng.
-- Để bật VNPAY, đặt đủ `PUBLIC_BASE_URL` (HTTPS), `VNPAY_TMN_CODE`, `VNPAY_HASH_SECRET` và `VNPAY_PAYMENT_URL` trong secrets của máy chủ. Phải khai báo rõ URL sandbox hoặc production do VNPAY cấp; ứng dụng không tự chọn sandbox hay production. Cấu hình URL IPN trên merchant portal thành `https://<domain>/api/payments/vnpay/ipn`; Return URL được tạo tự động.
+- VNPAY và ZaloPay đã ngừng tạo giao dịch mới. Khóa của các giao dịch cũ chỉ được giữ khi cần xác minh thông báo đối soát trong thời gian còn xử lý các đơn đã phát sinh.
 
 Khởi tạo schema và catalog nháp, rồi chạy ứng dụng:
 
@@ -89,7 +89,6 @@ Render Free phù hợp cho bản xem thử, không phải dữ liệu cửa hàn
 ## Giới hạn hiện tại
 
 - Checkout bị khóa theo mặc định bằng `STORE_ORDERS_ENABLED=false`; API cũng từ chối tạo đơn khi cờ này tắt. Việc bật cờ không thay thế thủ tục pháp lý áp dụng hay rà soát pháp lý.
-- VNPAY đã có luồng tạo giao dịch, xác minh chữ ký/IPN và cập nhật thanh toán idempotent; cần thông số merchant sandbox để kiểm thử thực tế trước khi production. Không nhập secret vào Git, chat hoặc giao diện quản trị.
 - Giá, phiên bản, tồn kho, bảng phí giao hàng theo tỉnh/thành và thông tin nhận chuyển khoản cần được xác minh/cập nhật qua `/gaeru_ceo`. Phí theo tỉnh được đọc và áp dụng tại máy chủ; checkout chỉ mở khi có ít nhất một mức phí hợp lệ.
 - Upload ảnh được lưu trên ổ đĩa cục bộ; Render Free không giữ ảnh tải lên sau khi dịch vụ khởi động lại hoặc triển khai lại.
 # Tài khoản và mua hàng
@@ -104,7 +103,7 @@ Tài khoản chủ (`owner`, nguồn `bootstrap`) có mục **Quản trị tối
 
 Để tạo tài khoản chủ `gaeru` trên máy tính: cài Node.js 26 LTS và `npm ci`, chạy `npm run owner:setup -- gaeru`, tự nhập mật khẩu hai lần trong terminal. Mật khẩu không hiển thị và không lưu nguyên văn; công cụ ghi bcrypt hash cùng khóa phiên vào `.env.local-owner` (đã loại khỏi Git). Nếu đã có tài khoản, công cụ yêu cầu nhập `THAY DOI` trước khi ghi thay thế. Cấu hình `.env` của hosting không bị thay đổi.
 
-Chạy `npm run dev:local`, mở `http://127.0.0.1:3000/gaeru_ceo` và đăng nhập. Dữ liệu PostgreSQL nhúng lưu ở `.local-data/`, không bị mất khi dừng và mở lại; có thể đặt `LOCAL_PORT` nếu cổng 3000 bận. Bản cục bộ chỉ lắng nghe trên `127.0.0.1`, không nhận đơn, không gọi VNPAY hoặc SMTP, không thêm dữ liệu kinh doanh giả. Phiên đăng nhập cục bộ dùng bộ nhớ và kết thúc khi khởi động lại. Bản này dùng cho thiết lập/thử nghiệm cá nhân, chưa thay thế hosting production/PostgreSQL nhiều kết nối. Dừng bằng Ctrl+C; sao lưu `.local-data/` khi ứng dụng đã dừng. Không chia sẻ `.env.local-owner` hoặc thư mục dữ liệu.
+Chạy `npm run dev:local`, mở `http://127.0.0.1:3000/gaeru_ceo` và đăng nhập. Dữ liệu PostgreSQL nhúng lưu ở `.local-data/`, không bị mất khi dừng và mở lại; có thể đặt `LOCAL_PORT` nếu cổng 3000 bận. Bản cục bộ chỉ lắng nghe trên `127.0.0.1`, không nhận đơn, không gọi cổng thanh toán hoặc SMTP, không thêm dữ liệu kinh doanh giả. Phiên đăng nhập cục bộ dùng bộ nhớ và kết thúc khi khởi động lại. Bản này dùng cho thiết lập/thử nghiệm cá nhân, chưa thay thế hosting production/PostgreSQL nhiều kết nối. Dừng bằng Ctrl+C; sao lưu `.local-data/` khi ứng dụng đã dừng. Không chia sẻ `.env.local-owner` hoặc thư mục dữ liệu.
 
 Logo thương hiệu dùng chung: `assets/brand/gaeru-logo.png`, chuyển định dạng từ ảnh thương hiệu do chủ dự án cung cấp, giữ nguyên nội dung và nền trắng 375 × 375. `brand.css` điều chỉnh vùng hiển thị bằng CSS cho header, footer, trang cửa hàng, CARE+ và quản trị; không thay đổi tệp gốc bằng thao tác tạo ảnh. Các trang HTML dùng cùng PNG làm favicon. Khi thay logo, cập nhật tài nguyên dùng chung này và kiểm tra các kích thước hiển thị tương ứng.
 
@@ -128,7 +127,7 @@ Trang tài khoản hỗ trợ cập nhật họ tên/số điện thoại, sửa
 
 Migration `customer-experience.sql` bổ sung sổ địa chỉ riêng cho từng khách (tối đa 20), địa chỉ mặc định và liên kết đơn mới với tài khoản đang đăng nhập. Chạy `npm run db:migrate` trước khi dùng bản này. Trang tài khoản cho phép thêm/xóa/chọn địa chỉ mặc định và xem đơn mới; checkout tự điền thông tin khách, chọn địa chỉ đã lưu, vẫn cho nhập địa chỉ khác. Đơn khách vãng lai và đơn lịch sử không tự gắn bằng email để tránh lộ dữ liệu. Tỉnh/thành phải khớp vùng giao hàng được cấu hình; địa chỉ ngoài vùng yêu cầu chọn lại tỉnh/thành.
 
-Nhà cung cấp được chọn: VNPAY, Viettel Post, J&T Express và Shopee Express (SPX). VNPAY có ký URL và kiểm tra IPN tại máy chủ; các kịch bản kiểm thử phần mềm không thay thế giao dịch merchant Sandbox thật và nghiệm thu callback trước khi dùng production. Mã nguồn vận chuyển có adapter tạo/hủy vận đơn, xử lý callback và lấy thông tin nhãn; các kiểm thử bằng phản hồi giả lập chưa xác nhận quyền tài khoản, vận đơn, nhãn in hoặc phí thực tế của hãng. Yêu cầu tạo vận đơn chưa rõ kết quả giữ khóa để chủ đối soát trước khi gửi lại. Báo giá chỉ ghi nhận là cước thời gian thực khi nhận phản hồi hợp lệ; SPX hiện dùng bảng phí website. Xem [ranh giới phần mềm và nghiệm thu đối tác](docs/shipping-carrier-integration-guide.md) trước khi bật từng hãng. Không nhập khóa bí mật vào Git hoặc chat; quản lý qua cổng cấu hình riêng `/gaeru_ceo`. Tham khảo cổng chính thức: https://open.jtexpress.vn/ và https://partner2.viettelpost.vn/document/detail-instructions.
+Vận chuyển đang hỗ trợ Viettel Post và Shopee Express (SPX). J&T đã ngừng kết nối tự động và các vận đơn lịch sử vẫn được lưu để đối chiếu. Các ca mô phỏng không thay thế nghiệm thu đối tác. [Hướng dẫn tích hợp vận chuyển](docs/shipping-carrier-integration-guide.md)
 
 
 Migration chuẩn bổ sung các bài ngày 17/11 còn thiếu và giữ nguyên nội dung, ảnh, trạng thái đã biên tập. Công cụ `node scripts/publish-10-new-articles.js --assets-only` chỉ dựng tài nguyên. Chạy có DATABASE_URL và bỏ cờ này để xuất bản có kiểm tra kết quả.
