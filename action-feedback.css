@@ -256,6 +256,12 @@ input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="
   box-sizing: border-box;
   animation: gaeru-modal-fade .2s ease-out;
 }
+
+.gaeru-modal-backdrop--clear {
+  background: rgba(15, 23, 42, 0.25) !important;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 /* Legacy iOS < 15.4 <dialog> polyfill styling */
 .gaeru-dialog-polyfill-backdrop {
   position: fixed;

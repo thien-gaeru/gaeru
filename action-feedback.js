@@ -417,6 +417,7 @@
     return item;
   }
 
+  let modalSequence = 0;
   function showModal(opts = {}) {
     return new Promise(resolve => {
       if (typeof document === 'undefined' || !document.body) {
@@ -451,10 +452,14 @@
       }
 
       const backdrop = document.createElement('div');
-      backdrop.className = 'gaeru-modal-backdrop gaeru-center-popup';
+      backdrop.className = 'gaeru-modal-backdrop gaeru-center-popup' + (opts.keepBackgroundVisible ? ' gaeru-modal-backdrop--clear' : '');
+      const titleId = 'gaeru-modal-title-' + ++modalSequence;
+      const messageId = 'gaeru-modal-message-' + modalSequence;
       backdrop.setAttribute('open', '');
       backdrop.setAttribute('role', 'dialog');
       backdrop.setAttribute('aria-modal', 'true');
+      backdrop.setAttribute('aria-labelledby', titleId);
+      backdrop.setAttribute('aria-describedby', messageId);
 
       const card = document.createElement('div');
       card.className = 'gaeru-modal-card gaeru-modal-' + type + (danger ? ' is-danger-card' : '');
@@ -463,7 +468,9 @@
       let inputSection = '';
       if (mode === 'prompt') {
         const inputType = isPassword ? 'password' : 'text';
-        inputSection = `<div class="gaeru-modal-input-wrap"><input class="gaeru-modal-input" type="${inputType}" value="${escModal(defaultValue)}" placeholder="${escModal(placeholder)}" autocomplete="off" /></div>`;
+        const label = opts.inputLabel || (isPassword ? 'Mật khẩu hiện tại' : title);
+        const autocomplete = opts.autocomplete || (isPassword ? 'current-password' : 'off');
+        inputSection = `<div class="gaeru-modal-input-wrap"><input class="gaeru-modal-input" type="${inputType}" aria-label="${escModal(label)}" value="${escModal(defaultValue)}" placeholder="${escModal(placeholder)}" autocomplete="${escModal(autocomplete)}" /></div>`;
       }
 
       const isAlert = mode === 'alert';
@@ -471,8 +478,8 @@
         <div class="gaeru-modal-header">
           <div class="gaeru-modal-icon gaeru-modal-icon-${type}${danger ? ' is-danger' : ''}">${iconSvg}</div>
           <div class="gaeru-modal-text">
-            <h3 class="gaeru-modal-title">${escModal(title)}</h3>
-            <p class="gaeru-modal-message">${escModal(message)}</p>
+            <h3 class="gaeru-modal-title" id="${titleId}">${escModal(title)}</h3>
+            <p class="gaeru-modal-message" id="${messageId}">${escModal(message)}</p>
           </div>
         </div>
         ${inputSection}
@@ -508,6 +515,7 @@
       const cleanup = (result) => {
         if (resolved) return;
         resolved = true;
+        if (input && isPassword) input.value = '';
         document.removeEventListener('keydown', onKeyDown, true);
         try { backdrop.removeAttribute('open'); } catch (_) {}
         backdrop.remove();

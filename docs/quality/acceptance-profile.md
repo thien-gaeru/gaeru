@@ -16,7 +16,7 @@ Test harness có thể có coverage policy riêng nhưng vẫn phải được r
 
 | Nội dung | Đề xuất/căn cứ | Phần chưa được chốt |
 |---|---|---|
-| Runtime | Node26.13.1; PostgreSQL19.0; Windows dev, Linux amd64 CI, Mi6 arm64 | README còn tuyên bố PostgreSQL13+; cần kiểm/đồng nhất support matrix, không âm thầm bỏ bản cũ. |
+| Runtime | Node26.13.1; PostgreSQL19.0; Windows dev, Linux amd64 CI, Mi6 arm64 | README xác định PostgreSQL19.0 là đích đã kiểm chứng. Các phiên bản 13–18 chưa có ma trận kiểm thử tương thích tự động đầy đủ. |
 | Browser | Chromium/Firefox/WebKit; viewport360×800,768×1024,1440×900 | Thiết bị Android/iOS và assistive targets thực tế; quyền/môi trường chạy browser tests riêng trong CI. |
 | Tier A | Auth/session/MFA/reset, quyền/ownership, đơn/checkout, tiền/thanh toán/Xu, tồn kho, migration, secrets, upload/deploy/recovery | Duyệt risk-tier inventory và yêu cầu nghiệp vụ mandatory; mọi luồng không rõ giữ BLOCKED. |
 | Staging | Môi trường riêng, DB/files/users tổng hợp, giới hạn outbound; không test gây ảnh hưởng production | Chưa có staging URL/runtime/dataset và secret references test được cung cấp. |

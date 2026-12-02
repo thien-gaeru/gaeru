@@ -28,6 +28,8 @@ const state = {
   orderPage: 1,
   orderPagination: { page: 1, pageCount: 0, total: 0 },
   customerSearchTimer: 0,
+  customerRequest: 0,
+  customerDeletePending: false,
   customerPage: 1,
   customerPagination: { page: 1, pageCount: 0, total: 0 }
 };
@@ -1848,13 +1850,27 @@ async function updateOrder(event) {
 
 async function loadCustomers(page = state.customerPage) {
   if (!can("customers.read")) return;
-  const search = document.querySelector("#customer-search").value.trim();
+  const requestId = ++state.customerRequest;
+  const searchInput = document.querySelector("#customer-search");
+  const search = searchInput.value.trim();
   const params = new URLSearchParams({ page: String(page) });
   if (search) params.set("q", search);
   const statusSelect = document.querySelector("#customer-status");
-  params.set("status", statusSelect?.value || "all");
-  params.set('verification',document.querySelector('#customer-verification')?.value||'all');
-  const result = await request(`/api/gaeru_ceo/customers?${params}`);
+  const verificationSelect = document.querySelector("#customer-verification");
+  const status = statusSelect?.value || "all";
+  const verification = verificationSelect?.value || "all";
+  params.set("status", status);
+  params.set("verification", verification);
+  const isCurrent = () => requestId === state.customerRequest && search === searchInput.value.trim()
+    && status === (statusSelect?.value || "all") && verification === (verificationSelect?.value || "all");
+  let result;
+  try {
+    result = await request(`/api/gaeru_ceo/customers?${params}`);
+  } catch (error) {
+    if (isCurrent()) throw error;
+    return;
+  }
+  if (!isCurrent()) return;
   const statusCounts = result.statusCounts || result.filterCounts;
   if (statusSelect && statusCounts) {
     for (const option of statusSelect.options) {
@@ -1871,8 +1887,7 @@ async function loadCustomers(page = state.customerPage) {
       }
     }
   }
-  const select=document.querySelector('#customer-verification');
-  if(select&&result.verificationCounts)for(const option of select.options){const labels={all:'Tất cả tài khoản',verified:'Đã xác minh',unverified:'Chưa xác minh'};option.textContent=labels[option.value]+' ('+result.verificationCounts[option.value]+')';}
+  if(verificationSelect&&result.verificationCounts)for(const option of verificationSelect.options){const labels={all:'Tất cả tài khoản',verified:'Đã xác minh',unverified:'Chưa xác minh'};option.textContent=labels[option.value]+' ('+result.verificationCounts[option.value]+')';}
   state.customers = result.customers;
   state.customerPage = result.pagination.page;
   state.customerPagination = result.pagination;
@@ -1894,7 +1909,7 @@ function renderCustomers() {
         <span class="status-pill ${customer.deletedAt ? "status-cancelled" : customer.active ? (customer.phoneWarning || customer.regEmailWarning ? "status-warning" : "status-active") : "status-cancelled"}">${customer.deletedAt ? (customer.deletionRecoverable ? "Thùng rác (Chờ xóa)" : "Đã xóa vĩnh viễn") : !customer.active ? (customer.lockReason === 'spam_email' ? "Khóa: Email rác" : customer.lockReason === 'invalid_phone_timeout' ? "Khóa: SĐT quá 12h" : customer.lockReason === 'reg_email_failed_timeout' ? "Khóa: Email ĐK lỗi (>12h)" : "Đã khóa") : customer.phoneWarning ? `⚠️ Cảnh báo SĐT (còn ${customer.phoneWarningRemainingHours || customer.phoneWarningHours || 12}h)` : customer.regEmailWarning ? `⚠️ Cảnh báo Email ĐK (còn ${customer.regEmailWarningRemainingHours || customer.regEmailWarningHours || 12}h)` : "Đang hoạt động"}</span>
       </div>
       <div class="customer-meta"><span>${customer.emailVerified ? "Đã xác minh" : "Chưa xác minh"}</span><span>${customer.orderCount} đơn hàng</span><span>Tham gia ${new Date(customer.createdAt).toLocaleDateString("vi-VN")}</span></div>
-      <div class="customer-actions"><button class="secondary-button" type="button" data-customer-detail="${escapeHtml(customer.id)}">Đơn hàng &amp; GAERU Xu</button>${can("customers.write") && !customer.deletedAt ? `<button class="${customer.active ? "plain-button" : "primary-button"}" type="button" data-customer-toggle="${escapeHtml(customer.id)}" data-active="${customer.active}">${customer.active ? "Khóa tài khoản" : "Mở khóa tài khoản"}</button>` : ""}${can("customers.write") && !customer.deletedAt ? `<button class="plain-button" type="button" data-customer-soft-delete="${escapeHtml(customer.id)}">Xóa tạm thời</button>` : ""}${can("customers.write") && customer.deletedAt ? `<button class="primary-button" type="button" data-customer-restore-direct="${escapeHtml(customer.id)}">Khôi phục</button>` : ""}${can("customers.permanent_delete") ? `<button class="danger-button" type="button" data-customer-permanent-delete="${escapeHtml(customer.id)}">Xóa vĩnh viễn</button>` : ""}</div>
+      <div class="customer-actions"><button class="secondary-button" type="button" data-customer-detail="${escapeHtml(customer.id)}">Đơn hàng &amp; GAERU Xu</button>${can("customers.write") && !customer.deletedAt ? `<button class="${customer.active ? "plain-button" : "primary-button"}" type="button" data-customer-toggle="${escapeHtml(customer.id)}" data-active="${customer.active}">${customer.active ? "Khóa tài khoản" : "Mở khóa tài khoản"}</button>` : ""}${can("customers.write") && !customer.deletedAt ? `<button class="plain-button" type="button" data-customer-soft-delete="${escapeHtml(customer.id)}">Xóa tạm thời</button>` : ""}${can("customers.write") && customer.deletedAt && customer.deletionRecoverable && customer.canRestore ? `<button class="primary-button" type="button" data-customer-restore-direct="${escapeHtml(customer.id)}">Khôi phục</button>` : ""}${can("customers.permanent_delete") ? `<button class="danger-button" type="button" data-customer-permanent-delete="${escapeHtml(customer.id)}">Xóa vĩnh viễn</button>` : ""}</div>
       ${!customer.deletedAt&&can('customers.write')?`<details class="customer-restore"><summary>Xử lý yêu cầu xóa tài khoản</summary><form data-customer-delete="${escapeHtml(customer.id)}"><p>Chỉ thực hiện sau khi khách liên hệ và đã đối chiếu thông tin. Hệ thống gửi email xác nhận; tài khoản chỉ ngừng hoạt động sau khi khách xác nhận.</p><label>Lý do xóa<textarea name="reason" required minlength="10" maxlength="500" rows="2"></textarea></label><label class="deletion-consent"><input type="checkbox" name="confirmed" required> Đã đối chiếu yêu cầu xóa của khách</label><button class="secondary-button">Gửi email xác nhận xóa</button><p role="status"></p></form></details>`:''}
       ${customer.deletedAt&&customer.deletionRecoverable&&customer.canRestore&&can('customers.write')?`<details class="customer-restore"><summary>Khôi phục tài khoản</summary><form data-customer-restore="${escapeHtml(customer.id)}"><p>Ngày xác nhận xóa: ${new Date(customer.deletedAt).toLocaleDateString('vi-VN')}. Khôi phục giữ nguyên mật khẩu và xác thực hai yếu tố.</p><label>Lý do khôi phục<textarea name="reason" required minlength="10" maxlength="500" rows="2"></textarea></label><button class="secondary-button">Xác nhận khôi phục</button><p role="status"></p></form></details>`:''}
       <div class="customer-detail" data-customer-detail-panel="${escapeHtml(customer.id)}" hidden></div>
@@ -1919,10 +1934,14 @@ function renderCustomerLoyalty(id, data) {
 async function showCustomerDetail(id, panel, ledgerPage = 1) {
   panel.hidden = false;
   panel.textContent = "Đang tải thông tin khách hàng…";
+  const customerUrl = `/api/gaeru_ceo/customers/${encodeURIComponent(id)}`;
   const [result, loyaltyData] = await Promise.all([
-    request(`/api/gaeru_ceo/customers/${encodeURIComponent(id)}`),
-    request(`/api/gaeru_ceo/customers/${encodeURIComponent(id)}/loyalty?ledgerPage=${ledgerPage}`).catch(() => null)
-  ]);
+    request(customerUrl),
+    request(`${customerUrl}/loyalty?ledgerPage=${ledgerPage}`).catch(() => null)
+  ]).catch(error => {
+    panel.textContent = "Không tải được chi tiết khách hàng. Bấm Đơn hàng & GAERU Xu để thử lại.";
+    throw error;
+  });
   const loyaltyHtml = renderCustomerLoyalty(id, loyaltyData);
   if (!result.orders.length) {
     panel.innerHTML = loyaltyHtml + '<p class="help-text">Khách hàng chưa có đơn hàng.</p>';
@@ -1951,14 +1970,19 @@ async function openLoyaltyAdjustment(customerId, trigger, onSaved) {
     const serialized = JSON.stringify({ points, reason });
     if (form.dataset.payload !== serialized) { form.dataset.payload = serialized; form.dataset.requestKey = crypto.randomUUID(); }
     saving = true; form.querySelector('button[type=submit]').disabled = true; status.textContent = 'Đang ghi nhận điều chỉnh…';
+    let recorded = false;
     try {
       await request(`/api/gaeru_ceo/customers/${encodeURIComponent(customerId)}/loyalty/adjust`, { method: 'POST', body: JSON.stringify({ points, reason, requestKey: form.dataset.requestKey }) });
+      recorded = true;
       saving = false; close();
       const panel = document.querySelector(`[data-customer-detail-panel="${CSS.escape(customerId)}"]`);
       if (panel) await showCustomerDetail(customerId, panel);
       if(onSaved)await onSaved();
       showGlobal('Đã ghi nhận điều chỉnh vào sổ GAERU Xu.');
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) {
+      if (recorded) showGlobal('Đã ghi nhận điều chỉnh Xu. Tải lại để xem số dư mới.', true);
+      else status.textContent = error.message;
+    }
     finally { saving = false; form.querySelector('button[type=submit]').disabled = false; }
   });
   document.body.append(dialog); dialog.showModal(); form.elements.points.focus();
@@ -2841,7 +2865,7 @@ document.querySelector("#customer-list").addEventListener("click", async (event)
         let ok = false;
         try {
           ok = window.GAERUNotify?.confirm
-            ? await window.GAERUNotify.confirm("Khóa tài khoản này? Khách hàng sẽ không thể đăng nhập.", { danger: true, confirmText: "Khóa tài khoản" })
+            ? await window.GAERUNotify.confirm("Khóa tài khoản này? Khách hàng sẽ không thể đăng nhập.", { danger: true, confirmText: "Khóa tài khoản", keepBackgroundVisible: true })
             : false;
         } finally { delete toggleButton.dataset.confirming; }
         if (!ok) return;
@@ -2861,7 +2885,7 @@ document.querySelector("#customer-list").addEventListener("click", async (event)
       let ok = false;
       try {
         ok = window.GAERUNotify?.confirm
-          ? await window.GAERUNotify.confirm("Xóa tạm thời tài khoản này? Tài khoản sẽ chuyển vào thùng rác và bị khóa đăng nhập.", { danger: true, confirmText: "Xóa tạm thời" })
+          ? await window.GAERUNotify.confirm("Xóa tạm thời tài khoản này? Tài khoản sẽ chuyển vào thùng rác và bị khóa đăng nhập.", { danger: true, confirmText: "Xóa tạm thời", keepBackgroundVisible: true })
           : false;
       } finally { delete softDeleteBtn.dataset.confirming; }
       if (!ok) return;
@@ -2896,30 +2920,43 @@ document.querySelector("#customer-list").addEventListener("click", async (event)
     }
     const permDeleteBtn = event.target.closest("[data-customer-permanent-delete]");
     if (permDeleteBtn) {
-      if (permDeleteBtn.disabled || permDeleteBtn.dataset.confirming === "1") return;
+      if (permDeleteBtn.disabled || state.customerDeletePending || !can("customers.permanent_delete")) return;
       if (!window.GAERUNotify?.prompt) {
         showGlobal("Không thể mở hộp thoại nhập mật khẩu bảo mật. Vui lòng tải lại trang.", true);
         return;
       }
-      permDeleteBtn.dataset.confirming = "1";
-      let password = null;
+      const id = permDeleteBtn.dataset.customerPermanentDelete;
+      const customer = state.customers.find(entry => entry.id === id);
+      if (!customer) return;
+      state.customerDeletePending = true;
+      let deleted = false;
       try {
-        password = await window.GAERUNotify.prompt(
-          "CẢNH BÁO: Xóa vĩnh viễn tài khoản này?\nToàn bộ dữ liệu hồ sơ, bảo hành, voucher và thông tin tài khoản sẽ bị xóa hoàn toàn và KHÔNG thể khôi phục!\n\nNhập mật khẩu quản trị viên để xác thực:",
+        const password = await window.GAERUNotify.prompt(
+          `Xóa vĩnh viễn tài khoản ${customer.fullName} (${customer.email})?\nHồ sơ tài khoản sẽ bị xóa và không thể khôi phục. Dữ liệu nhận dạng trong đơn hàng sẽ được ẩn danh.\n\nNhập mật khẩu quản trị viên để xác thực.`,
           "",
-          { danger: true, isPassword: true, title: "Xác thực xóa vĩnh viễn tài khoản", confirmText: "Xác thực & Xóa" }
+          { danger: true, isPassword: true, title: "Xóa vĩnh viễn tài khoản", confirmText: "Tiếp tục xác thực", keepBackgroundVisible: true }
         );
-      } finally { delete permDeleteBtn.dataset.confirming; }
-      if (!password || !password.trim()) return;
-      setButtonBusy(permDeleteBtn, true, "Đang xóa…");
-      try {
-        await request(`/api/gaeru_ceo/customers/${encodeURIComponent(permDeleteBtn.dataset.customerPermanentDelete)}/permanent-delete`, {
+        if (!password?.trim()) return;
+        const proof = await permanentDeletionProof(password);
+        if (!proof) return;
+        setButtonBusy(permDeleteBtn, true, "Đang xóa…");
+        await request(`/api/gaeru_ceo/customers/${encodeURIComponent(id)}/permanent-delete`, {
           method: "POST",
-          body: JSON.stringify({ password: password.trim(), reason: "Quản trị viên xác thực xóa vĩnh viễn" })
+          body: JSON.stringify({ ...proof, reason: "Quản trị viên xác thực xóa vĩnh viễn" })
         });
+        deleted = true;
+        if (state.customers.some(entry => entry.id === id)) {
+          state.customerRequest++;
+          state.customers = state.customers.filter(entry => entry.id !== id);
+          renderCustomers();
+          document.querySelector("#customer-search").focus({ preventScroll: true });
+        }
         await loadCustomers();
         showGlobal("Đã xóa vĩnh viễn tài khoản khách hàng.");
+      } catch (error) {
+        showGlobal(deleted ? "Đã xóa tài khoản. Nhấn Tải lại để cập nhật danh sách." : error.message, true);
       } finally {
+        state.customerDeletePending = false;
         setButtonBusy(permDeleteBtn, false);
       }
       return;
@@ -3184,7 +3221,7 @@ function confirmOrderPermanentDeletion(order) {
       });
       acceptBtn.onclick = () => {
         if (!acceptBtn.disabled) {
-          const typedPassword = passInput?.value?.trim() || '';
+          const typedPassword = passInput?.value || '';
           if (passInput) passInput.value = '';
           if (typeof onPassword === 'function') onPassword(typedPassword);
           finish(true);
@@ -3217,6 +3254,24 @@ function confirmOrderPermanentDeletion(order) {
 }
 
 const inFlightOrderDeletes = new Set();
+
+async function permanentDeletionProof(password) {
+  const { method } = await request('/api/account-security/settings');
+  if (method === 'off') return { password };
+  if (method !== 'app' && method !== 'email') throw new Error('Không xác định được phương thức xác thực. Vui lòng thử lại.');
+  if (!window.GAERUNotify?.prompt) throw new Error('Không thể mở hộp thoại bảo mật. Vui lòng tải lại trang.');
+  const email = method === 'email';
+  const challenge = email ? await request('/api/account-security/authorize', {
+    method: 'POST', body: JSON.stringify({ password })
+  }) : null;
+  const code = await window.GAERUNotify.prompt(
+    email ? 'Nhập mã đã gửi qua email hoặc mã dự phòng.' : 'Nhập mã từ ứng dụng xác thực hoặc mã dự phòng.', '',
+    { title: 'Xác thực hai yếu tố để xóa vĩnh viễn', inputLabel: 'Mã xác thực hoặc mã dự phòng', autocomplete: 'one-time-code',
+      danger: true, confirmText: 'Xác thực & Xóa', keepBackgroundVisible: true }
+  );
+  if (!code?.trim()) return null;
+  return { password, factorCode: code.trim(), ...(challenge ? { factorChallengeId: challenge.challengeId } : {}) };
+}
 
 async function handleOrderPermanentDeleteUI(orderId) {
   if (!can('orders.permanent_delete') || inFlightOrderDeletes.has(orderId)) return;
@@ -3251,11 +3306,13 @@ async function handleOrderPermanentDeleteUI(orderId) {
 
     const csrf = await request('/api/csrf');
     state.csrfToken = csrf.csrfToken;
+    const proof = await permanentDeletionProof(password);
+    if (!proof) return;
     if(typeof markLocalOrderAction==='function'){markLocalOrderAction(orderId); markLocalOrderAction(order.orderNumber);}
     const res = await request('/api/gaeru_ceo/orders/' + encodeURIComponent(orderId) + '/permanent-delete', {
       method: 'POST',
       body: JSON.stringify({
-        password: password.trim(),
+        ...proof,
         reason: 'Quản trị tối cao xác nhận xóa vĩnh viễn đơn ' + (order.orderNumber || orderId)
       })
     });
