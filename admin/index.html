@@ -353,7 +353,7 @@
                 <div class="form-grid">
                   <label>Tên sản phẩm<input name="name" required maxlength="160"></label>
                   <label>Đường dẫn sản phẩm<input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" maxlength="120" placeholder="vi-du: gaeru-k9"><span class="help-text">Dùng chữ thường không dấu, số và dấu gạch ngang.</span></label>
-                  <label>Danh mục<select name="category"><option value="audio">Thu âm</option><option value="video">Ghi hình</option><option value="accessory">Phụ kiện</option></select></label>
+                  <label>Danh mục<select aria-describedby="category-warranty-note" name="category"><option value="audio">Thu âm</option><option value="video">Ghi hình</option><option value="accessory">Phụ kiện</option></select><small id="category-warranty-note">Chọn nhóm theo công dụng chính. Thu âm và Ghi hình được bảo hành 12 tháng. Cả ba nhóm đều áp dụng chính sách đổi, trả 7 ngày.</small></label>
                   <label>Thứ tự hiển thị<input name="sortOrder" type="number" value="0" min="-1000" max="10000"></label>
                   <label class="span-all">Mô tả ngắn<input name="descriptor" maxlength="160"></label>
                   <label class="span-all">Mô tả sản phẩm<textarea name="description" rows="3"></textarea></label>

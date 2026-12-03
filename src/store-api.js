@@ -362,7 +362,9 @@ async function loadProducts(pool, { includeDrafts = false, deleted = false, sear
 async function queryProductsUncached(pool, { includeDrafts = false, deleted = false, search = "", ids = null } = {}) {
   const visibility = includeDrafts ? (deleted ? "WHERE p.deleted_at IS NOT NULL" : "WHERE p.deleted_at IS NULL") : "WHERE p.active = true AND p.deleted_at IS NULL";
   const query = `
-    SELECT p.id, p.slug, p.name, p.category, p.descriptor, p.description, p.card_title AS "cardTitle", p.card_summary AS "cardSummary",
+    SELECT p.id, p.slug, p.name, p.category,
+      gaeru_catalog_warranty_months(p.category, p.slug) AS "warrantyMonths",
+      p.descriptor, p.description, p.card_title AS "cardTitle", p.card_summary AS "cardSummary",
       p.image_url AS "imageUrl", p.image_alt AS "imageAlt", p.active, p.edit_version AS version, p.deleted_at AS "deletedAt",
       p.sort_order AS "sortOrder", COALESCE(p.shopee_url, '') AS "shopeeUrl", COALESCE(p.tiktok_shop_url, '') AS "tiktokShopUrl",
       COALESCE(m.description_media,'[]'::jsonb) AS "descriptionMedia",COALESCE(m.gallery,'[]'::jsonb) AS gallery,COALESCE(m.option_groups,'[]'::jsonb) AS "optionGroups",

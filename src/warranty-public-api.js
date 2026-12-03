@@ -1,3 +1,4 @@
+const { accessoryMessage, isMarketplaceAccessory } = require('./warranty-eligibility');
 const {Router}=require('express');
 const {z}=require('zod');
 const {rateLimit}=require('express-rate-limit');
@@ -29,9 +30,6 @@ function createWarrantyPublicApi(pool,config=null){
  router.post('/',requireCsrf,rateLimit({...sharedStore(pool,config||{},'warranty-public'),windowMs:15*60*1000,limit:15,standardHeaders:'draft-8',legacyHeaders:false,message:{error:'Bạn đã gửi nhiều đăng ký. Vui lòng thử lại sau hoặc liên hệ GAERU.'}}),async(req,res,next)=>{
   const parsed=requestSchema.safeParse(req.body);
   if(!parsed.success)return res.status(400).json({error:'Chọn kênh mua, thiết bị, nhập mã đơn, họ tên và số điện thoại hợp lệ.'});
-  if(/(?:^|[^a-z0-9])p185(?:$|[^a-z0-9])|^đầu chuyển đổi|dau chuyen doi/i.test(parsed.data.productName.normalize('NFC'))){
-   return res.status(400).json({error:'Sản phẩm thuộc nhóm phụ kiện (GAERU P185, Đầu chuyển đổi) không áp dụng chế độ bảo hành 12 tháng. Nếu gặp lỗi từ nhà sản xuất hoặc giao sai hàng trong 7 ngày đầu, vui lòng gửi yêu cầu tại mục Đổi trả (RMA) hoặc GAERU Care+.'});
-  }
   try{
    const a=parsed.data,customerId=req.session?.customer?.id||null;
    const guestHash=customerId?null:createHash('sha256').update(req.sessionID).digest('hex');
@@ -45,6 +43,7 @@ function createWarrantyPublicApi(pool,config=null){
      if(previous.request_hash!==hash||previous.guest_owner_hash!==guestHash)return {status:409,error:'Mã yêu cầu đã được sử dụng. Vui lòng tải lại biểu mẫu.'};
      const managementToken=customerId?null:randomBytes(32).toString('hex');const tokenUpdated=managementToken?(await client.query('UPDATE warranty_activations SET manage_token_hash=$2 WHERE id=$1 AND manage_token_hash IS NULL RETURNING id',[previous.id,createHash('sha256').update(managementToken).digest('hex')])).rowCount>0:false;return {status:200,activation:{id:previous.id,status:previous.status},...(tokenUpdated?{managementToken}:{})};
     }
+    if(await isMarketplaceAccessory(client,a.productName))return {status:400,error:accessoryMessage};
     const orderKey=a.externalOrderNumber.replace(/\s/g,'').toUpperCase();
     if((await client.query("SELECT id FROM orders WHERE upper(regexp_replace(order_number,'[[:space:]]','','g'))=$1 LIMIT 1",[orderKey])).rows.length)return {status:409,error:'Mã đơn đã có trong hệ thống website. Bảo hành được kích hoạt tự động sau khi hoàn tất và thanh toán; không gửi đăng ký lại.',code:'WARRANTY_AUTOMATIC'};
     const claim=(await client.query('INSERT INTO warranty_order_claims(channel,order_key) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING order_key',[a.channel,orderKey])).rows[0];

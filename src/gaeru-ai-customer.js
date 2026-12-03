@@ -1318,7 +1318,7 @@ function buildCodInspectionAnswer() {
     '**Chính sách đồng kiểm khi nhận hàng GAERU:**\n' +
     '- Bạn **được quyền mở hộp kiểm tra ngoại quan** cùng nhân viên giao hàng trước khi thanh toán (đúng mẫu mã, số lượng, cổng cắm, phụ kiện đi kèm và tình trạng nguyên vẹn).\n' +
     '- **Không được cắm thử hoặc sử dụng thử** trong quá trình đồng kiểm. Nếu hàng bị vỡ hỏng, thiếu phụ kiện hoặc giao sai phân loại, bạn có quyền từ chối nhận ngay và không mất bất kỳ chi phí nào.\n' +
-    '- Sau khi nhận hàng, sản phẩm vẫn được bảo vệ bằng chính sách **đổi mới 1:1 trong 7 ngày** (lỗi kỹ thuật NSX / giao sai, GAERU chịu 100% phí ship 2 chiều) và **bảo hành chính hãng 12 tháng**.'
+    '- Sau khi nhận hàng, sản phẩm vẫn được bảo vệ bằng chính sách **đổi mới 1:1 trong 7 ngày** (lỗi kỹ thuật NSX / giao sai, GAERU chịu 100% phí ship 2 chiều) và được **bảo hành chính hãng 12 tháng** nếu thuộc nhóm thiết bị thu âm hoặc ghi hình chính hãng.'
   );
 }
 
@@ -1894,7 +1894,7 @@ async function generateGaeruAiResponse({ pool, config = null, thread, question, 
     const authCareText = buildAuthenticatedWarrantyStatusLines(authData);
     sections.push(
       '**Chính sách Bảo hành & GAERU Care+:**\n' +
-      '- Bảo hành chính hãng **12 tháng** đối với lỗi sản xuất áp dụng cho các thiết bị thu âm & ghi hình (**GAERU K9, M3, G1 ULTRA, P01**; nhóm phụ kiện gồm **gậy P185, Đầu chuyển đổi** không áp dụng bảo hành 12 tháng).\n' +
+      '- Bảo hành chính hãng **12 tháng** đối với lỗi sản xuất áp dụng cho thiết bị thu âm và thiết bị ghi hình chính hãng. Phụ kiện áp dụng [chính sách đổi, trả 7 ngày](/chinh-sach/giao-hang-doi-tra#doi-tra).\n' +
       '- **1 đổi 1 trong 7 ngày** đầu kể từ khi ký nhận (hoặc trả hàng hoàn tiền) nếu phát sinh lỗi kỹ thuật từ nhà sản xuất, hư hỏng vận chuyển hoặc giao sai hàng (GAERU chịu 100% phí vận chuyển 2 chiều; không áp dụng đổi/trả do đổi ý).\n' +
       '- Tra cứu/kích hoạt bảo hành bằng SĐT tại [/ho-tro](/ho-tro) hoặc gửi yêu cầu hỗ trợ trực tiếp tại [GAERU Care+](/care) (chuẩn bị mã đơn, tên sản phẩm và mô tả lỗi).' +
       (authCareText ? `\n\n${authCareText}` : '')

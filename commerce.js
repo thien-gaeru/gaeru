@@ -719,6 +719,7 @@ function renderProduct() {
       <div class="product-detail-copy">
         <h2 class="product-config-heading">Phiên bản. <span>${(product.variants || []).some(v => /type-?c|lightning|usb|3\.5mm|chân cắm|kết nối/i.test(`${v.name || ""} ${JSON.stringify(v.options || {})}`)) ? "Chọn kết nối phù hợp với bạn." : "Chọn cấu hình phù hợp với bạn."}</span></h2>
         ${variantField}
+        ${window.GAERUDescription?.warrantyNotice?.(product) || '<p><a href="/chinh-sach/giao-hang-doi-tra#bao-hanh">Chính sách bảo hành và đổi, trả</a></p>'}
         <div class="detail-actions">
           <button class="button button-blue buy-now-button" type="button" data-buy-now="" disabled>Mua ngay</button>
           <button class="button button-blue" type="button" data-add-to-cart="" disabled>Thêm vào giỏ</button>

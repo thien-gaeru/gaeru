@@ -117,7 +117,11 @@ test('2026-11-25 Policy & Operational Alignment: HỘ KINH DOANH GAERU, online.g
 
   const returnsHtml = fs.readFileSync(path.join(ROOT_DIR, 'delivery-returns.html'), 'utf8');
   assert.match(returnsHtml, /không áp dụng đổi\/trả đối với trường hợp khách hàng đổi ý/i, 'Must explicitly exclude change-of-mind returns');
-  assert.match(returnsHtml, /GAERU P185[\s\S]*Đầu chuyển đổi[\s\S]*không áp dụng chế độ bảo hành 12 tháng/i, 'Must explicitly exclude P185 and adapters from 12m warranty');
+  assert.match(returnsHtml, /Phụ kiện[\s\S]*không áp dụng chế độ bảo hành 12 tháng/i);
+  for (const page of ['legal.html', 'delivery-returns.html', 'terms.html', 'complaints.html']) {
+    const policy = fs.readFileSync(path.join(ROOT_DIR, page), 'utf8');
+    assert.doesNotMatch(policy, /\b(?:K9|M3|G1 ULTRA|P01|P185)\b/i, page);
+  }
 
   const { REASON_CATEGORIES } = require('../src/order-after-sales');
   assert.equal('change_mind' in REASON_CATEGORIES, false, 'RMA reason categories must not allow change_mind');
@@ -147,6 +151,43 @@ test('2026-11-25 Policy & Operational Alignment: HỘ KINH DOANH GAERU, online.g
   assert.equal((await pool.query('SELECT count(*)::int AS c FROM warranty_activations WHERE order_item_id=$1', [k9Item.id])).rows[0].c, 1);
   assert.equal((await pool.query('SELECT count(*)::int AS c FROM warranty_activations WHERE order_item_id=$1', [p185Item.id])).rows[0].c, 0);
   assert.equal((await pool.query('SELECT count(*)::int AS c FROM warranty_activations WHERE order_item_id=$1', [adapterItem.id])).rows[0].c, 0);
+
+  await t.test('new models show the purchase terms and keep them through payment after recategorization', async () => {
+    const { loadProducts } = require('../src/store-api');
+    const { warrantyNotice } = require('../product-description');
+    const { isMarketplaceAccessory } = require('../src/warranty-eligibility');
+    for (const [group, name, months] of [
+      ['audio', 'Micro kèm đầu chuyển đổi', 12],
+      ['video', 'Máy quay tương thích chân P185', 12],
+      ['accessory', 'Chân bàn thế hệ mới', 0]
+    ]) {
+      const slug = 'policy-fixture-' + group, sku = 'POLICY-' + group;
+      const { rows: [product] } = await pool.query(
+        'INSERT INTO products(slug,name,category,active) VALUES($1,$2,$3,true) RETURNING id', [slug,name,group]);
+      const { rows: [variant] } = await pool.query(
+        "INSERT INTO product_variants(product_id,sku,name,price_vnd,active) VALUES($1,$2,'Tiêu chuẩn',100,true) RETURNING id", [product.id,sku]);
+      const listing = (await loadProducts(pool)).find(p => p.slug === slug);
+      assert.equal(listing.warrantyMonths, months);
+      assert.match(warrantyNotice(listing), months ? /được bảo hành 12 tháng/ : /nằm ngoài chương trình bảo hành 12 tháng/);
+      assert.match(warrantyNotice(listing), /7 ngày kể từ khi ký nhận/);
+      for (const label of [name, name + ' · Tiêu chuẩn', sku]) {
+        assert.equal(await isMarketplaceAccessory(pool, label), months === 0, label);
+      }
+      const { rows: [item] } = await pool.query(
+        "INSERT INTO order_items(order_id,variant_id,product_name,variant_name,sku,unit_price_vnd,quantity,line_total_vnd) VALUES($1,$2,$3,'Tiêu chuẩn',$4,100,1,100) RETURNING id,warranty_months",
+        [ord.id,variant.id,name,sku]);
+      assert.equal(item.warranty_months, months);
+      await pool.query('UPDATE products SET category=$1 WHERE id=$2', [months ? 'accessory' : 'video',product.id]);
+    }
+    await pool.query("UPDATE orders SET status='completed',payment_status='paid' WHERE id=$1", [ord.id]);
+    const { rows } = await pool.query(
+      `SELECT i.sku,w.status,w.expires_on = (w.purchase_date + interval '1 year')::date AS annual
+         FROM order_items i LEFT JOIN warranty_activations w ON w.order_item_id=i.id
+        WHERE i.order_id=$1 AND i.sku LIKE 'POLICY-%' ORDER BY i.sku`, [ord.id]);
+    assert.deepEqual(rows.map(r => [r.sku,r.status,r.annual]), [
+      ['POLICY-accessory',null,null], ['POLICY-audio','active',true], ['POLICY-video','active',true]
+    ]);
+  });
 
   // 2. GAERU Xu sets 12-month rolling expiry, extends on new earn, and expires overdue balance while preserving tier
   const cust = (await pool.query("INSERT INTO customers(full_name,email,phone,password_hash) VALUES('Xu Tester','xu@example.invalid','0988777666','hash') RETURNING id")).rows[0];

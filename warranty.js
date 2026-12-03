@@ -24,7 +24,7 @@
   const isExcludedAccessory = p => {
     const slug = String(p?.slug || '').toLowerCase();
     const name = String(p?.name || '');
-    return p?.category === 'accessory' || slug === 'gaeru-p185' || slug === 'dau-chuyen-doi-micro-gaeru' || /\bp185\b|đầu chuyển đổi/i.test(name);
+    return p?.category === 'accessory' || slug === 'gaeru-p185' || slug === 'dau-chuyen-doi-micro-gaeru' || (!p?.category && /\bp185\b|đầu chuyển đổi/i.test(name));
   };
   let catalogItems = [
     { slug: 'gaeru-m3', shortName: 'M3', name: 'GAERU M3', image: '/assets/products/m3-home-cutout.webp', variants: ['Type C', 'Type C + đầu chuyển Lightning', 'Type C + chuyển USB', 'Type C + chuyển Micro usb'] },
@@ -63,7 +63,7 @@
           <fieldset data-w-account hidden disabled class="w-account-box">
             <legend>Đơn mua trên gaeru.com</legend>
             <div class="w-auto-banner">
-              <strong>✓ Kích hoạt tự động 12 tháng:</strong> Đơn đặt trên website GAERU tự động kích hoạt bảo hành ngay khi giao thành công và thanh toán đủ (không cần gửi đăng ký lại).
+              <strong>✓ Kích hoạt tự động 12 tháng:</strong> Đơn mua thiết bị thu âm hoặc ghi hình đủ điều kiện trên website GAERU được kích hoạt bảo hành khi giao thành công và thanh toán đủ (không cần gửi đăng ký lại).
               <button type="button" class="w-inline-link" data-w-manual-web>Nhập mã đơn đặt không đăng nhập →</button>
             </div>
             <div class="warranty-fieldset-body">
