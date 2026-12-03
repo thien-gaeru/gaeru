@@ -356,7 +356,7 @@ test("enterprise workflows integrate authentication, approvals, warehouse stock,
     await account.ok('/api/customer-auth/login','POST',{email:'second@example.test',password:'Customer-test-password-2026'});
     await account.ok('/api/csrf');
     const contact={fullName:'Warranty Customer',phone:'0900000000',address:'123 Warranty Street',city:'Hồ Chí Minh'};
-    const data={channel:'shopee',externalOrderNumber:'SHOPEE-TEST-001',productName:'GAERU K9 · Type-C',purchaseDate:'2026-01-01',serial:'EXTERNAL-SERIAL-01',contact,requestKey:randomUUID()};
+    const data={channel:'shopee',externalOrderNumber:'SHOPEE-TEST-001',productName:'Enterprise test product · Test variant',purchaseDate:'2026-01-01',serial:'EXTERNAL-SERIAL-01',contact,requestKey:randomUUID()};
     assert.equal((await guest.request('/api/warranty-requests','POST',{...data,purchaseDate:'2026-02-30'})).status,400);assert.equal((await guest.request('/api/warranty-requests','POST',{...data,purchaseDate:'2099-01-01'})).status,400);
     const ordersBefore=(await pool.query('SELECT count(*)::int total FROM orders')).rows[0].total;
     const saved=(await guest.ok('/api/warranty-requests','POST',data,201)).activation;

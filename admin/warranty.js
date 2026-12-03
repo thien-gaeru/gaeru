@@ -25,6 +25,31 @@
   };
   const presets = status => (reasons[status] || []).map(v => '<option value="' + escape(v) + '">' + escape(v) + '</option>').join('');
 
+  async function loadWarrantyProducts(form, required = false) {
+    const field = form.querySelector('[data-w-product-field]');
+    if (!field) return;
+    const select = form.elements.productId;
+    const status = field.querySelector('[data-w-product-status]');
+    if (required) select.required = true;
+    if (select.dataset.loaded === 'true') return;
+    const button = field.querySelector('[data-w-load-products]');
+    button.disabled = true;
+    status.textContent = 'Đang tải danh mục sản phẩm…';
+    try {
+      const data = await admin.request('/api/gaeru_ceo/warranties/catalog');
+      const products = (data.products || []).filter(p => p.warrantyMonths === 12);
+      select.innerHTML = '<option value="">Chọn sản phẩm sau khi đối chiếu chứng từ</option>' +
+        products.map(p => '<option value="' + escape(p.id) + '">' + escape(p.name) +
+          ' · ' + escape(p.slug) + (p.deleted ? ' · Đã xóa' : (p.active ? '' : ' · Ngừng bán')) + '</option>').join('');
+      select.dataset.loaded = 'true';
+      status.textContent = products.length ? 'Chỉ chọn sản phẩm đúng với chứng từ mua hàng.' : 'Không tìm thấy sản phẩm đủ điều kiện trong danh mục.';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function card(w, today) {
     const editable = admin.can('warranty.approve') && (w.status === 'active' || (w.status === 'pending' && !w.automatic));
     const action = w.status === 'active' ? 'revoked' : 'active';
@@ -62,10 +87,11 @@
             '</select></label>' +
             (action === 'active' ? '<label data-purchase-field' + (isSpam ? ' hidden' : '') + '>Ngày mua đã đối chiếu<input type="date" name="purchaseDate" min="2000-01-01" max="' + escape(today) + '" value="' + escape(w.claimedPurchaseDate || w.purchaseDate || '') + '"' + (isSpam ? ' disabled' : ' required') + '></label>' : '') +
           '</div>' +
+          (action === 'active' ? '<div data-w-product-field><label>Sản phẩm đã đối chiếu <select name="productId"><option value="">Đối chiếu theo tên khách cung cấp</option></select></label><button type="button" class="secondary-button" data-w-load-products>Tải danh mục sản phẩm</button><p data-w-product-status role="status" aria-live="polite">Nếu tên khách cung cấp chưa xác định được sản phẩm, hãy đối chiếu chứng từ và chọn sản phẩm trong danh mục.</p></div>' : '') +
           '<label>Lý do có sẵn<select name="reasonPreset"><option value="">Chọn lý do hoặc nhập nội dung riêng</option>' + presets(isSpam ? 'rejected' : action) + '</select></label>' +
           '<label>Lý do / kết quả đối chiếu<textarea name="reason" minlength="5" maxlength="1000" rows="2" required>' + (isSpam ? escape(spamMsg) : '') + '</textarea></label>' +
           '<label class="warranty-consent"><input type="checkbox" required> Tôi đã đối chiếu và xác nhận thông tin</label>' +
-          '<div class="warranty-review-actions"><button class="primary-button">Lưu xác nhận</button><p role="status" aria-live="polite"></p></div>' +
+          '<div class="warranty-review-actions"><button type="submit" class="primary-button">Lưu xác nhận</button><p role="status" aria-live="polite"></p></div>' +
         '</form></details>' : '') +
     '</article>';
   }
@@ -168,6 +194,12 @@
         input.required = e.target.value === 'active';
         if (field) field.hidden = input.disabled;
       }
+      const product = form.elements.productId;
+      if (product) {
+        const productField = form.querySelector('[data-w-product-field]');
+        product.disabled = e.target.value !== 'active';
+        if (productField) productField.hidden = product.disabled;
+      }
     }
   });
 
@@ -184,17 +216,19 @@
     const w = rows.find(w => w.id === form.dataset.wId);
     if (!w || form.dataset.saving) return;
     if (!form.reportValidity()) return;
-    const button = form.querySelector('button');
+    const button = form.querySelector('.warranty-review-actions button[type="submit"]');
     form.dataset.saving = 'true';
     if (admin.setButtonBusy) admin.setButtonBusy(button, true, 'Đang cập nhật…'); else button.disabled = true;
     try {
       const status = form.elements.status.value;
       const body = { status, reason: form.elements.reason.value, version: w.version, ...(status === 'active' ? { purchaseDate: form.elements.purchaseDate.value } : {}) };
+      if (status === 'active' && form.elements.productId?.value) body.productId = form.elements.productId.value;
       await admin.request('/api/gaeru_ceo/warranties/' + w.id, { method: 'PATCH', body: JSON.stringify(body) });
       await load();
       admin.showGlobal('Đã cập nhật hồ sơ bảo hành.');
     } catch (error) {
-      form.querySelector('[role=status]').textContent = error.message;
+      if (error.code === 'WARRANTY_PRODUCT_UNCONFIRMED') await loadWarrantyProducts(form, true);
+      form.querySelector('.warranty-review-actions [role=status]').textContent = error.message;
       admin.showGlobal(error.message, true);
       if (admin.setButtonBusy) admin.setButtonBusy(button, false); else button.disabled = false;
     } finally {
@@ -203,6 +237,12 @@
   });
 
   root.addEventListener('click', async e => {
+    const loadProductsButton = e.target.closest('[data-w-load-products]');
+    if (loadProductsButton) {
+      const form = loadProductsButton.closest('[data-w-id]');
+      if (form) await loadWarrantyProducts(form);
+      return;
+    }
     const tab = e.target.closest('[data-warranty-filter]');
     if (tab) {
       const nextFilter = tab.dataset.warrantyFilter;
@@ -235,6 +275,13 @@
         await load();
         admin.showGlobal('Đã duyệt nhanh và kích hoạt bảo hành thành công.');
       } catch (error) {
+        if (error.code === 'WARRANTY_PRODUCT_UNCONFIRMED') {
+          const card = quickApprove.closest('.warranty-product');
+          const disclosure = card?.querySelector('.warranty-manual-disclosure');
+          const form = card?.querySelector('[data-w-id]');
+          if (disclosure) disclosure.open = true;
+          if (form) await loadWarrantyProducts(form, true);
+        }
         admin.showGlobal(error.message, true);
         if (admin.setButtonBusy) admin.setButtonBusy(quickApprove, false); else quickApprove.disabled = false;
       } finally {
