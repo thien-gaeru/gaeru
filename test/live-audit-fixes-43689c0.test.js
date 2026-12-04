@@ -56,12 +56,20 @@ test('Header search in store-shell.js matches "micro", Vietnamese diacritic-free
   assert.doesNotThrow(() => new vm.Script(src + '\n;\n' + accountSrc));
 
   const searchToggle = document.querySelector('.search-toggle');
+  const cartToggle = document.querySelector('.bag-link');
+  const header = document.querySelector('#site-header');
+  const headerClose = header.querySelector('.menu-toggle');
   const searchInput = document.querySelector('#search-query');
   const searchResults = document.querySelector('#search-results');
   const searchQuicklinks = document.querySelector('[data-search-quicklinks]');
 
   searchToggle.dispatchEvent(new window.Event('click', { bubbles: true }));
   await new Promise((r) => setImmediate(r));
+  assert.equal(header.getAttribute('role'), 'dialog');
+  assert.equal(header.getAttribute('aria-labelledby'), 'search-title');
+  assert.equal(headerClose.getAttribute('aria-label'), 'Đóng tìm kiếm');
+  assert.equal(headerClose.getAttribute('aria-controls'), 'search-panel');
+  assert.equal(document.querySelector('#search-panel .panel-close'), null);
 
   // Typing "micro" must match microphone products even when desc only contains "mic"
   searchInput.value = 'micro';
@@ -76,10 +84,22 @@ test('Header search in store-shell.js matches "micro", Vietnamese diacritic-free
   assert.match(searchResults.innerHTML, /GAERU P185/);
 
   // Closing the search panel resets query, results, and restores quicklinks
-  document.querySelector('#search-panel .panel-close').dispatchEvent(new window.Event('click', { bubbles: true }));
+  headerClose.dispatchEvent(new window.Event('click', { bubbles: true }));
   assert.equal(searchInput.value, '');
   assert.equal(searchResults.innerHTML, '');
   assert.equal(searchQuicklinks.hidden, false);
+  assert.equal(header.hasAttribute('role'), false);
+
+  cartToggle.dispatchEvent(new window.Event('click', { bubbles: true }));
+  const cart = document.querySelector('#cart-panel');
+  assert.equal(cart.hidden, false);
+  assert.equal(cart.querySelector('.panel-close'), null);
+  assert.equal(header.getAttribute('aria-labelledby'), 'cart-panel-title');
+  assert.equal(headerClose.getAttribute('aria-label'), 'Đóng giỏ hàng');
+  assert.equal(headerClose.getAttribute('aria-controls'), 'cart-panel');
+  headerClose.dispatchEvent(new window.Event('click', { bubbles: true }));
+  assert.equal(cart.hidden, true);
+  assert.equal(headerClose.getAttribute('aria-controls'), 'menu-panel');
 });
 
 test('src/store-api.js enriches /api/search-index.json tags with category search keywords', () => {

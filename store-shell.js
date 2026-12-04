@@ -92,9 +92,8 @@ if (headerRoot) {
         </nav>
       </div>
     </section>
-    <section class="nav-panel search-panel" id="search-panel" role="dialog" aria-modal="true" aria-labelledby="search-title" hidden>
+    <section class="nav-panel search-panel" id="search-panel" aria-labelledby="search-title" data-close-label="Đóng tìm kiếm" hidden>
       <div class="panel-inner search-inner">
-        <button class="panel-close" type="button" aria-label="Đóng tìm kiếm">×</button>
         <form class="search-form" action="/cua-hang" method="get" role="search">
           <label class="visually-hidden" for="search-query">Tìm sản phẩm GAERU</label>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
@@ -113,9 +112,8 @@ if (headerRoot) {
         </div>
       </div>
     </section>
-    <section class="nav-panel cart-panel" id="cart-panel" role="dialog" aria-modal="true" aria-labelledby="cart-panel-title" hidden>
+    <section class="nav-panel cart-panel" id="cart-panel" aria-labelledby="cart-panel-title" data-close-label="Đóng giỏ hàng" hidden>
       <div class="panel-inner cart-panel-inner">
-        <button class="panel-close" type="button" aria-label="Đóng giỏ hàng">×</button>
         <div class="cart-panel-heading is-empty"><h2 id="cart-panel-title">Giỏ hàng của bạn trống.</h2><span class="cart-panel-count" data-cart-panel-count hidden>0 sản phẩm</span></div>
         <div class="mini-cart-content" data-mini-cart aria-live="polite"></div>
         <div class="mini-cart-footer" data-mini-cart-footer hidden>
@@ -383,6 +381,14 @@ let savedBodyOverflow = "";
 let inertElements = [];
 let closeTimer;
 
+function panelTabStops(panel) {
+  const controls = [...panel.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled)')];
+  if (panel.dataset.closeLabel && menuToggle) controls.unshift(menuToggle);
+  return controls.filter((element) => typeof element.getClientRects === 'function'
+    ? element.getClientRects().length > 0
+    : !element.closest('[hidden]') && element.style.display !== 'none');
+}
+
 function closeActivePanel({ restoreFocus = true, immediate = false } = {}) {
   if (!activePanel) return;
   const panel = activePanel;
@@ -393,6 +399,12 @@ function closeActivePanel({ restoreFocus = true, immediate = false } = {}) {
   panel.classList.remove("is-open");
   panelScrim.classList.remove("is-visible");
   document.body.classList.remove("panel-active");
+  if (panel.dataset.closeLabel) {
+    headerRoot.removeAttribute('role');
+    headerRoot.removeAttribute('aria-modal');
+    headerRoot.removeAttribute('aria-labelledby');
+    menuToggle?.setAttribute('aria-controls', 'menu-panel');
+  }
   document.body.style.overflow = savedBodyOverflow;
   inertElements.forEach(([element, wasInert]) => { element.inert = wasInert; });
   inertElements = [];
@@ -447,9 +459,15 @@ function openPanel(panel, trigger) {
   if (trigger.dataset.closeLabel) {
     trigger.setAttribute("aria-label", trigger.dataset.closeLabel);
   }
+  if (panel.dataset.closeLabel) {
+    headerRoot.setAttribute('role', 'dialog');
+    headerRoot.setAttribute('aria-modal', 'true');
+    headerRoot.setAttribute('aria-labelledby', panel.getAttribute('aria-labelledby'));
+    menuToggle?.setAttribute('aria-controls', panel.id);
+  }
   if (menuToggle && menuToggle !== trigger) {
     menuToggle.setAttribute("aria-expanded", "true");
-    menuToggle.setAttribute("aria-label", "Đóng");
+    menuToggle.setAttribute("aria-label", panel.dataset.closeLabel || "Đóng");
   }
   panelScrim.hidden = false;
   panel.hidden = false;
@@ -459,10 +477,9 @@ function openPanel(panel, trigger) {
       if (activePanel !== panel) return;
       panel.classList.add("is-open");
       panelScrim.classList.add("is-visible");
-      const isElVisible = (el) => Boolean(el && (typeof el.getClientRects === "function" ? el.getClientRects().length > 0 : !el.hidden && el.style?.display !== "none"));
+      const tabStops = panelTabStops(panel);
       const searchBox = panel.id === "search-panel" ? panel.querySelector("input[type=search]") : null;
-      const focusTarget = (isElVisible(searchBox) ? searchBox : null) ||
-        [...panel.querySelectorAll('.panel-close, a[href], button:not(:disabled), input:not(:disabled)')].find(isElVisible);
+      const focusTarget = tabStops.includes(searchBox) ? searchBox : tabStops[0];
       focusTarget?.focus({ preventScroll: true });
     });
   });
@@ -501,17 +518,14 @@ document.addEventListener("keydown", (event) => {
     closeActivePanel();
   }
   if (event.key !== "Tab") return;
-  const focusable = [...activePanel.querySelectorAll('a[href],button:not(:disabled),input:not(:disabled)')].filter((element) => element.getClientRects().length);
-  if (focusable.length === 0) return;
-  const first = focusable[0];
-  const last = focusable[focusable.length - 1];
-  if (event.shiftKey && document.activeElement === first) {
-    event.preventDefault();
-    last.focus();
-  } else if (!event.shiftKey && document.activeElement === last) {
-    event.preventDefault();
-    first.focus();
-  }
+  const tabStops = panelTabStops(activePanel);
+  if (!tabStops.length) return;
+  const current = tabStops.indexOf(document.activeElement);
+  const next = event.shiftKey
+    ? (current > 0 ? current - 1 : tabStops.length - 1)
+    : (current + 1) % tabStops.length;
+  event.preventDefault();
+  tabStops[next].focus();
 });
 
 const searchInput = document.querySelector("#search-query");

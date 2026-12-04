@@ -29,9 +29,9 @@ test('Storefront display audit remediation (SF-01..SF-20)', () => {
   assert.match(stylesCss, /\.cart-summary\s*>\s*p:not\(\.prototype-note\)[^}]*flex-wrap:\s*wrap/);
   assert.match(stylesCss, /\[data-checkout-total\][^}]*white-space:\s*normal/);
 
-  // SF-05: mobile <=760px keeps right padding for .panel-close on search & mini-cart
-  assert.match(stylesCss, /\.search-form\s*\{[^}]*padding-right:\s*54px/);
-  assert.match(stylesCss, /\.cart-panel-heading\s*\{[^}]*padding-right:\s*54px/);
+  // SF-05: search and mini-cart use the shared header close without reserving space inside the panels.
+  assert.match(stylesCss, /#site-header\[aria-modal="true"\]\s+\.menu-toggle\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px/);
+  assert.doesNotMatch(stylesCss, /\.(?:search-inner|cart-panel-inner)\s*>\s*\.panel-close/);
 
   // SF-06, SF-18, SF-19, SF-20: tracking.css mobile wrapping, contrast & minmax tracks
   const trackingCss = read('tracking.css');
