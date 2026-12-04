@@ -14,10 +14,9 @@ RETENTION_HOURS=48
 MIN_KEEP=1
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 OUT_GPG="$DEST/gaeru-media-config-${STAMP}.tar.gz.gpg"
-TMP_TAR="$DEST/.gaeru-media-config-${STAMP}.tar.gz.tmp.$$"
 
 cleanup() {
-  rm -f -- "$TMP_TAR" "${OUT_GPG}.tmp."* 2>/dev/null || true
+  rm -f -- "${OUT_GPG}.tmp.$$" "${OUT_GPG}.tmp.$$.bytes" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
@@ -74,6 +73,7 @@ for rel in "${CONFIG_CANDIDATES[@]}"; do
   fi
 done
 
+# The staged ciphertext is published only after tar and encryption succeed.
 tar --exclude='node_modules' \
     --exclude='.local-data' \
     --exclude='.tmp-test' \
@@ -84,15 +84,10 @@ tar --exclude='node_modules' \
     --exclude='.gaeru-*' \
     --exclude='*.tmp.*' \
     --exclude='logs/*.log' \
-    -czf "$TMP_TAR" \
+    -czf - \
     -C / userdata/storage/apps/gaeru \
-    "${EXISTING_CFGS[@]}"
-
-[ -s "$TMP_TAR" ] || { echo "$(date -Is) FAIL empty archive"; exit 1; }
-
-gzip -t "$TMP_TAR"
-tar -tzf "$TMP_TAR" >/dev/null
-gaeru_gpg_encrypt_and_wipe "$TMP_TAR" "$OUT_GPG"
+    "${EXISTING_CFGS[@]}" | GAERU_GPG_STAGE_ONLY=1 gaeru_gpg_encrypt_stream "$OUT_GPG"
+gaeru_gpg_commit_staged "$OUT_GPG"
 
 # Fail-closed SHA-256 verification before pruning older backups or spawning offsite sync
 (cd "$DEST" && sha256sum -c "$(basename "$OUT_GPG").sha256" >/dev/null)

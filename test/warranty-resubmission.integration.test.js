@@ -87,4 +87,33 @@ const uncertain=await guest.ok('/api/warranty-requests','POST',{...payload,exter
  await owner.ok('/api/gaeru_ceo/warranties/'+custom.activation.id,'PATCH',{...approval,productId:fixture.id});
  const audit=(await pool.query("SELECT metadata FROM audit_events WHERE entity_id=$1 AND action='warranty.active'",[custom.activation.id])).rows[0];
  assert.equal(audit.metadata.verifiedProductId,fixture.id);
+
+ const historicPayload = {...payload,externalOrderNumber:'HISTORIC-WARRANTY',serial:'HISTORIC-WARRANTY',requestKey:randomUUID()};
+ const historic = await guest.ok('/api/warranty-requests','POST',historicPayload,201);
+ await pool.query("UPDATE products SET category='accessory' WHERE id=$1",[fixture.id]);
+ const historicPath = '/api/warranty-requests/' + historic.activation.id;
+ const { requestKey: _requestKey, ...historicCorrection } = historicPayload;
+ await guest.ok(historicPath,'PATCH',{...historicCorrection,version:1,
+   contact:{...historicCorrection.contact,fullName:'Buyer Fixture Updated'}});
+ const historicApproval = {...approval,version:2,productId:fixture.id};
+ const historicAdminPath = '/api/gaeru_ceo/warranties/' + historic.activation.id;
+ assert.equal((await owner.api(historicAdminPath,'PATCH',{...historicApproval,productId:accessory.id})).data.code,'WARRANTY_PRODUCT_MISMATCH');
+ const historicResult = await owner.ok(historicAdminPath,'PATCH',historicApproval);
+ assert.equal(historicResult.activation.status,'active');
+ const withoutSnapshot = await guest.api('/api/warranty-requests','POST',{...historicPayload,
+   externalOrderNumber:'NEW-ACCESSORY-CLAIM',serial:'NEW-ACCESSORY-CLAIM',requestKey:randomUUID()});
+ assert.equal(withoutSnapshot.status,400);
+
+ const websiteOrder = (await pool.query(`INSERT INTO orders(order_number,customer_id,customer_name,email,phone,address,city,payment_method,
+   subtotal_vnd,total_vnd) VALUES('POLICY-ITEMS',$1,'Member','member@example.test','0900000001','Fixture Street','Hà Nội','cod',200000,200000) RETURNING id`,[customerId])).rows[0];
+ const websiteVariant = (await pool.query(`INSERT INTO product_variants(product_id,name,sku,price_vnd)
+   VALUES($1,'Standard','ACCESSORY-POLICY',100000) RETURNING id`,[accessory.id])).rows[0];
+ const websiteItem = (await pool.query(`INSERT INTO order_items(order_id,variant_id,product_name,variant_name,sku,unit_price_vnd,quantity,line_total_vnd)
+   VALUES($1,$2,'Chân đỡ mới','Standard','ACCESSORY-POLICY',100000,1,100000) RETURNING id`,[websiteOrder.id,websiteVariant.id])).rows[0];
+ const checkWebsite = () => member.api('/api/customer/warranties','POST',{orderItemId:websiteItem.id});
+ const uncovered = await checkWebsite();
+ assert.equal(uncovered.status,409);
+ assert.equal(uncovered.data.code,'WARRANTY_NOT_INCLUDED');
+ await pool.query('UPDATE order_items SET warranty_months=NULL WHERE id=$1',[websiteItem.id]);
+ assert.equal((await checkWebsite()).data.code,'WARRANTY_ORDER_POLICY_UNCONFIRMED');
 });

@@ -17,14 +17,21 @@ const { createPriorityPoolController } = require('../src/db');
 const { PgRateLimitStore } = require('../src/security-hardening');
 const { attachTransactionalCacheInvalidation } = require('../src/app');
 
-test('Phase 13 Wave 6: Cold-miss singleflight coalesces 25 concurrent misses into 1 rebuild + 24 coalesced (REM-075)', async () => {
+test('Phase 13 Wave 6: Cold-miss singleflight coalesces 25 concurrent misses into 1 rebuild + 24 coalesced (REM-075)', { timeout: 15000 }, async () => {
   flushAllCache();
   const app = express();
-  app.use(smartPageCache(60000));
+  const cache = smartPageCache(60000);
+  const requestsEntered = Promise.withResolvers();
+  const requestCount = 25;
+  let entered = 0;
+  app.use((req, res, next) => {
+    cache(req, res, next);
+    if (++entered === requestCount) requestsEntered.resolve();
+  });
   let renders = 0;
   app.get('/san-pham/k9', async (_req, res) => {
     renders++;
-    await new Promise((r) => setTimeout(r, 40));
+    await requestsEntered.promise;
     res.type('html').send(`<!doctype html><html><body>Render #${renders}</body></html>`);
   });
 
@@ -33,15 +40,16 @@ test('Phase 13 Wave 6: Cold-miss singleflight coalesces 25 concurrent misses int
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     const responses = await Promise.all(
-      Array.from({ length: 25 }, () => fetch(`${base}/san-pham/k9`))
+      Array.from({ length: requestCount }, () => fetch(`${base}/san-pham/k9`, { signal: AbortSignal.timeout(12000) }))
     );
     const statuses = responses.map((r) => r.status);
     const xCaches = responses.map((r) => r.headers.get('x-cache'));
     assert.ok(statuses.every((s) => s === 200));
     assert.equal(renders, 1, `Expected singleflight 1 rebuild for 25 cold misses, got ${renders}`);
     assert.equal(xCaches.filter((x) => x === 'MISS-REBUILT').length, 1);
-    assert.equal(xCaches.filter((x) => x === 'HIT-COALESCED').length, 24);
+    assert.equal(xCaches.filter((x) => x === 'HIT-COALESCED').length, requestCount - 1);
   } finally {
+    requestsEntered.resolve();
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
   }

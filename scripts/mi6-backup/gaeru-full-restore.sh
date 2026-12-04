@@ -279,9 +279,24 @@ stop_gaeru_app() {
 }
 
 start_gaeru_app() {
+  local timeout="${GAERU_RESTORE_READY_TIMEOUT:-120}" deadline
+  [[ "$timeout" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$timeout" -le 300 ] ||
+    die "GAERU_RESTORE_READY_TIMEOUT must be between 1 and 300 seconds"
   say "Starting node-app (APP=gaeru)..."
-  initctl start node-app APP=gaeru
-  initctl status node-app APP=gaeru | grep -q 'start/running' || die "node-app APP=gaeru failed to reach start/running state"
+  initctl start node-app APP=gaeru || return $?
+  deadline=$((SECONDS + timeout))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if initctl status node-app APP=gaeru | grep -q 'start/running' &&
+      curl --noproxy '*' --fail --silent --max-time 2 http://127.0.0.1:3000/readyz |
+        python3 -c 'import json,sys; body=json.load(sys.stdin); sys.exit(not (body.get("isReady") is True and body.get("db") == "ok"))' 2>/dev/null &&
+      curl --noproxy '*' --fail --silent --max-time 2 http://127.0.0.1:3000/api/health |
+        python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("status") != "ok")' 2>/dev/null; then
+      say "node-app passed readiness and API health probes."
+      return 0
+    fi
+    sleep 1
+  done
+  die "node-app APP=gaeru did not pass readiness and API health probes within ${timeout}s"
 }
 
 say() { printf '[%s] %s\n' "$(date -Is)" "$*"; }
@@ -334,25 +349,38 @@ verify_backup_signature() {
   fi
 }
 
-# Yields decrypted plain file path via stdout ONLY inside a caller-managed temp file when *.gpg is passed;
-# callers holding a pre-decrypted artifact get the original path after SHA-256 verification (if companion exists).
+verify_restore_input() {
+  local input="$1"
+  [ -s "$input" ] || die "Restore input is missing or empty: $input"
+  verify_backup_signature "$input"
+  if [[ "$input" == *.gpg ]] || [ -f "${input}.sha256" ]; then
+    assert_sha256_companion "$input"
+  fi
+}
+
+stream_restore_input() {
+  local input="$1"
+  if [[ "$input" == *.gpg ]]; then
+    command -v gpg >/dev/null 2>&1 || die "gpg is required to decrypt $input"
+    gpg --batch --no-tty --decrypt -- "$input"
+  else
+    cat -- "$input"
+  fi
+}
+
+# Media validation requires a seekable private copy. Its caller supplies an
+# output path on memory-backed storage. Pre-decrypted inputs are read in place.
 prepare_restore_input() {
   local input="$1"
   local tmp_out="$2"
-  [ -f "$input" ] || die "Restore input file not found: $input"
-  verify_backup_signature "$input"
+  verify_restore_input "$input"
   if [[ "$input" == *.gpg ]]; then
-    assert_sha256_companion "$input"
     command -v gpg >/dev/null 2>&1 || die "gpg is required to decrypt $input (decrypt on PC before transferring if phone lacks private key)"
     gpg --batch --yes --no-tty --decrypt --output "$tmp_out" "$input" >&2 || \
       die "Failed to decrypt $input (private recovery key must be unlocked or decrypt on PC first)"
     [ -s "$tmp_out" ] || die "Decrypted output is empty for $input"
     printf '%s' "$tmp_out"
   else
-    if [ -f "${input}.sha256" ]; then
-      assert_sha256_companion "$input"
-    fi
-    [ -s "$input" ] || die "Restore input file is empty: $input"
     printf '%s' "$input"
   fi
 }
@@ -519,41 +547,72 @@ restore_db() {
   [ -n "$raw_input" ] || die "Specify dump file (.dump or .dump.gpg)"
 
   RESTORE_MODE="db"
-  local tmp_base="/var/tmp"
-  if [ -d "$PG_DIR" ] && [ -w "$PG_DIR" ]; then
-    tmp_base="$PG_DIR"
-  elif [ -d "/userdata/storage" ] && [ -w "/userdata/storage" ]; then
-    tmp_base="/userdata/storage"
-  fi
-  local tmp_dir
-  tmp_dir=$(mktemp -d "${tmp_base}/.gaeru-restore-db.XXXXXX")
-  chmod 700 "$tmp_dir"
-  GAERU_TMP_CLEANUP_DIRS+=("$tmp_dir")
-  local tmp_plain="${tmp_dir}/restore-db.dump"
-  GAERU_TMP_CLEANUP_FILES+=("$tmp_plain")
-  local dump_file
-  dump_file=$(prepare_restore_input "$raw_input" "$tmp_plain")
+  verify_restore_input "$raw_input"
 
   /usr/local/sbin/ubuntu-mount.sh
   local chroot_dir
   chroot_dir=$(resolve_chroot)
 
   acquire_deploy_lock
-  say "Verifying dump TOC before restore: $dump_file"
-  chroot "$chroot_dir" /usr/bin/env -u LANGUAGE LANG=C.UTF-8 LC_ALL=C.UTF-8 /usr/bin/pg_restore -l < "$dump_file" >/dev/null
+  say "Verifying the complete dump before restore: $raw_input"
+  stream_restore_input "$raw_input" |
+    chroot "$chroot_dir" /usr/bin/env -u LANGUAGE LANG=C.UTF-8 LC_ALL=C.UTF-8 /usr/bin/pg_restore --file=/dev/null
   if initctl status node-app APP=gaeru 2>/dev/null | grep -q 'start/running'; then
     RESTART_ON_EXIT=1
   fi
   stop_gaeru_app
-  say "Restoring database gaeru_store from $dump_file ..."
-  # Only the producer can emit COMMIT, after pg_restore has read the entire archive.
-  # A truncated stream, SQL error or interrupted writer rolls back the connection.
+  say "Restoring database gaeru_store from $raw_input ..."
+  # Emit COMMIT only after the decryptor and the complete pg_restore stream
+  # succeed. Either failure, a SQL error, or interruption rolls back the SQL.
   {
     printf 'BEGIN;\n' &&
-    chroot "$chroot_dir" /usr/bin/env -u LANGUAGE LANG=C.UTF-8 LC_ALL=C.UTF-8 /usr/bin/pg_restore --clean --if-exists --no-owner --no-privileges --file=- < "$dump_file" &&
+    stream_restore_input "$raw_input" |
+      chroot "$chroot_dir" /usr/bin/env -u LANGUAGE LANG=C.UTF-8 LC_ALL=C.UTF-8 /usr/bin/pg_restore --clean --if-exists --no-owner --no-privileges --file=- &&
     cat <<'EOSQL'
 RESET search_path;
 GRANT ALL PRIVILEGES ON SCHEMA public TO webuser;
+-- The app runs its migrations as webuser. Grants alone do not confer the
+-- ownership required by ALTER TABLE and CREATE OR REPLACE FUNCTION.
+DO $ownership$
+DECLARE
+  object record;
+BEGIN
+  FOR object IN
+    SELECT c.relname, CASE c.relkind
+      WHEN 'S' THEN 'SEQUENCE'
+      WHEN 'v' THEN 'VIEW'
+      WHEN 'm' THEN 'MATERIALIZED VIEW'
+      WHEN 'f' THEN 'FOREIGN TABLE'
+      ELSE 'TABLE'
+    END AS kind
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public'
+      AND c.relowner=current_user::regrole
+      AND c.relkind IN ('r','p','S','v','m','f')
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_depend d
+        WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e'
+      )
+    ORDER BY (c.relkind='S'), c.relname
+  LOOP
+    EXECUTE format('ALTER %s public.%I OWNER TO webuser', object.kind, object.relname);
+  END LOOP;
+  FOR object IN
+    SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS arguments
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public'
+      AND p.proowner=current_user::regrole
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_depend d
+        WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e'
+      )
+  LOOP
+    EXECUTE format('ALTER ROUTINE public.%I(%s) OWNER TO webuser', object.proname, object.arguments);
+  END LOOP;
+END
+$ownership$;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO webuser;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO webuser;
 GRANT pg_read_all_stats TO webuser;
@@ -565,8 +624,9 @@ SELECT count(*) FROM public.media_upload_originals;
 COMMIT;
 EOSQL
   } | chroot "$chroot_dir" runuser -u postgres -- /usr/bin/env -u LANGUAGE LANG=C.UTF-8 LC_ALL=C.UTF-8 psql -X -v ON_ERROR_STOP=1 -d gaeru_store
-  start_gaeru_app
   RESTART_ON_EXIT=0
+  say "Database restore committed. Verifying application readiness..."
+  start_gaeru_app
   say "Database restore completed successfully."
 }
 
@@ -645,6 +705,28 @@ install_media_dependencies() {
   mv -- "$stage_dir/node_modules" "$active"
 }
 
+create_media_tmp_dir() {
+  local device rest base
+  [ -r /proc/swaps ] || die "Cannot verify swap before staging decrypted media."
+  while read -r device rest; do
+    [ -n "$device" ] && [ "$device" != Filename ] || continue
+    base="${device##*/}"
+    [[ "$base" =~ ^zram[0-9]+$ ]] && [ -d "/sys/block/$base" ] ||
+      die "Disk-backed swap is active. Disable it before staging decrypted media."
+    if [ -e "/sys/block/$base/backing_dev" ]; then
+      [ "$(<"/sys/block/$base/backing_dev")" = none ] ||
+        die "ZRAM uses a backing device. Disable writeback before staging decrypted media."
+    fi
+  done < /proc/swaps
+  for base in /dev/shm /run; do
+    if [ -d "$base" ] && [ ! -L "$base" ] && [ "$(stat -f -c %T "$base")" = tmpfs ]; then
+      mktemp -d "${base}/.gaeru-restore-media.XXXXXX"
+      return
+    fi
+  done
+  die "No verified tmpfs is available for decrypted media staging."
+}
+
 restore_media_code() {
   local raw_input="${1:-}"
   if [ -z "$raw_input" ]; then
@@ -653,14 +735,8 @@ restore_media_code() {
   [ -n "$raw_input" ] || die "Specify Media/Config archive (.tar.gz or .tar.gz.gpg)"
 
   RESTORE_MODE="media-code"
-  local tmp_base="/var/tmp"
-  if [ -d "$MEDIA_DIR" ] && [ -w "$MEDIA_DIR" ]; then
-    tmp_base="$MEDIA_DIR"
-  elif [ -d "/userdata/storage" ] && [ -w "/userdata/storage" ]; then
-    tmp_base="/userdata/storage"
-  fi
   local tmp_dir
-  tmp_dir=$(mktemp -d "${tmp_base}/.gaeru-restore-media.XXXXXX")
+  tmp_dir=$(create_media_tmp_dir)
   chmod 700 "$tmp_dir"
   GAERU_TMP_CLEANUP_DIRS+=("$tmp_dir")
   local tmp_plain="${tmp_dir}/restore-media.tar.gz"

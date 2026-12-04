@@ -53,6 +53,7 @@ test('RMA full-order exchange issues stock once, records linked proof, advances 
   assert.equal((await f.api('/exchange-issue', 'POST', body, { 'X-CSRF-Token': 'wrong' })).status, 403);
   const created = await f.api('/exchange-issue', 'POST', body); assert.equal(created.status, 201, JSON.stringify(created.data));
   assert.equal(created.data.issue.items.length, 2); assert.equal(created.data.version, 2);
+  assert.equal((await f.api('/convert-to-refund','PATCH',{version:2,reason:'Khách đồng ý hoàn tiền',confirmedByCustomer:true})).status,409);
   assert.deepEqual(await f.stock(f.variants[1].id), { stock_quantity: 8, quantity: 8 });
   assert.equal((await f.api('/exchange-issue', 'POST', body)).data.existing, true);
   assert.equal((await f.api('/exchange-issue', 'POST', { ...body, reason: 'Khác nội dung cùng mã yêu cầu' })).status, 409);
@@ -71,6 +72,32 @@ test('RMA full-order exchange issues stock once, records linked proof, advances 
   assert.equal((await f.pool.query('SELECT COUNT(*)::int AS n FROM customer_loyalty_ledger')).rows[0].n, 0);
   assert.equal((await f.pool.query("SELECT COUNT(*)::int AS n FROM inventory_movements WHERE event_key LIKE 'adjustment:rma-issue:%'")).rows[0].n, 1, 'repeated original SKU lines share one atomic summed movement');
   assert.equal((await f.pool.query("SELECT COUNT(*)::int AS n FROM audit_events WHERE action='rma.exchange.issue'")).rows[0].n, 1);
+});
+
+test('RMA rejects a partial stock plan and lets staff record an agreed refund for received goods', async t => {
+  const f = await fixture(t);
+  await f.pool.query("UPDATE warehouse_stock SET quantity=CASE WHEN variant_id=$2 THEN 1 ELSE 0 END WHERE warehouse_id=$1", [f.warehouse.id, f.variants[0].id]);
+  await f.pool.query("UPDATE order_after_sales SET status='requested' WHERE id=$1", [f.row.id]);
+  const approval = await f.api('', 'PATCH', { version:1, status:'approved', resolution:'Đồng ý đổi toàn bộ đơn' });
+  assert.equal(approval.status, 409);
+  assert.equal((await f.state()).status, 'requested');
+  await f.pool.query("UPDATE order_after_sales SET status='received' WHERE id=$1", [f.row.id]);
+  const options = await f.api('/exchange-options');
+  assert.equal(options.data.eligible, false);
+  assert.deepEqual(options.data.warehouses, []);
+  const conversion = {version:1,reason:'Khách đã đồng ý chuyển sang hoàn tiền',confirmedByCustomer:true};
+  assert.equal((await f.api('/convert-to-refund','PATCH',{...conversion,confirmedByCustomer:false})).status,400);
+  const switched = await f.api('/convert-to-refund','PATCH',conversion);
+  assert.equal(switched.status, 200, JSON.stringify(switched.data));
+  assert.equal(switched.data.return_type,'refund');
+  assert.equal(switched.data.status,'received');
+  assert.equal((await f.api('/convert-to-refund','PATCH',conversion)).status,409);
+  assert.equal((await f.api('', 'PATCH', {version:2,status:'resolved',resolution:'Chưa có chứng từ hoàn tiền'})).status,409);
+  const completed = await f.api('', 'PATCH', {version:2,status:'resolved',resolution:'Đã đối soát chứng từ hoàn tiền',
+    manualRefund:{amountVnd:200000,method:'cash',reference:'SYNTHETIC-RMA-REFUND',confirmedSent:true}});
+  assert.equal(completed.status, 200, JSON.stringify(completed.data));
+  assert.equal(completed.data.refund_amount_vnd, 200000);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM audit_events WHERE action='order.after_sales.convert_to_refund'")).rows[0].n, 1);
 });
 
 test('saleable return after a faulty exchange restores only the delivered replacement SKU', async t => {

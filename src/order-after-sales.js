@@ -138,9 +138,9 @@ function checkReturnEligibility(order, activeCase = null, completedCase = null, 
       eligible: false,
       daysRemaining: 0,
       policyWindowDays: RETURN_POLICY_DAYS,
-      reason: 'Đơn hàng đã vượt quá thời hạn đổi trả 7 ngày theo chính sách. Nếu sản phẩm gặp sự cố kỹ thuật trong quá trình sử dụng, quý khách vui lòng đăng ký bảo hành chính hãng tại GAERU Care+ (thời hạn 12 tháng).',
+      reason: 'Đơn hàng đã vượt quá thời hạn đổi trả 7 ngày theo chính sách. Vui lòng liên hệ GAERU Care+ nếu cần đối chiếu quyền lợi hoặc hỗ trợ kỹ thuật.',
       code: 'RETURN_WINDOW_EXPIRED',
-      careUrl: '/dang-ky-bao-hanh'
+      careUrl: '/care#care-request'
     };
   }
 
@@ -151,6 +151,18 @@ function checkReturnEligibility(order, activeCase = null, completedCase = null, 
     daysRemaining,
     policyWindowDays: RETURN_POLICY_DAYS,
     reason: 'Đơn hàng đủ điều kiện tạo yêu cầu đổi mới 1:1 hoặc trả hàng hoàn tiền.'
+  };
+}
+
+function addReturnWarrantyGuidance(eligibility, items) {
+  if (eligibility.code !== 'RETURN_WINDOW_EXPIRED') return eligibility;
+  const canClaimWarranty = items.some(({ warranty_months }) => warranty_months === 12);
+  return {
+    ...eligibility,
+    reason: canClaimWarranty
+      ? 'Đơn hàng đã vượt quá thời hạn đổi trả 7 ngày. Nếu thiết bị đủ điều kiện gặp lỗi, xem thông tin bảo hành GAERU Care+.'
+      : eligibility.reason,
+    careUrl: canClaimWarranty ? '/dang-ky-bao-hanh' : '/care#care-request'
   };
 }
 
@@ -433,6 +445,47 @@ function afterSalesRouter(pool) {
     }
   });
 
+  router.patch('/orders/after-sales/:id/convert-to-refund', requirePermission('orders.write'), async (req, res, next) => {
+    try {
+      const id = z.string().uuid().parse(req.params.id);
+      const data = z.object({
+        version: z.number().int().positive(),
+        reason: z.string().trim().min(5).max(2000),
+        confirmedByCustomer: z.literal(true)
+      }).strict().parse(req.body);
+      const { lockCase, readIssue } = require('./rma-exchange');
+      const changed = await withTransaction(pool, async client => {
+        const current = await lockCase(client, id, data.version);
+        const order = (await client.query('SELECT status,return_completed_at FROM orders WHERE id=$1',[current.order_id])).rows[0];
+        if (current.kind !== 'return' || current.return_type !== 'exchange' ||
+          !['requested','approved','received'].includes(current.status) ||
+          order.status === 'cancelled' || order.return_completed_at ||
+          ['in_transit','delivered'].includes(current.outbound_status) || await readIssue(client, id)) {
+          throw fail('Chỉ chuyển hồ sơ đổi đang mở sang hoàn tiền khi chưa có chứng từ xuất đổi đang hiệu lực hoặc hàng đổi đang giao.');
+        }
+        const result = (await client.query(
+          `UPDATE order_after_sales SET return_type='refund',resolution=$2,outbound_status='none',
+             outbound_carrier=NULL,outbound_tracking_number=NULL,version=version+1,updated_at=now()
+             WHERE id=$1 RETURNING *`,
+          [id, data.reason]
+        )).rows[0];
+        await appendAudit(client, {
+          actor: req.admin, action: 'order.after_sales.convert_to_refund', entityType: 'order',
+          entityId: current.order_id, metadata: { caseId:id, reason:data.reason, confirmedByCustomer:true },
+          before:{ returnType:'exchange', status:current.status }, after:{ returnType:'refund', status:current.status }
+        });
+        return result;
+      });
+      try {
+        require('./realtime-sse').publishAdminEvent('after_sales:update', { caseId: id, orderId: changed.order_id, status: changed.status });
+      } catch (_) {}
+      res.json(changed);
+    } catch (error) {
+      if (error instanceof z.ZodError) return res.status(400).json({ error:'Kiểm tra lý do và xác nhận khách đã đồng ý đổi phương án.' });
+      next(error);
+    }
+  });
+
   router.patch('/orders/after-sales/:id', requirePermission('orders.write'), async (req, res, next) => {
     try {
       const id = z.string().uuid().parse(req.params.id);
@@ -467,31 +520,8 @@ function afterSalesRouter(pool) {
           }
         }
         if (data.status === 'approved' && row.kind === 'return' && row.return_type === 'exchange') {
-          const items = (await c.query('SELECT variant_id, quantity FROM order_items WHERE order_id = $1 AND variant_id IS NOT NULL', [row.order_id])).rows;
-          if (items.length > 0) {
-            const variantIds = items.map((i) => i.variant_id);
-            const availableStock = (await c.query(
-              `SELECT COALESCE(SUM(ws.quantity), 0)::int AS total
-               FROM warehouse_stock ws
-               JOIN warehouses w ON w.id = ws.warehouse_id
-               WHERE ws.variant_id = ANY($1::uuid[]) AND w.active = true`,
-              [variantIds]
-            )).rows[0]?.total || 0;
-            if (availableStock <= 0) {
-              const productStock = (await c.query(
-                `SELECT COALESCE(SUM(ws.quantity), 0)::int AS total
-                 FROM product_variants v
-                 JOIN warehouse_stock ws ON ws.variant_id = v.id
-                 JOIN warehouses w ON w.id = ws.warehouse_id
-                 WHERE v.product_id IN (SELECT product_id FROM product_variants WHERE id = ANY($1::uuid[]))
-                   AND v.active = true AND w.active = true`,
-                [variantIds]
-              )).rows[0]?.total || 0;
-              if (productStock <= 0) {
-                throw fail('Sản phẩm đổi hiện đã hết tồn kho khả dụng để đổi mới. Vui lòng đối chiếu với khách để chọn màu/size khác hoặc chuyển sang hoàn tiền.');
-              }
-            }
-          }
+          const availability = await require('./rma-exchange').readExchangeAvailability(c, row.order_id);
+          if (availability.reason) throw fail(availability.reason);
         }
         if (data.status === 'resolved' && row.kind === 'cancellation' && order.status !== 'cancelled') {
           throw fail('Hoàn tất thao tác hủy đơn trong chi tiết đơn trước khi đóng yêu cầu.');
@@ -613,6 +643,7 @@ function afterSalesRouter(pool) {
 module.exports = {
   afterSalesRouter,
   checkReturnEligibility,
+  addReturnWarrantyGuidance,
   createCustomerReturnRequest,
   getOrderDeliveredAt,
   isOrderDelivered,

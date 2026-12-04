@@ -130,7 +130,7 @@ test('STT 3: RMA Sau bán hàng: approving exchange when product is completely o
 
   assert.equal(res.status, 409);
   const data = await res.json();
-  assert.match(data.error, /hết tồn kho khả dụng để đổi mới/);
+  assert.match(data.error, /chưa có kho đủ hàng đổi cho toàn bộ đơn/i);
 });
 
 test('STT 4: Sàn TMĐT: syncStockToChannel subtracts safetyStockBuffer = 2 to prevent overselling', async (t) => {

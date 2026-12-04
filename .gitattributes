@@ -1,4 +1,6 @@
 *.sh text eol=lf
+scripts/host-node text eol=lf
+scripts/u26 text eol=lf
 *.py text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf

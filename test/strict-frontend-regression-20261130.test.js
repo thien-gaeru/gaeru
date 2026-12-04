@@ -8,11 +8,14 @@ const { schema } = require('../src/product-workspace');
 
 const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'commerce.js'), 'utf8');
+const groupingStart = source.indexOf('function canUseVariantGroups(');
+const groupingEnd = source.indexOf('function renderProduct(', groupingStart);
 const bindStart = source.indexOf('function bindGlobalControls(');
 const bindEnd = source.indexOf('function updateSaleCountdowns()', bindStart);
+assert.ok(groupingStart >= 0 && groupingEnd > groupingStart);
 assert.ok(bindStart >= 0 && bindEnd > bindStart);
 
-function fixture(groupName) {
+function fixture(groupName, includeIndependent = false) {
   const secondGroup = 'Cỡ "đặc biệt"';
   const values = ['Cổng "A" \\', "Cổng 'B' ] ["];
   const sizes = ['Nhỏ', 'Lớn \\'];
@@ -22,6 +25,10 @@ function fixture(groupName) {
     stockQuantity: 2, priceVnd: 10000 + 1000 * a + 100 * b,
     imageUrl: `/assets/products/strict-${a}-${b}.webp`
   })));
+  if (includeIndependent) variants.push({
+    id: 'independent', sku: 'STRICT-INDEPENDENT', name: 'Bản độc lập', options: {},
+    active: true, stockQuantity: 2, priceVnd: 12000, imageUrl: '/assets/products/k9.webp'
+  });
   const product = {
     slug: 'strict-fixture', name: 'Synthetic product', descriptor: 'Synthetic fixture',
     imageUrl: '/assets/products/k9.webp', optionGroups: [
@@ -62,7 +69,7 @@ function fixture(groupName) {
     setTimeout: () => 0, clearTimeout() {}, location: { assign() {} }
   };
   vm.createContext(context);
-  vm.runInContext(source.slice(bindStart, bindEnd) + '\nbindGlobalControls();', context);
+  vm.runInContext(source.slice(groupingStart, groupingEnd) + source.slice(bindStart, bindEnd) + '\nbindGlobalControls();', context);
   const click = element => element.dispatchEvent(new window.Event('click', { bubbles: true }));
   return { document, window, click, product, groupName, secondGroup, values, sizes,
     savedCart: () => savedCart, cartOpened: () => cartOpened };
@@ -105,6 +112,20 @@ for (const groupName of ['Connector', 'Connector\\', 'Connector"', "Connector' ]
     assert.equal(f.cartOpened(), 1);
   });
 }
+
+test('quick-cart can add an independent variant alongside variants with two named groups', () => {
+  const f = fixture('constructor', true);
+  f.click(f.document.querySelector('[data-choose-cart]'));
+  const dialog = f.document.querySelector('#quick-cart-dialog');
+  assert.equal(dialog.querySelectorAll('[data-qc-variant-id]').length, 5);
+  assert.equal(dialog.querySelector('[data-add-to-cart]').disabled, true);
+  f.click(dialog.querySelector('[data-qc-variant-id="independent"]'));
+  const add = dialog.querySelector('[data-add-to-cart]');
+  assert.equal(add.dataset.addToCart, 'independent');
+  assert.equal(add.disabled, false);
+  f.click(add);
+  assert.deepEqual(f.savedCart(), [{ variantId: 'independent', quantity: 1 }]);
+});
 
 test('catalog scroll target has a valid accessible name without imposing list/grid child roles', () => {
   const { document } = parseHTML(fs.readFileSync(path.join(root, 'shop.html'), 'utf8'));

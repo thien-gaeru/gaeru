@@ -280,7 +280,7 @@ async function getOrderTrackingDetails(pool, { orderNumber, challenge }) {
 
   // 2. Query items
   const itemsResult = await pool.query(
-    `SELECT oi.id, oi.product_name, oi.variant_name, oi.sku, oi.quantity, oi.unit_price_vnd, oi.line_total_vnd,
+    `SELECT oi.id, oi.product_name, oi.variant_name, oi.sku, oi.quantity, oi.unit_price_vnd, oi.line_total_vnd, oi.warranty_months,
             COALESCE(p.image_url, '') AS image_url,
             COALESCE(p.slug, '') AS slug
      FROM order_items oi
@@ -315,8 +315,10 @@ async function getOrderTrackingDetails(pool, { orderNumber, challenge }) {
     [order.id]
   )).rows[0];
 
-  const { checkReturnEligibility, createCustomerReturnRequest } = require('./order-after-sales');
-  const returnEligibility = checkReturnEligibility(order, activeCase, completedCase, shipmentRow);
+  const { checkReturnEligibility, addReturnWarrantyGuidance, createCustomerReturnRequest } = require('./order-after-sales');
+  const returnEligibility = addReturnWarrantyGuidance(
+    checkReturnEligibility(order, activeCase, completedCase, shipmentRow), itemsResult.rows
+  );
   if (shipmentRow) {
     const carrierName = CARRIER_NAMES[shipmentRow.carrier_id] || shipmentRow.carrier_id;
     shipment = {

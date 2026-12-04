@@ -51,14 +51,64 @@ function eligibility(row, issue) {
   if (issue) return 'Đã có chứng từ xuất kho đang hiệu lực. Không xuất lặp.';
   return null;
 }
-async function exchangeOptions(pool, caseId) {
-  const row = (await pool.query('SELECT * FROM order_after_sales WHERE id=$1', [caseId])).rows[0];
-  if (!row) throw fail('Không tìm thấy hồ sơ RMA.', 404);
-  const issue = await readIssue(pool, caseId), items = await sourceItems(pool, row.order_id);
-  const warehouses = (await pool.query('SELECT id,code,name FROM warehouses WHERE active=true ORDER BY code')).rows;
+const maxExchangeLines = 30;
+const unavailableStock = 'Chưa có kho đủ hàng đổi cho toàn bộ đơn theo từng phiên bản và số lượng. Vui lòng kiểm tra lại tồn kho hoặc thống nhất phương án hoàn tiền với khách.';
+
+function findWarehousePlan(items, warehouseId) {
+  const balances = new Map();
+  for (const item of items) {
+    for (const candidate of item.candidates) {
+      balances.set(candidate.variantId, Number(candidate.stock.find(stock => stock.warehouseId === warehouseId)?.quantity || 0));
+    }
+  }
+
+  const itemsByProduct = new Map();
+  for (const item of items) {
+    const variants = item.candidates
+      .filter(candidate => balances.get(candidate.variantId) >= item.quantity)
+      .map(candidate => candidate.variantId);
+    if (!variants.length) return null;
+    variants.sort((a, b) => Number(b === item.variantId) - Number(a === item.variantId) || a.localeCompare(b));
+    const group = itemsByProduct.get(item.productId) || [];
+    group.push({ ...item, variants });
+    itemsByProduct.set(item.productId, group);
+  }
+
+  const replacements = {};
+  let attemptsRemaining = 20000;
+  for (const group of itemsByProduct.values()) {
+    group.sort((a, b) => a.variants.length - b.variants.length || b.quantity - a.quantity);
+    const variants = [...new Set(group.flatMap(item => item.variants))];
+    if (group.reduce((total, item) => total + item.quantity, 0) > variants.reduce((total, id) => total + balances.get(id), 0)) return null;
+    const checked = new Set();
+    function assign(index) {
+      if (index === group.length) return true;
+      if (--attemptsRemaining < 0) throw fail('Chưa thể xác minh toàn bộ phương án xuất đổi. Vui lòng kiểm tra lại cấu hình kho và phiên bản sản phẩm.', 503);
+      const key = index + ':' + variants.map(id => balances.get(id)).join(',');
+      if (checked.has(key)) return false;
+      const item = group[index];
+      for (const variantId of item.variants) {
+        const before = balances.get(variantId);
+        if (before < item.quantity) continue;
+        balances.set(variantId, before - item.quantity);
+        replacements[item.orderItemId] = variantId;
+        if (assign(index + 1)) return true;
+        balances.set(variantId, before);
+      }
+      checked.add(key);
+      return false;
+    }
+    if (!assign(0)) return null;
+  }
+  return replacements;
+}
+
+async function readExchangeAvailability(client, orderId) {
+  const items = await sourceItems(client, orderId);
+  const warehouses = (await client.query('SELECT id,code,name FROM warehouses WHERE active=true ORDER BY code')).rows;
   const productIds = [...new Set(items.map(item => item.productId).filter(Boolean))];
   const allProductVariants = productIds.length
-    ? (await pool.query(
+    ? (await client.query(
         `SELECT v.id AS "variantId",v.product_id AS "productId",v.sku,v.name,v.price_vnd AS "priceVnd"
          FROM product_variants v JOIN products p ON p.id=v.product_id
          WHERE v.product_id=ANY($1::uuid[]) AND v.active=true AND p.active=true AND p.deleted_at IS NULL
@@ -76,7 +126,7 @@ async function exchangeOptions(pool, caseId) {
   const allCandidateIds = [...new Set(items.flatMap(item => item.candidates.map(c => c.variantId)))];
   const stockByVariant = new Map();
   if (allCandidateIds.length) {
-    const stockRows = (await pool.query('SELECT s.variant_id AS "variantId",s.warehouse_id AS "warehouseId",s.quantity FROM warehouse_stock s JOIN warehouses w ON w.id=s.warehouse_id WHERE s.variant_id=ANY($1::uuid[]) AND w.active=true ORDER BY s.warehouse_id', [allCandidateIds])).rows;
+    const stockRows = (await client.query('SELECT s.variant_id AS "variantId",s.warehouse_id AS "warehouseId",s.quantity FROM warehouse_stock s JOIN warehouses w ON w.id=s.warehouse_id WHERE s.variant_id=ANY($1::uuid[]) AND w.active=true ORDER BY s.warehouse_id', [allCandidateIds])).rows;
     for (const sr of stockRows) {
       const list = stockByVariant.get(sr.variantId) || [];
       list.push({ warehouseId: sr.warehouseId, quantity: sr.quantity });
@@ -86,8 +136,24 @@ async function exchangeOptions(pool, caseId) {
   for (const item of items) {
     for (const candidate of item.candidates) candidate.stock = stockByVariant.get(candidate.variantId) || [];
   }
-  const reason = eligibility(row, issue) || (!items.length || items.some(item => !item.variantId || !item.productId || !item.candidates.length) ? 'Sản phẩm gốc hoặc phiên bản thay thế không còn đầy đủ.' : null);
-  return { caseId, version: row.version, eligible: !reason, reason, scope: 'full_order_same_product_no_price_difference', warehouses, items, issue };
+  if (!items.length || items.length > maxExchangeLines || items.some(item => !item.variantId || !item.productId || !item.candidates.length || item.quantity < 1 || item.quantity > 99)) {
+    return { warehouses: [], items, reason: 'Không thể lập phương án đổi cho toàn bộ dòng hàng và số lượng của đơn. Vui lòng đối chiếu với khách để xử lý.' };
+  }
+  const available = [];
+  for (const warehouse of warehouses) {
+    const replacements = findWarehousePlan(items, warehouse.id);
+    if (replacements) available.push({ ...warehouse, replacements });
+  }
+  return { warehouses: available, items, reason: available.length ? null : unavailableStock };
+}
+
+async function exchangeOptions(pool, caseId) {
+  const row = (await pool.query('SELECT * FROM order_after_sales WHERE id=$1', [caseId])).rows[0];
+  if (!row) throw fail('Không tìm thấy hồ sơ RMA.', 404);
+  const issue = await readIssue(pool, caseId);
+  const blocked = eligibility(row, issue);
+  const availability = blocked ? { warehouses: [], items: [], reason: blocked } : await readExchangeAvailability(pool, row.order_id);
+  return { caseId, version: row.version, eligible: !availability.reason, scope: 'full_order_same_product_no_price_difference', ...availability, issue };
 }
 async function request(client, caseId, data, actor, operation, work) {
   const key = 'rma-exchange:' + data.requestKey;
@@ -174,4 +240,4 @@ async function voidExchange(pool, { caseId, data, actor }) {
   try { require('./inventory-forecast').invalidateForecastCache(''); } catch {}
   return result;
 }
-module.exports = { issueSchema, voidSchema, exchangeOptions, issueExchange, voidExchange, readIssue, readIssuesBatch, lockCase };
+module.exports = { issueSchema, voidSchema, exchangeOptions, readExchangeAvailability, issueExchange, voidExchange, readIssue, readIssuesBatch, lockCase };

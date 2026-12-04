@@ -158,9 +158,8 @@ test('the actual producer tar command excludes current and preserves ordinary ap
   fs.writeFileSync(path.join(app, 'current'), 'deployment metadata must be omitted');
   fs.writeFileSync(path.join(app, 'package.json'), '{}');
   fs.writeFileSync(path.join(app, 'media/current'), 'ordinary filename');
-  const result = f.run(`TMP_TAR=producer.tar.gz
-EXISTING_CFGS=()
-${command.replace('-C / userdata/', '-C "$FIXTURE_ROOT" userdata/')}
+  const result = f.run(`EXISTING_CFGS=()
+${command.replace('-C / userdata/', '-C "$FIXTURE_ROOT" userdata/')} > producer.tar.gz
 python3 - producer.tar.gz <<'PY'
 import sys,tarfile
 with tarfile.open(sys.argv[1]) as archive:
@@ -251,7 +250,7 @@ exit 73`, { SCENARIO: 'success' });
   assert.match(result.stderr, /node-app remains stopped/);
 });
 
-for (const scenario of ['success', 'config-failure', 'start-failure']) {
+for (const scenario of ['success', 'config-failure', 'start-failure', 'readiness-failure']) {
   test(`private media/code workflow ${scenario} retains old dependencies through config and service validation`, available, t => {
     const f = fixture(t), app = path.join(f.root, 'userdata/storage/apps/gaeru');
     fs.mkdirSync(path.join(app, 'node_modules'), { recursive: true });
@@ -284,7 +283,6 @@ fi
     // Privileged boundaries are replaced explicitly; no original host path is run.
     const workflow = actualFunction('restore_media_code')
       .replace(/(^|[\s"'=])\/userdata\/storage/gm, '$1./userdata/storage')
-      .replace('local tmp_base="/var/tmp"', 'local tmp_base="./temporary"')
       .replace('/usr/local/sbin/ubuntu-mount.sh', 'mount_fixture')
       .replace('tar -xzpf "$archive" -C / --numeric-owner', 'tar -xzpf "$archive" -C . --no-same-owner --no-same-permissions');
     assert.doesNotMatch(workflow, /-C \/ |\/usr\/local\/sbin\/ubuntu-mount\.sh|"\/var\/tmp"/);
@@ -311,6 +309,20 @@ mount_fixture() { :; }
 chown() { :; }
 resolve_chroot() { printf 'private-not-a-real-chroot'; }
 prepare_restore_input() { printf '%s' "$1"; }
+create_media_tmp_dir() { mktemp -d ./temporary/.gaeru-restore-media.XXXXXX; }
+curl() {
+  case "\${*: -1}" in
+    */readyz)
+      if [ "$SCENARIO" = readiness-failure ]; then
+        printf '{"isReady":false,"db":"ok"}'
+      else
+        printf '{"isReady":true,"db":"ok"}'
+      fi
+      ;;
+    */api/health) printf '{"status":"ok"}' ;;
+    *) return 92 ;;
+  esac
+}
 acquire_deploy_lock() { printf 'lock\\n' >> service.log; }
 cleanup_temp_files() { printf 'cleanup\\n' >> service.log; }
 cleanup_deploy_lock() { printf 'unlock\\n' >> service.log; }
@@ -328,8 +340,9 @@ initctl() {
 }
 trap finish_restore EXIT
 trap 'exit 143' TERM
-restore_media_code '${input}'`, { SCENARIO: scenario });
-    assert.equal(result.status, scenario === 'success' ? 0 : scenario === 'config-failure' ? 75 : 74, result.stdout + result.stderr);
+GAERU_RESTORE_READY_TIMEOUT=2 restore_media_code '${input}'`, { SCENARIO: scenario });
+    const exitCode = {success:0,'config-failure':75,'start-failure':74,'readiness-failure':1}[scenario];
+    assert.equal(result.status, exitCode, result.stdout + result.stderr);
     const proof = fs.readFileSync(path.join(f.root, 'proof.log'), 'utf8');
     assert.match(proof, /old retained at config/);
     const services = fs.readFileSync(path.join(f.root, 'service.log'), 'utf8');
@@ -342,6 +355,7 @@ restore_media_code '${input}'`, { SCENARIO: scenario });
       assert.match(result.stderr, /node-app remains stopped/);
       if (scenario === 'config-failure') assert.doesNotMatch(services, /start attempt/);
       else assert.match(services, /start attempt[\s\S]*stop/);
+      if (scenario === 'readiness-failure') assert.match(result.stderr, /did not pass readiness and API health probes/);
     }
     assert.equal(fs.readFileSync(path.join(app, 'src/app.js'), 'utf8'), 'synthetic application');
   });

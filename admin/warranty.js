@@ -87,7 +87,7 @@
             '</select></label>' +
             (action === 'active' ? '<label data-purchase-field' + (isSpam ? ' hidden' : '') + '>Ngày mua đã đối chiếu<input type="date" name="purchaseDate" min="2000-01-01" max="' + escape(today) + '" value="' + escape(w.claimedPurchaseDate || w.purchaseDate || '') + '"' + (isSpam ? ' disabled' : ' required') + '></label>' : '') +
           '</div>' +
-          (action === 'active' ? '<div data-w-product-field><label>Sản phẩm đã đối chiếu <select name="productId"><option value="">Đối chiếu theo tên khách cung cấp</option></select></label><button type="button" class="secondary-button" data-w-load-products>Tải danh mục sản phẩm</button><p data-w-product-status role="status" aria-live="polite">Nếu tên khách cung cấp chưa xác định được sản phẩm, hãy đối chiếu chứng từ và chọn sản phẩm trong danh mục.</p></div>' : '') +
+          (action === 'active' ? '<div data-w-product-field' + (isSpam ? ' hidden' : '') + '><label>Sản phẩm đã đối chiếu <select name="productId"' + (isSpam ? ' disabled' : '') + '><option value="">Đối chiếu theo tên khách cung cấp</option></select></label><button type="button" class="secondary-button" data-w-load-products' + (isSpam ? ' disabled' : '') + '>Tải danh mục sản phẩm</button><p data-w-product-status role="status" aria-live="polite">Nếu tên khách cung cấp chưa xác định được sản phẩm, hãy đối chiếu chứng từ và chọn sản phẩm trong danh mục.</p></div>' : '') +
           '<label>Lý do có sẵn<select name="reasonPreset"><option value="">Chọn lý do hoặc nhập nội dung riêng</option>' + presets(isSpam ? 'rejected' : action) + '</select></label>' +
           '<label>Lý do / kết quả đối chiếu<textarea name="reason" minlength="5" maxlength="1000" rows="2" required>' + (isSpam ? escape(spamMsg) : '') + '</textarea></label>' +
           '<label class="warranty-consent"><input type="checkbox" required> Tôi đã đối chiếu và xác nhận thông tin</label>' +
@@ -194,11 +194,12 @@
         input.required = e.target.value === 'active';
         if (field) field.hidden = input.disabled;
       }
-      const product = form.elements.productId;
-      if (product) {
-        const productField = form.querySelector('[data-w-product-field]');
-        product.disabled = e.target.value !== 'active';
-        if (productField) productField.hidden = product.disabled;
+      const productField = form.querySelector('[data-w-product-field]');
+      if (productField && form.elements.productId) {
+        const selecting = e.target.value === 'active';
+        productField.hidden = form.elements.productId.disabled = !selecting;
+        const loadButton = productField.querySelector('[data-w-load-products]');
+        if (loadButton) loadButton.disabled = !selecting;
       }
     }
   });

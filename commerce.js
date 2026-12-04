@@ -656,6 +656,20 @@ function renderBundlesHtml(container, bundles, currentVariantId) {
   }).join("");
 }
 
+function canUseVariantGroups(variants, groups) {
+  if (!groups.length) return false;
+  const combinations = new Set();
+  for (const variant of variants) {
+    const options = variant.options || {};
+    if (groups.some(group => !Object.hasOwn(options, group.name) || typeof options[group.name] !== "string" || !options[group.name])) return false;
+    const values = groups.map(group => options[group.name]);
+    const combination = JSON.stringify(values);
+    if (combinations.has(combination)) return false;
+    combinations.add(combination);
+  }
+  return true;
+}
+
 function renderProduct() {
   const root = document.querySelector("#product-detail");
   if (!root) return;
@@ -690,7 +704,8 @@ function renderProduct() {
   document.title=product.name+' — '+seoLabel.charAt(0).toLocaleUpperCase('vi')+seoLabel.slice(1);
   const breadcrumb = document.querySelector("#breadcrumb-product");
   if (breadcrumb) breadcrumb.textContent = product.name;
-  const optionGroups=window.GAERUVariantChoices?.groups(variants,product.optionGroups)||[];
+  const availableGroups = window.GAERUVariantChoices?.groups(variants,product.optionGroups)||[];
+  const optionGroups = canUseVariantGroups(variants, availableGroups) ? availableGroups : [];
   const visualOptions=optionGroups.length?optionGroups.map(g=>`<div class="product-choice-group"><p>${escapeHtml(g.name)}</p><div class="product-choice-buttons" role="group" aria-label="${escapeHtml(g.name)}">${g.values.map(value=>`<button type="button" data-option-group="${escapeHtml(g.name)}" data-option-value="${escapeHtml(value)}" aria-pressed="false">${escapeHtml(formatDisplayLabel(value))}</button>`).join("")}</div></div>`).join(""):`<div class="product-variant-grid">${variants.map(v=>`<button class="product-variant-card" type="button" data-visual-variant="${escapeHtml(v.id)}" aria-pressed="false">${escapeHtml(formatDisplayLabel(v.name))}<small>${formatPrice(v.priceVnd)}${v.stockQuantity?"":" · Hết hàng"}</small></button>`).join("")}</div>`;
   const variantField = variants.length ? `${visualOptions}<label class="variant-select-label variant-select-internal" for="product-variant">Phiên bản
       <select id="product-variant">
@@ -1461,15 +1476,18 @@ async function renderCheckout() {
           const copyBtn = ev.target.closest?.("[data-copy-value]");
           if (copyBtn) {
             const val = copyBtn.dataset.copyValue || "";
-            void copyTextFallback(val).then(() => {
-              copyBtn.textContent = "✓ Đã chép";
-              copyBtn.classList?.add("is-copied");
+            void copyTextFallback(val).then(copied => {
+              copyBtn.textContent = copied ? "✓ Đã chép" : "Không sao chép được";
+              copyBtn.classList?.toggle("is-copied", copied);
               clearTimeout(copyBtn._copyTimer);
               copyBtn._copyTimer = setTimeout(() => {
                 copyBtn.textContent = "Sao chép";
                 copyBtn.classList?.remove("is-copied");
               }, 2000);
-              window.GAERUNotify?.toast?.("Đã sao chép vào bộ nhớ tạm", "success");
+              window.GAERUNotify?.toast?.(
+                copied ? "Đã sao chép vào bộ nhớ tạm" : "Chọn thông tin trên màn hình để sao chép thủ công.",
+                copied ? "success" : "error"
+              );
             });
             return;
           }
@@ -1713,7 +1731,7 @@ function bindGlobalControls() {
 
     const pUrl = `/san-pham/${encodeURIComponent(product.slug)}`;
     const optionGroups = qcBuildGroups(activeVariants, product.optionGroups || []);
-    const useMultiGroupPills = optionGroups.length >= 2;
+    const useMultiGroupPills = optionGroups.length >= 2 && canUseVariantGroups(activeVariants, optionGroups);
     const distinctVariantImgs = new Set(activeVariants.map((v) => String(v.imageUrl || "").trim()).filter(Boolean));
     const showVariantCardThumbs = distinctVariantImgs.size >= 2;
 

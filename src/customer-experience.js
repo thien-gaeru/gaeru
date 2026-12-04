@@ -3,7 +3,7 @@ const { z } = require('zod');
 const { requireCsrf } = require('./security');
 const { withTransaction } = require('./db');
 const { cancelOrderSchema, cancelCustomerOrder } = require('./customer-order-cancellation');
-const { checkReturnEligibility, createCustomerReturnRequest } = require('./order-after-sales');
+const { checkReturnEligibility, addReturnWarrantyGuidance, createCustomerReturnRequest } = require('./order-after-sales');
 
 const addressSchema = z.object({label:z.string().trim().min(1).max(60),fullName:z.string().trim().min(2).max(120),phone:z.string().trim().regex(/^\+?[0-9().\-\s]{8,25}$/),address:z.string().trim().min(5).max(250),city:z.string().trim().min(2).max(120),isDefault:z.boolean().default(false)}).strict();
 const fields = 'id, label, full_name AS "fullName", phone, address, city, is_default AS "isDefault"';
@@ -163,6 +163,10 @@ function createCustomerExperience(pool, { inventory = null, audit = null, config
       )).rows[0];
 
       const eligibility = checkReturnEligibility(order, activeCase, completedCase, shipment);
+      if (eligibility.code === 'RETURN_WINDOW_EXPIRED') {
+        const items = await pool.query('SELECT warranty_months FROM order_items WHERE order_id=$1', [order.id]);
+        return res.json(addReturnWarrantyGuidance(eligibility, items.rows));
+      }
       res.json(eligibility);
     } catch (e) {
       next(e);

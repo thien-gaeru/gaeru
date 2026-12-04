@@ -40,6 +40,17 @@
   if(!window.GAERUAdmin.can('inventory.read'))return '<p>Cần quyền xem kho để kiểm tra chứng từ hàng đổi.</p>';
   return `<section data-exchange-tools="${esc(c.id)}" style="display:grid;gap:12px;margin:16px 0;"><h4>Chứng từ xuất hàng đổi</h4><p>Đổi toàn bộ sản phẩm trong đơn, giữ nguyên giá bán. Chọn phiên bản cùng sản phẩm, không bù hoặc trả chênh lệch.</p><button type="button" class="secondary-button" data-load-exchange="${esc(c.id)}">${c.exchange_issue?.status==='posted'?'Xem chứng từ hàng đổi':'Kiểm tra kho và lập chứng từ'}</button><div data-exchange-content></div><p role="status" aria-live="polite" data-exchange-status></p></section>`;
  }
+ function refundConversion(c) {
+  if (!window.GAERUAdmin.can('orders.write') || c.kind !== 'return' || c.return_type !== 'exchange' ||
+      !['requested', 'approved', 'received'].includes(c.status) ||
+      c.exchange_issue?.status === 'posted' || ['in_transit', 'delivered'].includes(c.outbound_status)) return '';
+  return `<details><summary>Chuyển sang trả hàng và hoàn tiền</summary>
+    <form data-rma-convert="${esc(c.id)}" data-version="${c.version}">
+      <label>Lý do chuyển phương án<textarea name="reason" minlength="5" maxlength="2000" required></textarea></label>
+      <label><input name="confirmedByCustomer" type="checkbox" required> Khách đã đồng ý chuyển sang hoàn tiền</label>
+      <button type="submit" class="secondary-button">Lưu phương án hoàn tiền</button>
+    </form></details>`;
+ }
  function renderExchangeOptions(container,data,record){
   const canIssue=window.GAERUAdmin.can('orders.write')&&window.GAERUAdmin.can('inventory.approve');
   let html='';
@@ -50,7 +61,16 @@
   else if(!canIssue)html+='<p>Cần quyền duyệt kho và xử lý đơn hàng để xác nhận xuất hàng đổi.</p>';
   else html+=`<form data-exchange-issue="${esc(record.id)}" data-version="${data.version}" style="display:grid;gap:14px;"><label>Kho xuất hàng đổi<select name="warehouseId" required>${data.warehouses.map(warehouse=>`<option value="${esc(warehouse.id)}">${esc(warehouse.code)} · ${esc(warehouse.name)}</option>`).join('')}</select></label>${data.items.map(item=>`<fieldset style="min-width:0;display:grid;gap:8px;"><legend>${esc(item.productName)} × ${item.quantity}</legend><p>Đã mua: ${esc(item.variantName)} · ${esc(item.sku)} · ${new Intl.NumberFormat('vi-VN').format(item.unitPriceVnd)} ₫ / sản phẩm.</p><label>Phiên bản đổi<select data-exchange-item="${esc(item.orderItemId)}" required>${item.candidates.map(candidate=>`<option value="${esc(candidate.variantId)}">${esc(candidate.name)} · ${esc(candidate.sku)}</option>`).join('')}</select></label><p data-exchange-stock-for="${esc(item.orderItemId)}" aria-live="polite"></p></fieldset>`).join('')}<label>Lý do xuất hàng đổi<textarea name="reason" required minlength="5" maxlength="1000"></textarea></label><label style="display:flex;align-items:flex-start;gap:8px;"><input name="confirmedReceivedAll" type="checkbox" required style="flex:none;margin-top:4px;"><span>Tôi đã nhận đủ hàng trả và xác nhận xuất đủ hàng đổi theo đơn.</span></label><button type="submit" class="primary-button">Xác nhận xuất kho hàng đổi</button></form>`;
   container.innerHTML=html;
-  const form=container.querySelector('[data-exchange-issue]');if(form)updateExchangeStock(form,data);
+  const form=container.querySelector('[data-exchange-issue]');
+  if (form) applyWarehouseReplacements(form, data);
+ }
+ function applyWarehouseReplacements(form, data) {
+  const replacements = data.warehouses.find(warehouse => warehouse.id === form.elements.warehouseId.value)?.replacements;
+  for (const field of form.querySelectorAll('[data-exchange-item]')) {
+   const replacement = replacements?.[field.dataset.exchangeItem];
+   if (replacement) field.value = replacement;
+  }
+  updateExchangeStock(form, data);
  }
  function updateExchangeStock(form,data){
   for(const item of data.items){const select=form.querySelector('[data-exchange-item="'+item.orderItemId+'"]'),candidate=item.candidates.find(candidate=>candidate.variantId===select.value),quantity=candidate?.stock.find(stock=>stock.warehouseId===form.elements.warehouseId.value)?.quantity||0;
@@ -82,6 +102,7 @@
     ${Number(c.refund_amount_vnd)>0||Number(c.loyalty_clawback_vnd)>0?`<p>${Number(c.refund_amount_vnd)>0?`Đã ghi nhận chứng từ hoàn tiền: ${new Intl.NumberFormat('vi-VN').format(Number(c.refund_amount_vnd))} ₫.`:'Đã khấu trừ toàn bộ số tiền hoàn (thực hoàn 0 ₫).'}${Number(c.loyalty_clawback_vnd)>0?` (Đã khấu trừ ${new Intl.NumberFormat('vi-VN').format(Number(c.loyalty_clawback_vnd))} ₫ GAERU Xu đã tiêu)`:''}</p>`:''}
     ${caseActions(c)}
     ${exchangeTools(c)}
+    ${refundConversion(c)}
     ${logisticsEditor(c)}
    </article>`).join('')||'<p>Không có yêu cầu trong thư mục này.</p>';
   }catch(e){if(version===loading)list.textContent=e.message;}
@@ -134,8 +155,32 @@
   }catch(error){if(section.isConnected){status.classList.add('is-error');status.textContent=error.message;}}
   finally{if(button.isConnected)button.disabled=false;}
  });
- panel.addEventListener('change',event=>{const form=event.target.closest('[data-exchange-issue]');if(form){const data=exchangeOptionsById.get(form.dataset.exchangeIssue);if(data)updateExchangeStock(form,data);const feedback=form.closest('[data-exchange-tools]').querySelector('[data-exchange-status]');if(feedback.classList.contains('is-error')){feedback.classList.remove('is-error');feedback.textContent='';}}});
+ panel.addEventListener('change',event=>{const form=event.target.closest('[data-exchange-issue]');if(form){const data=exchangeOptionsById.get(form.dataset.exchangeIssue);if(data){if(event.target.name==='warehouseId')applyWarehouseReplacements(form,data);else updateExchangeStock(form,data);}const feedback=form.closest('[data-exchange-tools]').querySelector('[data-exchange-status]');if(feedback.classList.contains('is-error')){feedback.classList.remove('is-error');feedback.textContent='';}}});
  panel.addEventListener('submit',async e=>{
+  const conversionForm = e.target.closest('[data-rma-convert]');
+  if (conversionForm) {
+   e.preventDefault();
+   const button = conversionForm.querySelector('button[type=submit]');
+   if (button.disabled) return;
+   button.disabled = true;
+   try {
+    await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales/' + encodeURIComponent(conversionForm.dataset.rmaConvert) + '/convert-to-refund', {
+     method:'PATCH',
+     body:JSON.stringify({
+      version:Number(conversionForm.dataset.version), reason:conversionForm.elements.reason.value,
+      confirmedByCustomer:conversionForm.elements.confirmedByCustomer.checked
+     })
+    });
+    await load();
+    document.dispatchEvent(new window.CustomEvent('gaeru:after-sales-updated'));
+    window.GAERUAdmin.showGlobal('Đã lưu phương án hoàn tiền. Hãy đối soát và xử lý hoàn tiền trong hồ sơ.');
+   } catch (error) {
+    window.GAERUAdmin.showGlobal(error.message, true);
+   } finally {
+    button.disabled = false;
+   }
+   return;
+  }
   const exchangeForm=e.target.closest('[data-exchange-issue],[data-exchange-void]');
   if(exchangeForm){
    e.preventDefault();if(exchangeForm.dataset.saving)return;
