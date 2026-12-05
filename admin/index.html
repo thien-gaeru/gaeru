@@ -46,7 +46,7 @@
           <button class="sidebar-toggle secondary-button" type="button" aria-controls="admin-navigation" aria-expanded="false">Menu quản lý <span aria-hidden="true">☰</span></button>
           <nav id="admin-navigation" aria-label="Quản trị">
             <div class="nav-group"><button class="nav-item is-active" type="button" data-view="overview" data-permission="dashboard.read">Trang tổng quan</button></div><div class="nav-group"><button class="nav-item" type="button" data-view="notifications" data-permission="dashboard.read">Thông báo <span class="notice-count" data-notice-count hidden>0</span></button></div>
-            <div class="nav-group"><button class="nav-item" type="button" data-view="internal-ai" data-permission="dashboard.read" style="color:#035e8c;font-weight:600;"><span aria-hidden="true" style="font-size:14px;margin-right:4px;">🤖</span> GAERU AI</button></div>
+            <div class="nav-group"><button class="nav-item" type="button" data-view="internal-ai" data-permission="dashboard.read" style="color:#035e8c;font-weight:600;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="margin-right:4px;vertical-align:-3px;"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M9 16.5h6"/></svg> GAERU AI</button></div>
             <button class="nav-item" type="button" data-view="owner" data-permission="dashboard.read" data-owner-only hidden style="display:none !important;" aria-hidden="true" tabindex="-1">Quản trị tối cao</button>
             <div class="nav-group" data-nav-group="sales">
               <button class="nav-group-label nav-group-toggle" type="button" aria-expanded="true" data-toggle-nav-group="sales">
@@ -278,7 +278,7 @@
 
                 <article class="health-item-card">
                   <div class="health-item-top">
-                    <span class="health-item-icon">🤖</span>
+                    <span class="health-item-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>
                     <span class="health-pill tag-healthy" id="health-bot-status">Đang bật</span>
                   </div>
                   <strong class="health-item-title">Chống Bot &amp; Chống Spam</strong>
@@ -589,7 +589,7 @@
                 <div class="copilot-chat-header">
                   <div class="copilot-header-info">
                     <button type="button" class="secondary-button copilot-mobile-threads-btn" id="btn-mobile-copilot-threads" data-no-action-feedback aria-expanded="false">☰ Hội thoại</button>
-                    <span class="copilot-badge">🤖 GAERU AI</span>
+                    <span class="copilot-badge"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:4px;"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M9 16.5h6"/></svg>GAERU AI</span>
                     <span class="copilot-model-badge">GAERU Native AI</span>
                     <span class="copilot-rbac-badge" id="copilot-user-role">Vai trò: Quản lý</span>
                   </div>
@@ -599,7 +599,7 @@
                 </div>
                 <div class="copilot-messages" id="copilot-messages" aria-live="polite">
                   <div class="copilot-welcome">
-                    <div class="copilot-avatar">🤖</div>
+                    <div class="copilot-avatar" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M9 16.5h6"/></svg></div>
                     <h2>Xin chào! Tôi là GAERU AI</h2>
                     <p>Trợ lý Điều hành Doanh nghiệp AI thông minh 24/7. Tôi có thể giúp bạn phân tích doanh thu, kiểm tra tồn kho, đối soát đơn hàng và tự động hóa các tác vụ quản trị.</p>
                   </div>
@@ -620,7 +620,7 @@
       <div class="gaeru-ai-modal-dialog" role="dialog" aria-modal="true" aria-label="Trợ lý GAERU AI">
         <header class="gaeru-ai-modal-header">
           <div class="gaeru-ai-modal-header-left">
-            <span class="copilot-badge">🤖 GAERU AI</span>
+            <span class="copilot-badge"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-2px;margin-right:4px;"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M9 16.5h6"/></svg>GAERU AI</span>
             <span class="copilot-model-badge">GAERU Native AI</span>
             <span class="copilot-rbac-badge" id="modal-copilot-user-role">Vai trò: Quản lý</span>
           </div>
@@ -632,7 +632,7 @@
       </div>
     </div>
     <button type="button" id="floating-copilot-btn" class="floating-copilot-trigger" title="Mở GAERU AI (Ctrl + Space)" aria-label="Mở GAERU AI" hidden>
-      <span class="floating-copilot-icon">🤖</span>
+      <span class="floating-copilot-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M9 16.5h6"/></svg></span>
       <span class="floating-copilot-label">GAERU AI</span>
     </button>
   </body>

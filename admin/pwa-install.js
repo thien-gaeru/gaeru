@@ -70,7 +70,7 @@
       '</div>';
     } else {
       platformHtml = '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:14px 0;font-size:13px;line-height:1.6">' +
-        '<strong style="display:block;color:#0f172a;font-size:14px;margin-bottom:8px">🤖 Hướng dẫn cài đặt trên Android / Máy tính (Chrome, Edge):</strong>' +
+        '<strong style="display:block;color:#0f172a;font-size:14px;margin-bottom:8px">Hướng dẫn cài đặt trên Android / Máy tính (Chrome, Edge):</strong>' +
         '<ol style="margin:0;padding-left:20px;color:#334155">' +
           '<li>Mở menu trình duyệt (biểu tượng <strong>⋮</strong> ở góc trên bên phải).</li>' +
           '<li>Chọn <strong>"Cài đặt ứng dụng"</strong> hoặc <strong>"Thêm vào Màn hình chính"</strong>.</li>' +

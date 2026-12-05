@@ -342,7 +342,7 @@
       if (!messages || messages.length === 0) {
         messagesEl.innerHTML = `
           <div class="copilot-welcome">
-            <div class="copilot-avatar">🤖</div>
+            <div class="copilot-avatar" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M12 3v4"/><circle cx="9.5" cy="13" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13" r="1" fill="currentColor" stroke="none"/><path d="M9 16.5h6"/></svg></div>
             <h2>Xin chào! Tôi là GAERU AI</h2>
             <p>Trợ lý Điều hành Doanh nghiệp AI thông minh 24/7. Tôi có thể giúp bạn phân tích doanh thu, kiểm tra tồn kho, đối soát đơn hàng và tự động hóa các tác vụ quản trị.</p>
           </div>
@@ -417,7 +417,7 @@
     // Tạo placeholder của assistant
     const assistantBubble = appendMessageUI('assistant', '');
     if (assistantBubble) {
-      assistantBubble.innerHTML = '<span class="copilot-loading">🤖 GAERU AI đang truy vấn dữ liệu...</span>';
+      assistantBubble.innerHTML = '<span class="copilot-loading">GAERU AI đang truy vấn dữ liệu...</span>';
     }
     scrollMessagesBottom();
 

@@ -255,6 +255,38 @@
     return 'Không thể thực hiện thao tác. Vui lòng thử lại.';
   }
 
+  function pauseCurrentActionForDialog() {
+    const modalCtx = current || (active.size === 1 ? [...active][0] : null);
+    const pausedAction = modalCtx && !modalCtx.responses.length ? modalCtx : null;
+    if (!pausedAction) return null;
+    pausedAction.modalOpen = true;
+    pausedAction.button.classList?.remove?.('gaeru-action-busy');
+    for (const [name, value] of [['aria-busy', pausedAction.busy], ['aria-disabled', pausedAction.disabled]]) {
+      if (value === null) pausedAction.button.removeAttribute?.(name);
+      else pausedAction.button.setAttribute?.(name, value);
+    }
+    pausedAction.spinner?.remove?.();
+    pausedAction.started = false;
+    return pausedAction;
+  }
+
+  try {
+    if (typeof HTMLDialogElement !== 'undefined' && HTMLDialogElement.prototype) {
+      for (const methodName of ['showModal', 'show']) {
+        const orig = HTMLDialogElement.prototype[methodName];
+        if (typeof orig === 'function') {
+          HTMLDialogElement.prototype[methodName] = function (...args) {
+            const paused = pauseCurrentActionForDialog();
+            if (paused && typeof this.addEventListener === 'function') {
+              this.addEventListener('close', () => { paused.modalOpen = false; }, { once: true });
+            }
+            return orig.apply(this, args);
+          };
+        }
+      }
+    }
+  } catch (_) {}
+
   function dismissNotice(item) {
     if (!item) return;
     const prevTimer = noticeTimers.get(item);
@@ -461,18 +493,7 @@
       backdrop.setAttribute('aria-labelledby', titleId);
       backdrop.setAttribute('aria-describedby', messageId);
 
-      const modalCtx = current || (active.size === 1 ? [...active][0] : null);
-      const pausedAction = modalCtx && !modalCtx.responses.length ? modalCtx : null;
-      if (pausedAction) {
-        pausedAction.modalOpen = true;
-        pausedAction.button.classList?.remove?.('gaeru-action-busy');
-        for (const [name, value] of [['aria-busy', pausedAction.busy], ['aria-disabled', pausedAction.disabled]]) {
-          if (value === null) pausedAction.button.removeAttribute?.(name);
-          else pausedAction.button.setAttribute?.(name, value);
-        }
-        pausedAction.spinner?.remove?.();
-        pausedAction.started = false;
-      }
+      const pausedAction = pauseCurrentActionForDialog();
 
       const card = document.createElement('form');
       card.className = 'gaeru-modal-card gaeru-modal-' + type + (danger ? ' is-danger-card' : '');

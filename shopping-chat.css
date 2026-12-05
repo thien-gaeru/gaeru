@@ -543,7 +543,7 @@
 
 [data-chat-thread] time {
   font-size: 11px !important;
-  color: #86868b !important;
+  color: #59595e !important;
   align-self: flex-end !important;
 }
 
@@ -671,7 +671,7 @@
   min-height: 340px !important;
   text-align: center !important;
   padding: 30px 20px !important;
-  color: #86868b !important;
+  color: #59595e !important;
 }
 
 .admin-chat-empty-icon {
