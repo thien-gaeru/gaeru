@@ -29,9 +29,11 @@ const path = require('node:path');
 const os = require('node:os');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
-try {
-  require('dotenv').config({ path: path.join(ROOT_DIR, '.env') });
-} catch (_) {}
+if (require.main === module) {
+  try {
+    require('dotenv').config({ path: path.join(ROOT_DIR, '.env') });
+  } catch (_) {}
+}
 const LOGS_DIR = path.join(ROOT_DIR, 'logs');
 const PID_FILE = path.join(LOGS_DIR, 'supervisor.pid');
 const SERVER_PID_FILE = path.join(LOGS_DIR, 'server.pid');
@@ -50,16 +52,11 @@ const MAX_CONSECUTIVE_FAILURES = 3;
 const MAX_LOG_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 const SERVER_PORT = parseInt(process.env.PORT || '3000', 10);
 
-if (!fs.existsSync(LOGS_DIR)) {
-  fs.mkdirSync(LOGS_DIR, { recursive: true });
-}
-
-// Bỏ qua lỗi EPIPE / EBADF trên stdout/stderr khi chạy ngầm không có console
-if (process.stdout && typeof process.stdout.on === 'function') {
-  process.stdout.on('error', () => {});
-}
-if (process.stderr && typeof process.stderr.on === 'function') {
-  process.stderr.on('error', () => {});
+if (require.main === module) {
+  if (!fs.existsSync(LOGS_DIR)) fs.mkdirSync(LOGS_DIR, { recursive: true });
+  // Bỏ qua lỗi EPIPE / EBADF khi CLI chạy ngầm không có console.
+  if (process.stdout && typeof process.stdout.on === 'function') process.stdout.on('error', () => {});
+  if (process.stderr && typeof process.stderr.on === 'function') process.stderr.on('error', () => {});
 }
 
 function preventSystemSleep() {
@@ -180,19 +177,19 @@ function isCloudflaredRunning() {
 
 const cliArg = (process.argv[2] || '').toLowerCase();
 
-if (cliArg === 'status') {
-  checkStatus();
-  return;
-}
-
-if (cliArg === 'stop') {
-  stopSupervisor();
-  process.exit(0);
-}
-
-if (cliArg === 'restart' || cliArg === 'reload') {
-  restartServer();
-  process.exit(0);
+if (require.main === module) {
+  if (cliArg === 'status') {
+    checkStatus();
+    return;
+  }
+  if (cliArg === 'stop') {
+    stopSupervisor();
+    process.exit(0);
+  }
+  if (cliArg === 'restart' || cliArg === 'reload') {
+    restartServer();
+    process.exit(0);
+  }
 }
 
 function checkStatus() {
@@ -285,20 +282,22 @@ function restartServer() {
 // SUPERVISOR DAEMON CORE
 // ============================================================================
 
-// Kiểm tra single-instance
-if (fs.existsSync(PID_FILE)) {
-  const existingPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
-  if (isPidAlive(existingPid) && existingPid !== process.pid) {
-    log(`Supervisor đã chạy ngầm với PID ${existingPid}. Hủy tiến trình trùng lặp.`, 'WARN');
-    process.exit(0);
+function initializeSupervisorState() {
+  // Only the CLI daemon claims or clears operational state. Importing the
+  // exported drain helper must never terminate its caller or mutate signals.
+  if (fs.existsSync(PID_FILE)) {
+    const existingPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
+    if (isPidAlive(existingPid) && existingPid !== process.pid) {
+      log(`Supervisor đã chạy ngầm với PID ${existingPid}. Hủy tiến trình trùng lặp.`, 'WARN');
+      return false;
+    }
   }
+  fs.writeFileSync(PID_FILE, String(process.pid), 'utf8');
+  try { if (fs.existsSync(STOP_FILE)) fs.unlinkSync(STOP_FILE); } catch (_) {}
+  try { if (fs.existsSync(RELOAD_FILE)) fs.unlinkSync(RELOAD_FILE); } catch (_) {}
+  log(`GAERU Watchdog Supervisor khởi động với PID ${process.pid}`);
+  return true;
 }
-
-fs.writeFileSync(PID_FILE, String(process.pid), 'utf8');
-try { if (fs.existsSync(STOP_FILE)) fs.unlinkSync(STOP_FILE); } catch (_) {}
-try { if (fs.existsSync(RELOAD_FILE)) fs.unlinkSync(RELOAD_FILE); } catch (_) {}
-
-log(`GAERU Watchdog Supervisor khởi động với PID ${process.pid}`);
 
 let childProcess = null;
 let isShuttingDown = false;
@@ -590,6 +589,7 @@ if (require.main === module) {
     log('Server Mi 6 là server chính thức vận hành độc lập. Server PC đã ngừng hoạt động hoàn toàn (đặt ALLOW_PC_SUPERVISOR=true nếu cần bật khẩn cấp).', 'WARN');
     process.exit(0);
   }
+  if (!initializeSupervisorState()) process.exit(0);
   preventSystemSleep();
   spawnServer();
   spawnCloudflared();

@@ -208,6 +208,10 @@ test('warranty server API filters by active, pending, spam and returns accurate 
   await pool.query(`INSERT INTO warranty_activations(channel, external_order_number, external_product_name, request_key, contact_name, contact_phone, status, automatic)
     VALUES('lazada', 'test', 'GAERU Speaker', gen_random_uuid(), 'test spam', '0123456789', 'pending', false)`);
 
+  // A valid Vietnamese name with no ASCII letters must stay out of the spam tab.
+  await pool.query(`INSERT INTO warranty_activations(channel, external_order_number, external_product_name, request_key, contact_name, contact_phone, status, automatic)
+    VALUES('shopee', 'SHP-UNICODE-4', 'GAERU K9', gen_random_uuid(), 'Đỗ Ý', '0901234567', 'pending', false)`);
+
   const router = createWarrantyAdminApi(pool);
   const routeLayer = router.stack.find(l => l.route && l.route.path === '/warranties');
   assert.ok(routeLayer, 'Route /warranties not found');
@@ -246,11 +250,12 @@ test('warranty server API filters by active, pending, spam and returns accurate 
   // 1. Query all
   const allRes = await callApi({ filter: 'all' });
   assert.equal(allRes.status, 200);
-  assert.equal(allRes.data.counts.total, 3);
+  assert.equal(allRes.data.counts.total, 4);
   assert.equal(allRes.data.counts.active, 1);
-  assert.equal(allRes.data.counts.pending, 2);
+  assert.equal(allRes.data.counts.pending, 3);
   assert.equal(allRes.data.counts.spam, 1);
-  assert.equal(allRes.data.activations.length, 3);
+  assert.equal(allRes.data.activations.length, 4);
+  assert.equal(allRes.data.activations.find(row => row.contactName === 'Đỗ Ý').isSpam, false);
 
   // 2. Query active only
   const activeRes = await callApi({ filter: 'active' });
@@ -261,7 +266,7 @@ test('warranty server API filters by active, pending, spam and returns accurate 
   // 3. Query pending only
   const pendingRes = await callApi({ filter: 'pending' });
   assert.equal(pendingRes.status, 200);
-  assert.equal(pendingRes.data.activations.length, 2);
+  assert.equal(pendingRes.data.activations.length, 3);
   assert.ok(pendingRes.data.activations.every(w => w.status === 'pending'));
 
   // 4. Query spam only

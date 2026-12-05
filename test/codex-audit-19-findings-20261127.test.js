@@ -287,7 +287,7 @@ test('#04 & #05: MoMo loyalty clawback caps future refunds (including pre-migrat
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     };
 
-    // === #04a: Post-migration MoMo refund persists loyalty_clawback_vnd and caps refund #2 ===
+    // === #04a: Partial refund revokes only proportional earn; full settlement caps cash offset ===
     const c1 = await seedCustomer(pool, { email: 'momo-clawback@example.com' });
     const o1 = await seedOrder(pool, { customerId: c1.id, paymentMethod: 'momo', paymentStatus: 'paid', status: 'processing', totalVnd: 1000000, subtotalVnd: 1000000 });
     await pool.query(
@@ -308,9 +308,11 @@ test('#04 & #05: MoMo loyalty clawback caps future refunds (including pre-migrat
       fetcher: momoOkFetcher
     });
     assert.equal(r1.refund.status, 'succeeded');
-    assert.equal(r1.refund.loyaltyClawbackVnd, 10000, 'refund #1 must persist 10,000 VND loyalty_clawback_vnd');
+    assert.equal(r1.refund.loyaltyClawbackVnd, 0, 'partial settlement records spent proportional earnings as debt, not full-order cash clawback');
+    const partialLoyalty=(await pool.query('SELECT lifetime_earned,clawback_debt_points FROM customer_loyalty WHERE customer_id=$1',[c1.id])).rows[0];
+    assert.deepEqual(partialLoyalty,{lifetime_earned:6000,clawback_debt_points:4000});
 
-    // Refund #2 for 600,000 MUST be rejected (only 590,000 remains after 400,000 + 10,000 clawback)
+    // Of 600,000 principal left, the remaining 6,000 spent Xu must offset the final cash refund.
     await assert.rejects(
       () => initiateMomoRefund(pool, config, {
         orderNumber: o1.orderNumber,
@@ -319,22 +321,24 @@ test('#04 & #05: MoMo loyalty clawback caps future refunds (including pre-migrat
         actor: { username: 'owner', role: 'owner', source: 'admin' },
         fetcher: momoOkFetcher
       }),
-      (err) => err && err.status === 409 && /590\.000/.test(err.message)
+      (err) => err && err.status === 409 && /594\.000/.test(err.message)
     );
 
-    // Refund #2 for 590,000 succeeds and settles full 1,000,000 (990,000 cash + 10,000 clawback)
+    // 994,000 cash + 6,000 final offset settles principal; 4,000 prior Xu debt stays explicit.
     const r2 = await initiateMomoRefund(pool, config, {
       orderNumber: o1.orderNumber,
-      amountVnd: 590000,
+      amountVnd: 594000,
       requestKey: randomUUID(),
       actor: { username: 'owner', role: 'owner', source: 'admin' },
       fetcher: momoOkFetcher
     });
     assert.equal(r2.refund.status, 'succeeded');
+    assert.equal(r2.refund.loyaltyClawbackVnd,6000);
+    assert.equal((await pool.query('SELECT clawback_debt_points FROM customer_loyalty WHERE customer_id=$1',[c1.id])).rows[0].clawback_debt_points,4000);
     const ledgerAfter = await getOrderRefundLedger(pool, { id: o1.id, payment_status: 'paid', total_vnd: 1000000 });
     assert.equal(ledgerAfter.grossRefundableVnd, 0);
 
-    // Finance summary endpoint MUST still preserve the 10,000 VND retained Xu clawback when order is cancelled
+    // Finance summary preserves only the 6,000 cash offset; unpaid 4,000 Xu debt is not cash revenue.
     await pool.query("UPDATE orders SET status = 'cancelled' WHERE id = $1", [o1.id]);
     const finApp = express();
     finApp.use((req, _res, next) => { req.admin = owner; next(); });
@@ -345,7 +349,7 @@ test('#04 & #05: MoMo loyalty clawback caps future refunds (including pre-migrat
       const finRes = await fetch(`http://127.0.0.1:${port}/finance/summary`);
       assert.equal(finRes.status, 200);
       const finBody = await finRes.json();
-      assert.equal(finBody.summary.salesPaidVnd, 210000, 'live /finance/summary must equal spendOrder (200,000) + retained Xu clawback on cancelled MoMo order (10,000)');
+      assert.equal(finBody.summary.salesPaidVnd, 206000, 'finance must equal spendOrder (200,000) + actual cash clawback (6,000), without counting Xu debt as cash');
     } finally {
       await new Promise((resolve) => finServer.close(resolve));
     }

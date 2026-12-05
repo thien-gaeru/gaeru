@@ -549,9 +549,44 @@ async function loadAndRenderBundles(product, currentVariantId) {
   } catch (_) {}
 }
 
-function updateBundleCardPricing(card, bundle) {
-  const currentSelector = document.querySelector("#product-variant");
-  const primaryItem = bundle.primaryItems?.find(p => p.variantId === currentSelector?.value) || bundle.primaryItems?.[0];
+function bundlePrimaryItem(bundle, selectedVariantId) {
+  return selectedVariantId
+    ? bundle.primaryItems?.find(item => item.variantId === selectedVariantId)
+    : bundle.primaryItems?.[0];
+}
+
+function planBundleCartAddition(bundle, selectedVariantId, accessoryIds, cart) {
+  const primary = bundlePrimaryItem(bundle, selectedVariantId);
+  if (!primary) return { error: "Phiên bản đang chọn không áp dụng combo này. Vui lòng chọn phiên bản phù hợp.", additions: [] };
+  if (!accessoryIds.length) return { error: "Vui lòng chọn ít nhất một sản phẩm mua kèm.", additions: [] };
+  const required = new Map();
+  for (const item of [primary, ...accessoryIds.map(id => bundle.bundledItems?.find(item => item.variantId === id))]) {
+    const quantity = Number(item?.minQuantity ?? 1);
+    if (!item || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+      return { error: "Thông tin combo đã thay đổi. Vui lòng tải lại sản phẩm.", additions: [] };
+    }
+    const existing = required.get(item.variantId);
+    required.set(item.variantId, { item, quantity: quantity + (existing?.quantity || 0) });
+  }
+  const additions = [];
+  for (const [variantId, { item, quantity }] of required) {
+    const selected = cartRows([{ variantId, quantity: 1 }])[0];
+    const catalogStock = Number(selected?.variant.stockQuantity);
+    const bundleStock = Number(item.stockQuantity ?? catalogStock);
+    const stock = Math.min(catalogStock, bundleStock);
+    const alreadyInCart = cart.filter(row => row.variantId === variantId).reduce((sum, row) => sum + row.quantity, 0);
+    const remaining = Number.isFinite(stock) ? Math.max(0, Math.min(99, stock) - alreadyInCart) : 0;
+    if (!selected || selected.variant.active === false || selected.product.active === false || quantity > remaining) {
+      const label = item.variantName || item.productName || "Sản phẩm";
+      return { error: `Không thể thêm đủ combo: ${label} cần thêm ${quantity}, hiện chỉ có thể thêm ${remaining}. Giỏ hàng chưa thay đổi.`, additions: [] };
+    }
+    additions.push({ variantId, quantity });
+  }
+  return { error: "", additions };
+}
+
+function updateBundleCardPricing(card, bundle, selectedVariantId = document.querySelector("#product-variant")?.value) {
+  const primaryItem = bundlePrimaryItem(bundle, selectedVariantId);
   const primaryMinQty = Math.max(1, Number(primaryItem?.minQuantity) || 1);
   const primaryPrice = primaryItem ? primaryItem.priceVnd * primaryMinQty : 0;
 
@@ -562,12 +597,17 @@ function updateBundleCardPricing(card, bundle) {
     const titleEl = primaryCard.querySelector("strong");
     if (titleEl) titleEl.textContent = primaryItem.productName;
     const varEl = primaryCard.querySelector("small");
-    if (varEl) varEl.textContent = formatDisplayLabel(primaryItem.variantName);
+    if (varEl) varEl.textContent = `${formatDisplayLabel(primaryItem.variantName)} · Số lượng: ${primaryMinQty}`;
     const priceEl = primaryCard.querySelector(".item-price");
     if (priceEl) priceEl.textContent = formatPrice(primaryItem.priceVnd);
   }
 
   const checkedBoxes = [...(card.querySelectorAll("[data-bundle-accessory]:checked") || [])];
+  for (const box of card.querySelectorAll("[data-bundle-accessory]")) {
+    const item = bundle.bundledItems?.find(item => item.variantId === box.dataset.bundleAccessory);
+    const label = box.closest('.secondary-card')?.querySelector('small');
+    if (item && label) label.textContent = `${formatDisplayLabel(item.variantName)} · Số lượng: ${Math.max(1, Number(item.minQuantity) || 1)}`;
+  }
   let secondaryTotal = 0;
   for (const box of checkedBoxes) {
     const secItem = bundle.bundledItems?.find(it => it.variantId === box.dataset.bundleAccessory);
@@ -590,7 +630,12 @@ function updateBundleCardPricing(card, bundle) {
   if (origEl) origEl.textContent = formatPrice(originalTotal);
   if (finalEl) finalEl.textContent = formatPrice(finalTotal);
   const addBtn = card.querySelector(`[data-add-bundle="${bundle.id}"]`);
-  if (addBtn) addBtn.disabled = checkedBoxes.length === 0;
+  const plan = planBundleCartAddition(bundle, selectedVariantId, checkedBoxes.map(box => box.dataset.bundleAccessory), readCart());
+  if (addBtn) addBtn.disabled = Boolean(plan.error) || addBtn.dataset.addingLock === "1";
+  const feedback = card.querySelector(`[data-bundle-feedback="${bundle.id}"]`);
+  if (feedback) feedback.textContent = plan.error;
+  const badge = card.querySelector('.bundle-badge');
+  if (badge) badge.textContent = plan.error ? 'Chưa thể thêm' : `-${bundle.discountType === 'percent' ? bundle.discountValue + '%' : formatPrice(discount)}`;
 }
 
 function updateAllBundleCards(selectedVariantId) {
@@ -598,22 +643,23 @@ function updateAllBundleCards(selectedVariantId) {
   if (!container || !window.__currentBundles) return;
   for (const bundle of window.__currentBundles) {
     const card = container.querySelector(`[data-bundle-id="${bundle.id}"]`);
-    if (card) updateBundleCardPricing(card, bundle);
+    if (card) updateBundleCardPricing(card, bundle, selectedVariantId);
   }
 }
 
 function renderBundlesHtml(container, bundles, currentVariantId) {
   if (!container || !bundles) return;
   container.innerHTML = bundles.map(b => {
-    const primaryItem = b.primaryItems?.find(p => p.variantId === currentVariantId) || b.primaryItems?.[0];
+    const primaryItem = bundlePrimaryItem(b, currentVariantId) || b.primaryItems?.[0];
     const bundledItems = b.bundledItems || [];
     if (!primaryItem || !bundledItems.length) return "";
+    const plan = planBundleCartAddition(b, currentVariantId, bundledItems.map(item => item.variantId), readCart());
     return `
       <section class="product-bundle-cross-sell" data-bundle-id="${escapeHtml(b.id)}">
         <div class="bundle-header">
           <h3 class="bundle-title">
             <span>Ưu đãi mua kèm: ${escapeHtml(b.title)}</span>
-            <span class="bundle-badge">-${b.discountType === 'percent' ? b.discountValue + '%' : formatPrice(b.discountValue)}</span>
+            <span class="bundle-badge">${plan.error ? 'Chưa thể thêm' : '-' + (b.discountType === 'percent' ? b.discountValue + '%' : formatPrice(b.discountValue))}</span>
           </h3>
           ${b.description ? `<p class="bundle-desc">${escapeHtml(b.description)}</p>` : ''}
         </div>
@@ -622,7 +668,7 @@ function renderBundlesHtml(container, bundles, currentVariantId) {
             <img src="${escapeHtml(safeProductImage(primaryItem.imageUrl))}" alt="${escapeHtml(primaryItem.productName)}" width="52" height="52" loading="lazy" fetchpriority="low">
             <div class="bundle-item-info">
               <strong>${escapeHtml(primaryItem.productName)}</strong>
-              <small>${escapeHtml(formatDisplayLabel(primaryItem.variantName))}</small>
+              <small>${escapeHtml(formatDisplayLabel(primaryItem.variantName))} · Số lượng: ${Math.max(1, Number(primaryItem.minQuantity) || 1)}</small>
               <span class="item-price">${formatPrice(primaryItem.priceVnd)}</span>
             </div>
           </div>
@@ -634,7 +680,7 @@ function renderBundlesHtml(container, bundles, currentVariantId) {
                 <img src="${escapeHtml(safeProductImage(item.imageUrl))}" alt="${escapeHtml(item.productName)}" width="52" height="52" loading="lazy" fetchpriority="low">
                 <div class="bundle-item-info">
                   <strong>${escapeHtml(item.productName)}</strong>
-                  <small>${escapeHtml(formatDisplayLabel(item.variantName))}</small>
+                  <small>${escapeHtml(formatDisplayLabel(item.variantName))} · Số lượng: ${Math.max(1, Number(item.minQuantity) || 1)}</small>
                   <span class="item-price">${formatPrice(item.priceVnd)}</span>
                 </div>
               </label>
@@ -646,14 +692,88 @@ function renderBundlesHtml(container, bundles, currentVariantId) {
             <span class="bundle-original-price" data-bundle-orig="${escapeHtml(b.id)}">${formatPrice(b.originalComboTotal)}</span>
             <strong class="bundle-final-price" data-bundle-final="${escapeHtml(b.id)}">${formatPrice(b.discountedComboTotal)}</strong>
           </div>
-          <button type="button" class="button button-blue bundle-add-button" data-add-bundle="${escapeHtml(b.id)}">
+          <button type="button" class="button button-blue bundle-add-button" data-add-bundle="${escapeHtml(b.id)}"${plan.error ? ' disabled' : ''}>
             Thêm combo vào giỏ
           </button>
         </div>
-        <p class="bundle-feedback" data-bundle-feedback="${escapeHtml(b.id)}" role="status" aria-live="polite"></p>
+        <p class="bundle-feedback" data-bundle-feedback="${escapeHtml(b.id)}" role="status" aria-live="polite">${escapeHtml(plan.error)}</p>
       </section>
     `;
   }).join("");
+}
+
+async function addBundleToCart(button) {
+  if (button.disabled || button.dataset.addingLock === "1") return;
+  const card = button.closest("[data-bundle-id]");
+  let bundle = (window.__currentBundles || []).find(item => item.id === button.dataset.addBundle);
+  if (!bundle || !card) return;
+  const feedback = card.querySelector('[data-bundle-feedback]');
+  const selectedVariantId = document.querySelector('#product-variant')?.value || '';
+  const selectedAccessories = () => [...card.querySelectorAll('[data-bundle-accessory]:checked')].map(box => box.dataset.bundleAccessory);
+  const accessoryIds = selectedAccessories();
+  const initialPlan = planBundleCartAddition(bundle, selectedVariantId, accessoryIds, readCart());
+  if (initialPlan.error) {
+    if (feedback) feedback.textContent = initialPlan.error;
+    button.disabled = true;
+    return;
+  }
+  const owner = cartOwner();
+  let unavailable = false;
+  button.dataset.addingLock = "1";
+  button.disabled = true;
+  try {
+    const primary = bundlePrimaryItem(bundle, selectedVariantId);
+    const slug = primary?.productSlug || cartRows([{ variantId: primary?.variantId, quantity: 1 }])[0]?.product.slug;
+    if (!slug) throw new Error('Không thể xác minh combo. Vui lòng tải lại sản phẩm.');
+    let data;
+    try {
+      const response = await fetch(`/api/products/${encodeURIComponent(slug)}/bundles`, { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw new Error('Bundle refresh failed');
+      data = await response.json();
+      if (!Array.isArray(data?.bundles)) throw new Error('Invalid bundle refresh response');
+    } catch (_) {
+      throw new Error('Chưa thể kiểm tra combo. Giỏ hàng chưa thay đổi, vui lòng thử lại.');
+    }
+    const refreshed = data?.bundles?.find(item => item.id === bundle.id);
+    if (!refreshed) {
+      unavailable = true;
+      throw new Error('Combo hiện không còn áp dụng. Giỏ hàng chưa thay đổi.');
+    }
+    bundle = refreshed;
+    window.__currentBundles = window.__currentBundles.map(item => item.id === bundle.id ? bundle : item);
+    for (const item of [...(bundle.primaryItems || []), ...(bundle.bundledItems || [])]) {
+      const variant = cartRows([{ variantId: item.variantId, quantity: 1 }])[0]?.variant;
+      if (variant && Number.isFinite(Number(item.stockQuantity))) variant.stockQuantity = Number(item.stockQuantity);
+      if (variant && Number.isFinite(Number(item.priceVnd))) variant.priceVnd = Number(item.priceVnd);
+    }
+    updateBundleCardPricing(card, bundle);
+    if (owner !== cartOwner() || selectedVariantId !== (document.querySelector('#product-variant')?.value || '') ||
+        accessoryIds.slice().sort().join(',') !== selectedAccessories().sort().join(',')) {
+      throw new Error('Lựa chọn hoặc tài khoản đã thay đổi. Vui lòng kiểm tra combo và thử lại.');
+    }
+    const cart = readCart();
+    const plan = planBundleCartAddition(bundle, selectedVariantId, accessoryIds, cart);
+    if (plan.error) throw new Error(plan.error);
+    if (JSON.stringify(plan.additions) !== JSON.stringify(initialPlan.additions)) {
+      throw new Error('Số lượng combo đã thay đổi. Vui lòng kiểm tra số lượng mới và thêm lại.');
+    }
+    // All selected rows must fit before any local cart mutation. Never cap an
+    // individual row and then report that the complete combo was added.
+    for (const addition of plan.additions) {
+      const existing = cart.find(item => item.variantId === addition.variantId);
+      if (existing) existing.quantity += addition.quantity;
+      else cart.push({ ...addition });
+    }
+    if (writeCart(cart)) {
+      if (feedback) feedback.textContent = `Đã thêm combo ${bundle.title} vào giỏ hàng!`;
+      document.dispatchEvent(new CustomEvent('gaeru:open-cart'));
+    }
+  } catch (error) {
+    if (feedback) feedback.textContent = error.message || 'Chưa thể thêm combo. Giỏ hàng chưa thay đổi.';
+  } finally {
+    delete button.dataset.addingLock;
+    button.disabled = unavailable || Boolean(planBundleCartAddition(bundle, document.querySelector('#product-variant')?.value, selectedAccessories(), readCart()).error);
+  }
 }
 
 function canUseVariantGroups(variants, groups) {
@@ -2315,52 +2435,7 @@ function bindGlobalControls() {
     if(choose){if(choose.disabled)return;const product=products.find(p=>p.slug===choose.dataset.chooseCart);if(!product)return;openQuickCartDialog(product);return;}
     const bundleBtn = event.target.closest("[data-add-bundle]");
     if (bundleBtn) {
-      if (bundleBtn.disabled || bundleBtn.dataset.addingLock === "1") return;
-      bundleBtn.dataset.addingLock = "1";
-      setTimeout(() => { delete bundleBtn.dataset.addingLock; }, 350);
-      const bundleId = bundleBtn.dataset.addBundle;
-      const bundleCard = bundleBtn.closest("[data-bundle-id]");
-      const bundle = (window.__currentBundles || []).find(b => b.id === bundleId);
-      if (bundle) {
-        const currentSelector = document.querySelector("#product-variant");
-        const matchedPrimary = bundle.primaryItems?.find(p => p.variantId === currentSelector?.value) || bundle.primaryItems?.[0];
-        const primaryVariantId = matchedPrimary?.variantId || currentSelector?.value;
-        const primaryQty = Math.max(1, Number(matchedPrimary?.minQuantity) || 1);
-        const checkedAccessories = [...(bundleCard?.querySelectorAll("[data-bundle-accessory]:checked") || [])].map(cb => {
-          const vId = cb.dataset.bundleAccessory;
-          const secItem = bundle.bundledItems?.find(it => it.variantId === vId);
-          return { variantId: vId, qty: Math.max(1, Number(secItem?.minQuantity) || 1) };
-        });
-        const allToAdd = primaryVariantId ? [{ variantId: primaryVariantId, qty: primaryQty }, ...checkedAccessories] : checkedAccessories;
-        const cart = readCart();
-        const fb = bundleCard?.querySelector(`[data-bundle-feedback="${bundleId}"]`);
-        let addedAny = false;
-        let cappedMsg = "";
-        for (const { variantId: vId, qty } of allToAdd) {
-          const selected = cartRows([{ variantId: vId, quantity: 1 }])[0];
-          if (!selected || selected.variant.stockQuantity < 1) {
-            if (!cappedMsg) cappedMsg = "Một số sản phẩm trong combo hiện đã hết hàng.";
-            continue;
-          }
-          const cartMaximum = Math.min(99, selected.variant.stockQuantity);
-          const existing = cart.find(i => i.variantId === vId);
-          if (existing && existing.quantity >= cartMaximum) {
-            cappedMsg = `Phiên bản ${selected.variant.name || selected.product.name} đã đạt giới hạn tối đa ${cartMaximum} sản phẩm trong giỏ.`;
-            continue;
-          }
-          if (existing) existing.quantity = Math.min(cartMaximum, existing.quantity + qty);
-          else cart.push({ variantId: vId, quantity: Math.min(cartMaximum, qty) });
-          addedAny = true;
-        }
-        if (!addedAny) {
-          if (fb && cappedMsg) fb.textContent = cappedMsg;
-          return;
-        }
-        if (writeCart(cart)) {
-          if (fb) fb.textContent = cappedMsg ? `Đã thêm combo ${bundle.title} vào giỏ (lưu ý: ${cappedMsg})` : `Đã thêm combo ${bundle.title} vào giỏ hàng!`;
-          document.dispatchEvent(new CustomEvent("gaeru:open-cart"));
-        }
-      }
+      void addBundleToCart(bundleBtn);
       return;
     }
     const addButton = event.target.closest("[data-add-to-cart]");
@@ -2581,7 +2656,7 @@ document.addEventListener("change", (e) => {
     if (bundle && card) updateBundleCardPricing(card, bundle);
   }
 });
-document.addEventListener("gaeru:cart-updated", () => { updateCartBadge(); renderMiniCart(); renderCart(); });
+document.addEventListener("gaeru:cart-updated", () => { updateCartBadge(); renderMiniCart(); renderCart(); updateAllBundleCards(document.querySelector('#product-variant')?.value); });
 document.addEventListener("gaeru:cart-panel-open", renderMiniCart);
 document.addEventListener("gaeru:customer-updated", () => {
   resetCheckoutForNewOwner();

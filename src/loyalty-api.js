@@ -177,7 +177,94 @@ async function settleClawbackDebtInTx(client, { customerId, orderId = null, bala
   return { debtPaid, balanceAfter, clawbackDebtAfter };
 }
 
-async function previewEarnClawback(client, { customerId, orderId, lock = false }) {
+async function planEarnReversal(client, { customerId, orderId, earnedTotal, retainedEarnBaseVnd = null }) {
+  if (!Number.isSafeInteger(earnedTotal) || earnedTotal < 0) throw fail('Tổng Xu đã tích không hợp lệ.', 409);
+  const fullKey = `refund-earn:${orderId}`;
+  const history = (await client.query(
+    `SELECT event_key, calculation_snapshot FROM customer_loyalty_ledger
+     WHERE customer_id=$1 AND order_id=$2 AND
+       (event_key=$3 OR event_key LIKE $4)`,
+    [customerId, orderId, fullKey, `refund-earn-partial:${orderId}:%`]
+  )).rows;
+  if (history.some(row => row.event_key === fullKey)) return { pointsToRevoke: 0, cumulativeRevokedEarn: earnedTotal, eventKey: fullKey };
+  const reversed = history.reduce((max, row) => {
+    const value = Number(row.calculation_snapshot?.cumulativeRevokedEarn);
+    if (!Number.isSafeInteger(value) || value < 0 || value > earnedTotal) throw fail('Sổ cái thu hồi Xu cần được đối soát.', 409);
+    return Math.max(max, value);
+  }, 0);
+  let retained = 0;
+  if (retainedEarnBaseVnd !== null) {
+    if (!Number.isSafeInteger(retainedEarnBaseVnd) || retainedEarnBaseVnd < 0) throw fail('Cơ sở giữ lại Xu không hợp lệ.', 409);
+    const entries = (await client.query(
+      `SELECT points, created_at::text AS "earningCreatedAt", calculation_snapshot FROM customer_loyalty_ledger
+       WHERE customer_id=$1 AND order_id=$2 AND type='earn'`, [customerId, orderId]
+    )).rows;
+    for (const entry of entries) {
+      const issued = Math.max(0, Number(entry.points || 0));
+      const snapshot = entry.calculation_snapshot;
+      let kept;
+      if (snapshot?.version === 1 && snapshot.kind === 'earn') {
+        const originalBase = Number(snapshot.earnBaseVnd);
+        if (!Number.isSafeInteger(originalBase) || originalBase < 0) throw fail('Cơ sở tích Xu đã lưu không hợp lệ.', 409);
+        const base = Math.min(originalBase, retainedEarnBaseVnd);
+        if (snapshot.rateKind === 'basis_points' && Number.isInteger(snapshot.earnBasisPoints) && snapshot.earnBasisPoints >= 0 && snapshot.earnBasisPoints <= 10000) {
+          kept = Number(BigInt(base) * BigInt(snapshot.earnBasisPoints) / 10000n);
+        } else if (snapshot.rateKind === 'legacy_ratio' && Number.isFinite(snapshot.pointsRatio) && snapshot.pointsRatio >= 0 && snapshot.pointsRatio <= 1) {
+          kept = Math.floor(base * snapshot.pointsRatio);
+        } else throw fail('Tỷ lệ tích Xu đã lưu không hợp lệ.', 409);
+      } else {
+        // Recover only what historical evidence proves. Already-rounded points
+        // do not generally reveal the original rate; never guess today's tier.
+        const legacy = (await client.query(
+          `SELECT o.total_vnd - COALESCE((SELECT SUM(r.amount_vnd + COALESCE(r.loyalty_clawback_vnd,0))
+             FROM momo_refunds r WHERE r.order_id=o.id AND r.status='succeeded'
+               AND COALESCE(r.completed_at,r.updated_at,r.created_at) <= $2::timestamptz),0) AS base
+           FROM orders o WHERE o.id=$1`, [orderId, entry.earningCreatedAt]
+        )).rows[0];
+        const base = Math.max(0, Number(legacy?.base || 0));
+        if (!Number.isSafeInteger(base) || (issued > 0 && base === 0)) throw fail('Dữ liệu tích Xu cũ cần được đối soát.', 409);
+        const remaining = Math.min(base, retainedEarnBaseVnd);
+        if (!base || !remaining) kept = 0;
+        else if (remaining === base) kept = issued;
+        else {
+          const audits = (await client.query(
+              `SELECT metadata FROM audit_events WHERE action='loyalty.earn' AND entity_type='customer'
+               AND entity_id=$1 AND metadata->>'orderId'=$2 AND metadata->>'points'=$3`,
+              [String(customerId), String(orderId), String(issued)]
+            )).rows;
+          const candidates = new Set();
+          for (const { metadata } of audits) {
+            const rate = metadata?.earnBasisPoints;
+            if (!Number.isFinite(rate) || rate < 0 || rate > 10000) continue;
+            const historicalSnapshot = metadata?.calculationSnapshot;
+            const kind = historicalSnapshot?.version === 1 && historicalSnapshot.kind === 'earn' && historicalSnapshot.earnBaseVnd === base
+              ? historicalSnapshot.rateKind : null;
+            // Older audits do not identify integer versus legacy floating
+            // arithmetic. Both must agree before a historical value is safe.
+            if (Number.isInteger(rate) && kind !== 'legacy_ratio') {
+              const calculate = amount => Number(BigInt(amount) * BigInt(rate) / 10000n);
+              if (calculate(base) === issued) candidates.add(calculate(remaining));
+            }
+            if (kind !== 'basis_points') {
+              const ratio = metadata?.calculationSnapshot?.pointsRatio ?? (rate / 10000);
+              if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 1 && Math.floor(base * ratio) === issued) candidates.add(Math.floor(remaining * ratio));
+            }
+          }
+          if (candidates.size !== 1) throw Object.assign(fail('Dữ liệu tích Xu cũ thiếu cách tính gốc. Cần đối soát trước khi hoàn tiền một phần.', 409), { code: 'LOYALTY_EARNING_SNAPSHOT_REQUIRED' });
+          kept = [...candidates][0];
+        }
+      }
+      retained += Math.min(issued, kept);
+    }
+  }
+  const target = Math.max(reversed, earnedTotal - retained);
+  return {
+    pointsToRevoke: Math.max(0, target - reversed), cumulativeRevokedEarn: target,
+    eventKey: target >= earnedTotal ? fullKey : `refund-earn-partial:${orderId}:${target}`
+  };
+}
+
+async function previewEarnClawback(client, { customerId, orderId, lock = false, retainedEarnBaseVnd = null, revokeEarnOnly = false }) {
   if (!customerId || !orderId) {
     return { earnToRevoke: 0, recoverableFromBalance: 0, shortfallPoints: 0, currentBalance: 0, pendingRedeemRefund: 0, alreadyRevoked: false };
   }
@@ -197,7 +284,10 @@ async function previewEarnClawback(client, { customerId, orderId, lock = false }
     [orderId]
   )).rows[0];
 
-  const earnToRevoke = earnAlreadyRevoked ? 0 : Math.max(0, Number(orderAgg?.earnedOnOrder || 0));
+  const reversal = earnAlreadyRevoked ? { pointsToRevoke: 0 } : await planEarnReversal(client, {
+    customerId, orderId, earnedTotal: Math.max(0, Number(orderAgg?.earnedOnOrder || 0)), retainedEarnBaseVnd
+  });
+  const earnToRevoke = reversal.pointsToRevoke;
   const pendingRedeemRefund = Math.max(0, Number(orderAgg?.totalRedeemed || 0) - Number(orderAgg?.totalRefunded || 0));
   if (earnToRevoke <= 0 && pendingRedeemRefund <= 0) {
     return { earnToRevoke: 0, recoverableFromBalance: 0, shortfallPoints: 0, currentBalance: 0, pendingRedeemRefund: 0, alreadyRevoked: earnAlreadyRevoked };
@@ -245,7 +335,7 @@ async function previewEarnClawback(client, { customerId, orderId, lock = false }
       redeemRefundPastExpiry = Boolean(expiredCheck?.expired);
     }
   }
-  const effectivePendingRedeemRefund = redeemRefundPastExpiry ? 0 : pendingRedeemRefund;
+  const effectivePendingRedeemRefund = (redeemRefundPastExpiry || revokeEarnOnly) ? 0 : pendingRedeemRefund;
 
   if (earnToRevoke <= 0) {
     return {
@@ -332,11 +422,13 @@ async function earnPoints(client, { customerId, orderId, orderTotalVnd, pointsRa
     [customerId, newBalance, newLifetimeEarned, newTier]
   );
 
+  const calculationSnapshot = { version: 1, kind: 'earn', earnBaseVnd: effectiveEarnBaseVnd, rateKind: pointsRatio === undefined ? 'basis_points' : 'legacy_ratio', earnBasisPoints, pointsRatio: pointsRatio === undefined ? null : ratio, policyVersion: policy.version };
   const entry = await client.query(
-    `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key)
-     VALUES ($1, $2, 'earn', $3, $4, $5, $6)
+    `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key, calculation_snapshot)
+     VALUES ($1, $2, 'earn', $3, $4, $5, $6, $7)
      RETURNING *`,
-    [customerId, orderId || null, points, newBalance, reason || `Tích Xu từ đơn hàng #${orderId || ''} · ${TIER_NAMES[earningTier]} ${ratio * 100}% · Chính sách v${policy.version}`, eventKey]
+    [customerId, orderId || null, points, newBalance, reason || `Tích Xu từ đơn hàng #${orderId || ''} · ${TIER_NAMES[earningTier]} ${ratio * 100}% · Chính sách v${policy.version}`, eventKey,
+      calculationSnapshot]
   );
 
   let settlement = { debtPaid: 0, balanceAfter: newBalance, clawbackDebtAfter: loyalty.clawbackDebtPoints || 0 };
@@ -366,6 +458,7 @@ async function earnPoints(client, { customerId, orderId, orderTotalVnd, pointsRa
         tier: newTier,
         earningTier,
         earnBasisPoints: pointsRatio === undefined ? earnBasisPoints : ratio * 10000,
+        calculationSnapshot,
         policyVersion: policy.version
       }
     });
@@ -388,7 +481,12 @@ async function getPendingRefundLockedEarnPoints(client, customerId) {
   const reg = (await client.query("SELECT to_regclass('public.momo_refunds') AS tbl")).rows[0];
   if (!reg?.tbl) return 0;
   const row = (await client.query(
-    `SELECT COALESCE(SUM(ABS(l.points::bigint)), 0)::bigint AS locked
+    `SELECT COALESCE(SUM(GREATEST(earned.points - COALESCE((
+         SELECT MAX((rv.calculation_snapshot->>'cumulativeRevokedEarn')::bigint)
+         FROM customer_loyalty_ledger rv WHERE rv.customer_id=$1 AND rv.order_id=earned.order_id
+           AND rv.event_key LIKE 'refund-earn-partial:' || earned.order_id::text || ':%'
+       ),0),0)),0)::bigint AS locked
+     FROM (SELECT l.order_id, SUM(ABS(l.points::bigint)) AS points
      FROM customer_loyalty_ledger l
      WHERE l.customer_id = $1
        AND l.type = 'earn'
@@ -401,7 +499,7 @@ async function getPendingRefundLockedEarnPoints(client, customerId) {
        AND NOT EXISTS (
          SELECT 1 FROM customer_loyalty_ledger rv
          WHERE rv.event_key = 'refund-earn:' || l.order_id::text
-       )`,
+       ) GROUP BY l.order_id) earned`,
     [customerId]
   )).rows[0];
   return Math.max(0, Number(row?.locked || 0));
@@ -487,7 +585,7 @@ async function redeemPoints(client, { customerId, orderId, pointsToRedeem, maxRe
   return { success: true, existing: false, redeemedPoints: redeemAmount, discountVnd: redeemAmount, balanceAfter: newBalance, ledgerId: entry.rows[0].id };
 }
 
-async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả do đơn hủy hoặc trả hàng', actor, cashRecoveredEarnVnd = 0, revokeEarnOnly = false }) {
+async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả do đơn hủy hoặc trả hàng', actor, cashRecoveredEarnVnd = 0, revokeEarnOnly = false, retainedEarnBaseVnd = null }) {
   if (!customerId || !orderId) return { success: false, reason: 'Thiếu thông tin' };
 
   let refundedRedeem = 0;
@@ -515,11 +613,13 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
   );
 
   const pointsToRefund = Math.max(0, Number(redeemAgg?.totalRedeemed || 0) - Number(redeemAgg?.totalRefunded || 0));
-  const pointsToRevoke = earnEntry.rows.reduce((sum, r) => sum + Math.abs(r.points || 0), 0);
+  const earnedTotal = earnEntry.rows.reduce((sum, r) => sum + Math.abs(r.points || 0), 0);
 
-  let loyalty = ((!revokeEarnOnly && pointsToRefund > 0) || pointsToRevoke > 0)
+  let loyalty = ((!revokeEarnOnly && pointsToRefund > 0) || earnedTotal > 0)
     ? await getOrCreateLoyalty(client, customerId)
     : null;
+  const reversal = await planEarnReversal(client, { customerId, orderId, earnedTotal, retainedEarnBaseVnd });
+  const pointsToRevoke = reversal.pointsToRevoke;
 
   if (!revokeEarnOnly && pointsToRefund > 0) {
     const refundCount = redeemAgg?.refundCount || 0;
@@ -593,7 +693,7 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
 
   // 2. Check if order had earned points -> Revoke from balance, apply cash refund clawback, and record any remaining deficit as clawback_debt_points
   if (earnEntry.rows.length) {
-    const revokeEventKey = `refund-earn:${orderId}`;
+    const revokeEventKey = reversal.eventKey;
     const checkRevoke = await client.query('SELECT id FROM customer_loyalty_ledger WHERE event_key = $1', [revokeEventKey]);
     if (!checkRevoke.rows.length && pointsToRevoke > 0) {
       const actualRevoked = Math.min(loyalty.pointsBalance, pointsToRevoke);
@@ -621,9 +721,10 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
 
       // Even a zero-balance reversal needs a durable replay marker.
       await client.query(
-        `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key)
-         VALUES ($1, $2, 'refund', $3, $4, $5, $6)`,
-        [customerId, orderId, -actualRevoked, newBalance, `Thu hồi Xu đã tích từ đơn #${orderId}: ${reason}${detailNote}`, revokeEventKey]
+        `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key, calculation_snapshot)
+         VALUES ($1, $2, 'refund', $3, $4, $5, $6, $7)`,
+        [customerId, orderId, -actualRevoked, newBalance, `Thu hồi Xu đã tích từ đơn #${orderId}: ${reason}${detailNote}`, revokeEventKey,
+          { version: 1, kind: 'earn_reversal', revokedEarnPoints: pointsToRevoke, cumulativeRevokedEarn: reversal.cumulativeRevokedEarn, retainedEarnBaseVnd }]
       );
       loyalty.pointsBalance = newBalance;
       loyalty.clawbackDebtPoints = newDebt;

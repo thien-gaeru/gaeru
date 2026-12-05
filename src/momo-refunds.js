@@ -174,11 +174,19 @@ async function finalizeSucceededMomoRefundEffects(client, { orderId, actor = nul
   let actualCashClawbackVnd = 0;
   if (order.customer_id) {
     const { previewEarnClawback, refundPoints } = require('./loyalty-api');
-    const preview = await previewEarnClawback(client, { customerId: order.customer_id, orderId: order.id, lock: true });
-    const shortfall = Math.max(0, Number(preview?.shortfallPoints || 0));
+    const fullPreview = await previewEarnClawback(client, { customerId: order.customer_id, orderId: order.id, lock: true });
     const remainingCapacityForClawback = Math.max(0, paidBaseVnd - ledger.succeededMomoVnd - ledger.momoClawbackVnd - ledger.manualSettledVnd);
-    const plannedCashRecoveredEarnVnd = Math.min(shortfall, remainingCapacityForClawback);
-    const isFullRefund = paidBaseVnd > 0 && (ledger.succeededMomoVnd + ledger.momoClawbackVnd + ledger.manualSettledVnd + plannedCashRecoveredEarnVnd) >= paidBaseVnd;
+    const fullCashClawback = Math.min(Math.max(0, Number(fullPreview.shortfallPoints || 0)), remainingCapacityForClawback);
+    const isFullRefund = paidBaseVnd > 0 && (ledger.succeededMomoVnd + ledger.momoClawbackVnd + ledger.manualSettledVnd + fullCashClawback) >= paidBaseVnd;
+    const retainedEarnBaseVnd = isFullRefund ? null : remainingCapacityForClawback;
+    const preview = isFullRefund ? fullPreview : await previewEarnClawback(client, {
+      customerId: order.customer_id, orderId: order.id, lock: true,
+      retainedEarnBaseVnd, revokeEarnOnly: true
+    });
+    // A partial refund keeps the earnings attributable to the retained paid
+    // principal. Spent points become Xu debt; cash offset remains a final/full
+    // settlement operation so it cannot recursively reduce the retained base.
+    const plannedCashRecoveredEarnVnd = isFullRefund ? fullCashClawback : 0;
     if (preview.earnToRevoke > 0 || (isFullRefund && preview.pendingRedeemRefund > 0)) {
       loyaltyRefund = await refundPoints(client, {
         customerId: order.customer_id,
@@ -186,7 +194,8 @@ async function finalizeSucceededMomoRefundEffects(client, { orderId, actor = nul
         reason: `Hoàn tiền cổng MoMo cho đơn #${order.order_number}`,
         actor: actor || { username: 'momo', source: 'payment_gateway' },
         cashRecoveredEarnVnd: plannedCashRecoveredEarnVnd,
-        revokeEarnOnly: !isFullRefund
+        revokeEarnOnly: !isFullRefund,
+        retainedEarnBaseVnd
       });
       actualCashClawbackVnd = Math.max(0, Number(loyaltyRefund?.cashRecoveredEarn || 0));
       if (actualCashClawbackVnd > 0 && refundId) {
@@ -319,6 +328,15 @@ async function initiateMomoRefund(pool, config, {
       const { previewEarnClawback } = require('./loyalty-api');
       const preview = await previewEarnClawback(client, { customerId: order.customer_id, orderId: order.id, lock: true });
       pendingClawbackVnd = Math.max(0, Number(preview?.shortfallPoints || 0));
+      const remainingAfterRequest = Math.max(0, Number(attempt.amount_vnd) - ledger.reservedMomoVnd - ledger.manualSettledVnd - cleanAmount);
+      if (remainingAfterRequest > pendingClawbackVnd) {
+        // Reject ambiguous pre-snapshot accounting before any provider call or
+        // pending reservation is created, rather than guessing after payment.
+        await previewEarnClawback(client, {
+          customerId: order.customer_id, orderId: order.id, lock: true,
+          retainedEarnBaseVnd: remainingAfterRequest, revokeEarnOnly: true
+        });
+      }
     }
     const remainingVnd = Number(attempt.amount_vnd) - ledger.reservedMomoVnd - ledger.manualSettledVnd - pendingClawbackVnd;
     if (remainingVnd < momoProtocol.MIN_AMOUNT || cleanAmount > remainingVnd) {

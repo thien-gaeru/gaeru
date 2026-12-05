@@ -364,10 +364,19 @@ assert_sha256_companion() {
   local target="$1"
   local sha="${target}.sha256"
   [ -f "$sha" ] || die "Missing mandatory SHA-256 companion: $sha"
-  local dir base
-  dir=$(dirname "$target")
-  base=$(basename "$target")
-  (cd "$dir" && sha256sum -c "${base}.sha256" >&2) || die "SHA-256 checksum mismatch: $target"
+  python3 - "$target" "$sha" <<'PYCHECKSUM' || die "SHA-256 checksum mismatch or invalid companion: $target"
+import hashlib, os, re, sys
+target, companion = sys.argv[1:]
+with open(companion, 'rb') as stream:
+    line = stream.read(4097).decode('utf8')
+match = re.fullmatch(r'([a-fA-F0-9]{64}) [ *]([^\r\n]+)\n?', line)
+if not match or match.group(2) != os.path.basename(target):
+    raise ValueError('Checksum companion must identify exactly the restore input basename')
+digest = hashlib.sha256()
+with open(target, 'rb') as stream:
+    for chunk in iter(lambda: stream.read(1024 * 1024), b''): digest.update(chunk)
+if digest.hexdigest() != match.group(1).lower(): raise ValueError('Checksum mismatch')
+PYCHECKSUM
 }
 
 verify_gpg_envelope() {
@@ -388,13 +397,53 @@ verify_gpg_envelope() {
 verify_backup_signature() {
   local target="$1"
   local sig_file="${target}.sig"
-  local require_sig="${GAERU_REQUIRE_BACKUP_SIGNATURE:-0}"
-  if [ -f "$sig_file" ]; then
-    command -v gpg >/dev/null 2>&1 || die "gpg is required to verify detached signature: $sig_file"
-    gpg --batch --no-tty --verify "$sig_file" "$target" >&2 || die "Detached OpenPGP signature verification failed: $sig_file"
-  elif [ "$require_sig" = "1" ] && [ "${GAERU_ALLOW_UNSIGNED_EMERGENCY:-0}" != "1" ]; then
-    die "Missing mandatory detached backup signature ($sig_file). Set GAERU_ALLOW_UNSIGNED_EMERGENCY=1 only for approved break-glass recovery."
+  local keyring="${GAERU_BACKUP_TRUSTED_KEYRING:-/etc/gaeru-backup-signers.gpg}" verify_home result=0
+  # Encryption to our public key and an archive-supplied checksum/manifest do
+  # not authenticate the sender. No unsigned or emergency bypass is supported.
+  [ -s "$sig_file" ] || die "Missing mandatory detached backup signature: $sig_file"
+  command -v gpgv >/dev/null 2>&1 || die "gpgv is required to authenticate recovery input"
+  python3 - "$keyring" <<'PYTRUST' || die "Recovery signer keyring is not independently trusted"
+import os, stat, sys
+path = sys.argv[1]
+if not os.path.isabs(path) or os.path.normpath(path) != path:
+    raise ValueError('Signer keyring must be an absolute canonical path')
+parts = path.split('/')[1:]
+current = '/'
+for index, part in enumerate([''] + parts):
+    if part: current = os.path.join(current, part)
+    info = os.lstat(current)
+    if info.st_uid != 0 or stat.S_ISLNK(info.st_mode) or info.st_mode & 0o022:
+        raise ValueError('Signer keyring and ancestors must be root-controlled and not writable by group/other')
+    if index == len(parts):
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size == 0:
+            raise ValueError('Signer keyring must be a nonempty regular file with one link')
+    elif not stat.S_ISDIR(info.st_mode):
+        raise ValueError('Signer keyring ancestor is not a directory')
+PYTRUST
+  verify_home=$(mktemp -d) || die "Cannot create private signature verification directory"
+  chmod 700 "$verify_home"
+  # Explicit keyring + empty homedir excludes the invoking user's default keys
+  # and all keys carried inside the archive. Provision this public-only keyring
+  # independently after checking the signing-key fingerprint out of band.
+  gpgv --homedir "$verify_home" --keyring "$keyring" -- "$sig_file" "$target" >&2 || result=$?
+  rm -rf -- "$verify_home"
+  [ "$result" -eq 0 ] || die "Detached signature is invalid or not made by an approved recovery signer"
+}
+
+snapshot_restore_input() {
+  local input="$1" private_parent="$2" snapshot_dir snapshot
+  [ -s "$input" ] && [ -f "$input" ] || die "Restore input is missing or not a regular file: $input"
+  [ -s "${input}.sig" ] && [ -f "${input}.sig" ] || die "Missing mandatory detached backup signature: ${input}.sig"
+  snapshot_dir=$(mktemp -d "${private_parent}/input.XXXXXX") || die "Cannot create private restore snapshot"
+  chmod 700 "$snapshot_dir" || die "Cannot protect private restore snapshot"
+  snapshot="${snapshot_dir}/$(basename -- "$input")"
+  cp -- "$input" "$snapshot" || die "Cannot snapshot restore input"
+  cp -- "${input}.sig" "${snapshot}.sig" || die "Cannot snapshot restore signature"
+  if [ -f "${input}.sha256" ]; then
+    cp -- "${input}.sha256" "${snapshot}.sha256" || die "Cannot snapshot restore checksum"
   fi
+  verify_restore_input "$snapshot"
+  printf '%s' "$snapshot"
 }
 
 verify_restore_input() {
@@ -417,11 +466,12 @@ stream_restore_input() {
 }
 
 # Media validation requires a seekable private copy. Its caller supplies an
-# output path on memory-backed storage. Pre-decrypted inputs are read in place.
+# output path on memory-backed storage. Always consume the private snapshot
+# authenticated here; never reopen the caller-controlled input after verification.
 prepare_restore_input() {
   local input="$1"
   local tmp_out="$2"
-  verify_restore_input "$input"
+  input=$(snapshot_restore_input "$input" "$(dirname "$tmp_out")") || die "Restore snapshot authentication failed"
   if [[ "$input" == *.gpg ]]; then
     command -v gpg >/dev/null 2>&1 || die "gpg is required to decrypt $input (decrypt on PC before transferring if phone lacks private key)"
     gpg --batch --yes --no-tty --decrypt --output "$tmp_out" "$input" >&2 || \
@@ -444,7 +494,9 @@ Usage:
   gaeru-full-restore.sh --restore-db <path/to/decrypted.dump|archive.dump.gpg>
       Restore PostgreSQL database gaeru_store cleanly (stops Node app first).
   gaeru-full-restore.sh --restore-media-code <path/to/decrypted.tar.gz|archive.tar.gz.gpg>
-      Restore Web Codebase, AVIF Media Library, Admin Dashboard, and Server Configs (--numeric-owner).
+      Restore authenticated source/media and allowlisted host configuration.
+      Both restore modes require <input>.sig from an independently approved signer.
+      Default public-only trust keyring: /etc/gaeru-backup-signers.gpg (root-controlled).
 EOF
 }
 
@@ -593,9 +645,14 @@ restore_db() {
     raw_input=$(ls -1t "$PG_DIR"/gaeru_store-20*.dump.gpg 2>/dev/null | head -n 1 || true)
   fi
   [ -n "$raw_input" ] || die "Specify dump file (.dump or .dump.gpg)"
+  [ -s "${raw_input}.sig" ] || die "Missing mandatory detached backup signature: ${raw_input}.sig"
 
   RESTORE_MODE="db"
-  verify_restore_input "$raw_input"
+  local tmp_dir
+  tmp_dir=$(create_media_tmp_dir)
+  chmod 700 "$tmp_dir"
+  GAERU_TMP_CLEANUP_DIRS+=("$tmp_dir")
+  raw_input=$(snapshot_restore_input "$raw_input" "$tmp_dir")
 
   /usr/local/sbin/ubuntu-mount.sh
   local chroot_dir
@@ -781,6 +838,7 @@ restore_media_code() {
     raw_input=$(ls -1t "$MEDIA_DIR"/gaeru-media-config-*.tar.gz.gpg 2>/dev/null | head -n 1 || true)
   fi
   [ -n "$raw_input" ] || die "Specify Media/Config archive (.tar.gz or .tar.gz.gpg)"
+  [ -s "${raw_input}.sig" ] || die "Missing mandatory detached backup signature: ${raw_input}.sig"
 
   RESTORE_MODE="media-code"
   local tmp_dir
@@ -834,13 +892,14 @@ restore_media_code() {
   find -P "$SOURCE_STAGE/node_modules" -type d -exec chmod u+rwx,g+rx,go-w,o-rwx {} +
   find -P "$SOURCE_STAGE/node_modules" -type f -exec chmod u+rw,g+r,go-w,o-rwx {} +
   bash "$SOURCE_RECOVERY_HELPER" verify "$SOURCE_STAGE" "$expected_sha"
+  bash "$SOURCE_RECOVERY_HELPER" validate-config-targets "$config_archive" /
   if initctl status node-app APP=gaeru 2>/dev/null | grep -q 'start/running'; then
     RESTART_ON_EXIT=1
   fi
   stop_gaeru_app
   MEDIA_MUTATION_STARTED=1
   say "Restoring validated external configurations and switching exact source release $expected_sha..."
-  tar -xzpf "$config_archive" -C / --numeric-owner
+  bash "$SOURCE_RECOVERY_HELPER" install-configs "$config_archive" /
   SOURCE_STAGE_ID=$(stat -c '%d:%i' "$SOURCE_STAGE")
   SOURCE_SWAP_PENDING=1
   bash "$SOURCE_RECOVERY_HELPER" exchange "$SOURCE_STAGE" "$SOURCE_ACTIVE"

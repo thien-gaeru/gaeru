@@ -5,6 +5,30 @@ const vm=require('node:vm');
 const {parseHTML}=require('linkedom');
 const source=fs.readFileSync(require.resolve('../admin/admin.js'),'utf8');
 const markup=fs.readFileSync(require.resolve('../admin/index.html'),'utf8');
+function activationFixture() {
+ const orderButton={dataset:{view:'orders'},hidden:false,classList:{toggle(){}},setAttribute(){}};
+ const afterSalesToggle={disabled:false,attributes:{},setAttribute(name,value){this.attributes[name]=value;},removeAttribute(name){delete this.attributes[name];}};
+ const codReturnToggle={disabled:false,attributes:{},setAttribute(name,value){this.attributes[name]=value;},removeAttribute(name){delete this.attributes[name];}};
+ const panel={id:'orders-view',hidden:true,attributes:{},setAttribute(name,value){this.attributes[name]=value;}};
+ const loading={textContent:''},title={textContent:''},description={textContent:''},errors=[];
+ const sidebar={classList:{remove(){}}},sidebarToggle={setAttribute(){}};
+ const elements={'orders-view':panel,'admin-view-state':loading,'after-sales-toggle':afterSalesToggle,'cod-return-toggle':codReturnToggle};
+ let resolveAssets,rejectAssets;
+ const assetPromise=new Promise((resolve,reject)=>{resolveAssets=resolve;rejectAssets=reject;});
+ const document={
+  getElementById:id=>elements[id]||null,
+  querySelectorAll:selector=>selector==='[data-view]'?[orderButton]:selector==='.view-panel'?[panel]:[],
+  querySelector:selector=>({'#view-title':title,'#view-description':description,'.sidebar':sidebar,'.sidebar-toggle':sidebarToggle})[selector]||null
+ };
+ const window={GAERUAdminUI:{title:()=> 'Đơn hàng',description:()=> 'Kiểm thử'},addEventListener(){}};
+ const state={currentView:'overview',viewRequest:0,session:{role:'owner'},user:{role:'owner'}};
+ const context={document,window,state,can:()=>true,showGlobal:(message)=>errors.push(message),
+  loadAdminAssets:()=>assetPromise,loadOrders:async()=>{},loadSummary:async()=>{}};
+ vm.createContext(context);
+ const start=source.indexOf('async function activateView('),end=source.indexOf('\nwindow.addEventListener("hashchange"',start);
+ vm.runInContext(source.slice(start,end),context);
+ return {context,window,state,panel,loading,afterSalesToggle,codReturnToggle,errors,resolveAssets,rejectAssets};
+}
 function fixture(){
  const {document,window}=parseHTML(markup);
  const id='0d504609-20f7-46b2-bf22-62dd3dd68aee';
@@ -20,6 +44,31 @@ function fixture(){
  context.renderOrderOverview({pending:1});context.renderOrders();
  return {context,document,window,state,order};
 }
+test('order utility controls stay disabled until both lazy-loaded handlers are ready',async()=>{
+ const f=activationFixture();
+ const pending=f.context.activateView('orders',{updateHistory:false});
+ assert.equal(f.panel.hidden,false,'the orders view can render while its tools load');
+ assert.equal(f.afterSalesToggle.disabled,true);
+ assert.equal(f.codReturnToggle.disabled,true);
+ assert.equal(f.afterSalesToggle.attributes['aria-busy'],'true');
+ f.window.GAERUAfterSales={open(){}};
+ f.window.GAERUCodReturn={close(){}};
+ f.resolveAssets();
+ await pending;
+ assert.equal(f.afterSalesToggle.disabled,false);
+ assert.equal(f.codReturnToggle.disabled,false);
+ assert.equal(f.afterSalesToggle.attributes['aria-busy'],undefined);
+});
+test('order utility controls remain disabled and report a load error when their script fails',async()=>{
+ const f=activationFixture();
+ const pending=f.context.activateView('orders',{updateHistory:false});
+ f.rejectAssets(new Error('fixture asset load failure'));
+ await pending;
+ assert.equal(f.afterSalesToggle.disabled,true);
+ assert.equal(f.codReturnToggle.disabled,true);
+ assert.equal(f.afterSalesToggle.attributes['aria-busy'],undefined);
+ assert.equal(f.errors.at(-1),'fixture asset load failure');
+});
 test('order workspace uses one explicit process button and safely selects only visible rows',()=>{
  const {document,window,state,order}=fixture();
  assert.equal(document.querySelectorAll('#order-list summary').length,0);

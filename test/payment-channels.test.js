@@ -91,7 +91,13 @@ test('official wallet creation, callback integrity, disabled pending channels an
  async function state(order){return (await pool.query(`SELECT status,payment_status FROM orders WHERE id=$1`,[order.id])).rows[0];}
  async function snapshot(){return (await pool.query(`SELECT (SELECT count(*)::int FROM orders) AS orders,(SELECT stock_quantity FROM product_variants WHERE id=$1) AS stock,(SELECT count(*)::int FROM payment_attempts) AS attempts,(SELECT count(*)::int FROM order_email_outbox) AS outbox,(SELECT count(*)::int FROM customers) AS customers`,[variant.id])).rows[0];}
  await api('/api/csrf');assert.equal((await api('/api/auth/login','POST',{username:'payment-owner',password:ownerPassword})).status,200);
- assert.equal((await api('/api/gaeru_ceo/owner/payments')).data.channels.every(c=>c.verified===false),true);
+ const listedPaymentChannels=(await api('/api/gaeru_ceo/owner/payments')).data.channels;
+ assert.equal(listedPaymentChannels.every(c=>c.verified===false),true);
+ assert.deepEqual(listedPaymentChannels.map(c=>c.id),['cod','bank_transfer','momo'],'retired gateways stay out of owner setup');
+ for(const retired of ['vnpay','zalopay']){
+  const reenable=await api('/api/gaeru_ceo/owner/payments/'+retired+'/availability','PATCH',{version:0,enabled:true,password:ownerPassword});
+  assert.equal(reenable.status,400,retired+' must not be re-enabled from the owner API');
+ }
  assert.equal((await save('payment_bank_transfer',{bankName:'Techcombank',accountNumber:'190388889999',accountHolder:'CONG TY GAERU',branch:'Hà Nội',transferSyntax:'GAERU {MA_DON}',enabled:true})).status,200);
  assert.equal((await save('vnpay',{tmnCode:'GAERU123',hashSecret:'vnpay-fixture-secret',environment:'sandbox',enabled:true})).status,404);
  const savedMomo=await save('payment_momo',momoSettings);assert.equal(savedMomo.status,200);assert.equal(savedMomo.data.data.secretConfigured,true);assert.ok(!savedMomo.text.includes(momoSettings.secretKey));

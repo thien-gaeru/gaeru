@@ -231,6 +231,11 @@ async function getApplicableBundles(client, { slug = null, variantId = null } = 
     const primaryItems = items.filter(i => i.isPrimary);
     const bundledItems = items.filter(i => !i.isPrimary);
     if (!primaryItems.length || !bundledItems.length) return null;
+    const canSupplyMinimum = item => Number.isFinite(item.stockQuantity) && item.stockQuantity >= item.minQuantity;
+    // A product page or quick-cart must not advertise an offer that cannot
+    // supply even one valid primary/accessory selection at its minimums.
+    if (!primaryItems.some(item => targetVariantIds.includes(item.variantId) && canSupplyMinimum(item)) ||
+        !bundledItems.some(canSupplyMinimum)) return null;
 
     const primaryPrice = (primaryItems[0]?.priceVnd || 0) * (primaryItems[0]?.minQuantity || 1);
     const secondaryOriginalTotal = bundledItems.reduce((s, it) => s + it.priceVnd * it.minQuantity, 0);

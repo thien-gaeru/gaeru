@@ -2473,6 +2473,13 @@ async function activateView(view, { updateHistory = true } = {}) {
   showGlobal('');
   const panel = document.getElementById(view + '-view');
   const loading = document.getElementById('admin-view-state');
+  const ordersToolToggles = view === 'orders'
+    ? ['after-sales-toggle', 'cod-return-toggle'].map(id => document.getElementById(id)).filter(Boolean)
+    : [];
+  ordersToolToggles.forEach(toggle => {
+    toggle.disabled = true;
+    toggle.setAttribute('aria-busy', 'true');
+  });
   panel?.setAttribute('aria-busy', 'true');
   if (loading) loading.textContent = 'Đang tải dữ liệu…';
   document.querySelectorAll("[data-view]").forEach((item) => item.classList.toggle("is-active", item === button));
@@ -2485,6 +2492,15 @@ async function activateView(view, { updateHistory = true } = {}) {
   try {
     await loadAdminAssets(view);
     if (requestId !== state.viewRequest || !state.session) return;
+    if (view === 'orders') {
+      if (typeof window.GAERUAfterSales?.open !== 'function' || typeof window.GAERUCodReturn?.close !== 'function') {
+        throw new Error('Không thể tải công cụ xử lý đơn hàng. Hãy mở lại mục này để thử lại.');
+      }
+      ordersToolToggles.forEach(toggle => {
+        toggle.disabled = false;
+        toggle.removeAttribute('aria-busy');
+      });
+    }
     if (typeof document.dispatchEvent === "function") { try { document.dispatchEvent(new CustomEvent("gaeru:view-changed", { detail: { view } })); } catch {} }
     if (button.dataset.view === "products") { await loadProducts(document.querySelector("#product-search").value.trim()); checkProductAddedNotice(); }
     if (button.dataset.view === "orders") await Promise.all([loadOrders(), loadSummary()]);
@@ -2521,7 +2537,10 @@ async function activateView(view, { updateHistory = true } = {}) {
     if (["payroll","tax","invoice","marketplace"].includes(view) && window.GAERUBusiness) await window.GAERUBusiness.load(view);
     if (window.GAERUEnterprise) await window.GAERUEnterprise.loadView(view);
   } catch (error) {
-    if (requestId === state.viewRequest) showGlobal(error.message, true);
+    if (requestId === state.viewRequest) {
+      ordersToolToggles.forEach(toggle => toggle.removeAttribute('aria-busy'));
+      showGlobal(error.message, true);
+    }
   } finally {
     panel?.setAttribute("aria-busy", "false");
     if (requestId === state.viewRequest && loading) loading.textContent = "";

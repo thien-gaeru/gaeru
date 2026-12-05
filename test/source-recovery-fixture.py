@@ -33,7 +33,7 @@ def package(root,metadata,filename,patch=None):
     entries[PREFIX+'app.env']=b'ENTRY=src/cluster-master.js\n'
     entries[PREFIX+'media/fixture.txt']=b'synthetic-old-media'
     entries[PREFIX+'rogue-untracked.js']=b'this must never become release code'
-    entries['etc/init/synthetic-fixture.conf']=b'synthetic config only'
+    entries['etc/init/node-app.conf']=b'synthetic config only'
     entries['gaeru-recovery/source-v1.json']=json.dumps(metadata).encode()
     if patch: patch(entries)
     with tarfile.open(str(filename),'w:gz') as archive:
@@ -118,7 +118,10 @@ with tempfile.TemporaryDirectory(prefix='gaeru-source-recovery-') as tmp:
         row['oid']=hashlib.sha1(b'blob '+str(len(body)).encode()+b'\0'+body).hexdigest()
         entries['gaeru-recovery/source-v1.json']=json.dumps(value).encode()
     def archived_git(entries): entries[PREFIX+'.git/hooks/post-checkout']=b'never execute'
-    for label,patch in [('legacy-missing',missing),('content-tamper',tampered_source),('commit-tamper',tampered_manifest),('tree-tamper',tampered_tree),('archived-hook',archived_git)]:
+    def malicious_cron(entries): entries['etc/cron.d/attacker']=b'* * * * * root arbitrary-command\n'
+    def admin_prefix(entries): entries['userdata/storage/admin-evil/run.py']=b'arbitrary command'
+    def privileged_file(entries): entries['usr/local/sbin/attacker']=b'arbitrary command'
+    for label,patch in [('legacy-missing',missing),('content-tamper',tampered_source),('commit-tamper',tampered_manifest),('tree-tamper',tampered_tree),('archived-hook',archived_git),('unapproved-cron',malicious_cron),('admin-prefix',admin_prefix),('privileged-file',privileged_file)]:
         corrupt=base/(label+'.tar.gz');package(original,metadata,corrupt,patch)
         empty=base/('empty-'+label);empty.mkdir();output=base/(label+'-config.tar.gz')
         before=git(active,'rev-parse','HEAD');result=helper('stage',corrupt,empty,output,success=False)

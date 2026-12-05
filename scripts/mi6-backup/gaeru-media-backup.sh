@@ -38,39 +38,10 @@ if [ ! -d "$MEDIA_DIR" ]; then
   exit 1
 fi
 
-CONFIG_CANDIDATES=(
-  userdata/storage/admin
-  etc/cloudflared
-  etc/init.d/cloudflared
-  etc/gaeru-backup-gpg.conf
-  etc/init/node-app.conf
-  etc/init/node-apps.conf
-  etc/init/postgresql-chroot.conf
-  etc/init/gaeru-gpu-ai.conf
-  etc/init/network-watchdog.conf
-  etc/init/gaeru-health.conf
-  etc/init/gaeru-screen.conf
-  etc/init/server-dashboard.conf
-  etc/init/server-hardware-tuning.conf
-  etc/init/battery-limiter.conf
-  etc/battery_limiter.conf
-  usr/local/bin/network_watchdog.sh
-  usr/local/bin/hw_tune.sh
-  usr/local/bin/battery_limiter.py
-  usr/local/bin/gaeru-media-sync.py
-  usr/local/sbin/gaeru-gpg-common.sh
-  usr/local/sbin/gaeru-pg-backup.sh
-  usr/local/sbin/gaeru-media-backup.sh
-  usr/local/sbin/gaeru-backup-prune.sh
-  usr/local/sbin/gaeru-gdrive-sync.sh
-  usr/local/sbin/gaeru-full-restore.sh
-  usr/local/sbin/gaeru-source-recovery.sh
-  usr/local/sbin/gaeru-healthcheck.sh
-  usr/local/sbin/gaeru-screen.py
-  usr/local/sbin/ubuntu-mount.sh
-  etc/cron.d
-  etc/logrotate.d/gaeru-custom
-)
+# Use the recovery helper's exact inventory so capture cannot silently widen
+# privileged restore targets. Only the reviewed GAERU cron file is captured.
+config_candidates=$(bash "${SCRIPT_DIR}/gaeru-source-recovery.sh" config-paths)
+mapfile -t CONFIG_CANDIDATES <<< "$config_candidates"
 
 EXISTING_CFGS=()
 for rel in "${CONFIG_CANDIDATES[@]}"; do

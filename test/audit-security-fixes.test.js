@@ -546,7 +546,6 @@ test('batch 1 critical fixes: gaeru-full-restore.sh stdout isolation & standalon
   const restoreShPath = path.join(root, 'scripts', 'mi6-backup', 'gaeru-full-restore.sh');
   const restoreSh = fs.readFileSync(restoreShPath, 'utf8');
   assert.equal(restoreSh.includes('\r\n'), false, 'gaeru-full-restore.sh must preserve LF line endings');
-  assert.match(restoreSh, /sha256sum -c "\$\{base\}\.sha256" >&2/);
   assert.match(restoreSh, /set \+o pipefail/);
   assert.match(restoreSh, /gpg --batch --yes --no-tty --decrypt --output "\$tmp_out" "\$input" >&2/);
 
@@ -563,17 +562,34 @@ test('batch 1 critical fixes: gaeru-full-restore.sh stdout isolation & standalon
     'set -euo pipefail',
     'TMPDIR_TEST=$(mktemp -d)',
     'cleanup() { rm -rf "$TMPDIR_TEST"; }',
-    'trap cleanup EXIT',
     `FUNCS=$(sed '/^case /,$d' '${posixRestoreShPath}')`,
     'eval "$FUNCS"',
+    'trap cleanup EXIT',
+    // This case checks snapshot/output plumbing, not OpenPGP authenticity.
+    // restore-signature.test.cjs exercises the real root-controlled gpgv
+    // boundary with approved/untrusted keys, missing signatures and tampering.
+    'verify_backup_signature() {',
+    '  [ -s "$1.sig" ] && [ "$(cat "$1.sig")" = approved-fixture ] || die "Unapproved fixture signature"',
+    '  printf "fixture signature verified\\n" >&2',
+    '}',
     'printf \'backup-payload\' > "$TMPDIR_TEST/sample.dump"',
+    'printf approved-fixture > "$TMPDIR_TEST/sample.dump.sig"',
     '(cd "$TMPDIR_TEST" && sha256sum sample.dump > sample.dump.sha256)',
     'OUT1=$(prepare_restore_input "$TMPDIR_TEST/sample.dump" "$TMPDIR_TEST/out1.tmp")',
-    '[ "$OUT1" = "$TMPDIR_TEST/sample.dump" ]',
+    '[ "$OUT1" != "$TMPDIR_TEST/sample.dump" ]',
+    '[ "$(cat "$OUT1")" = backup-payload ]',
+    'printf replacement > "$TMPDIR_TEST/sample.dump"',
+    '[ "$(cat "$OUT1")" = backup-payload ]',
     'printf \'plain-payload\' > "$TMPDIR_TEST/plain.dump"',
+    'if (prepare_restore_input "$TMPDIR_TEST/plain.dump" "$TMPDIR_TEST/missing.tmp") >/dev/null 2>&1; then exit 1; fi',
+    'printf wrong-fixture > "$TMPDIR_TEST/plain.dump.sig"',
+    'if (prepare_restore_input "$TMPDIR_TEST/plain.dump" "$TMPDIR_TEST/unapproved.tmp") >/dev/null 2>&1; then exit 1; fi',
+    'printf approved-fixture > "$TMPDIR_TEST/plain.dump.sig"',
     'OUT2=$(prepare_restore_input "$TMPDIR_TEST/plain.dump" "$TMPDIR_TEST/out2.tmp")',
-    '[ "$OUT2" = "$TMPDIR_TEST/plain.dump" ]',
+    '[ "$OUT2" != "$TMPDIR_TEST/plain.dump" ]',
+    '[ "$(cat "$OUT2")" = plain-payload ]',
     'printf \'tampered\' > "$TMPDIR_TEST/bad.dump"',
+    'printf approved-fixture > "$TMPDIR_TEST/bad.dump.sig"',
     'printf \'0000000000000000000000000000000000000000000000000000000000000000  bad.dump\\n\' > "$TMPDIR_TEST/bad.dump.sha256"',
     'if (prepare_restore_input "$TMPDIR_TEST/bad.dump" "$TMPDIR_TEST/out3.tmp") >/dev/null 2>&1; then exit 1; fi',
     'printf \'cipher\' > "$TMPDIR_TEST/test.dump.gpg"',
@@ -593,6 +609,7 @@ test('batch 1 critical fixes: gaeru-full-restore.sh stdout isolation & standalon
     'EOGPG',
     'chmod +x "$TMPDIR_TEST/bin/gpg"',
     'PATH="$TMPDIR_TEST/bin:$PATH"',
+    'printf approved-fixture > "$TMPDIR_TEST/test.dump.gpg.sig"',
     '(cd "$TMPDIR_TEST" && sha256sum test.dump.gpg > test.dump.gpg.sha256)',
     'OUT5=$(prepare_restore_input "$TMPDIR_TEST/test.dump.gpg" "$TMPDIR_TEST/out5.tmp")',
     '[ "$OUT5" = "$TMPDIR_TEST/out5.tmp" ]',
@@ -600,8 +617,9 @@ test('batch 1 critical fixes: gaeru-full-restore.sh stdout isolation & standalon
     'printf "BASH_OK:%s:%s" "$OUT1" "$OUT5"',
   ].join('\n');
   const bashResult = execFileSync(bashBin, ['-s'], { input: bashScript, encoding: 'utf8' });
-  assert.match(bashResult, /BASH_OK:.*\/sample\.dump:.*\/out5\.tmp$/);
+  assert.match(bashResult, /BASH_OK:.*\/input\.[^/]+\/sample\.dump:.*\/out5\.tmp$/);
   assert.doesNotMatch(bashResult, /: OK/);
+  assert.doesNotMatch(bashResult, /signature verified|gpg noisy stdout chatter/);
 
   // 2. test-mi6-standalone.js source invariants
   const standaloneSrc = fs.readFileSync(path.join(root, 'scripts', 'test-mi6-standalone.js'), 'utf8');

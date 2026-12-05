@@ -15,12 +15,33 @@ import stat
 import subprocess
 import sys
 import tarfile
+import uuid
 import zlib
 
 PREFIX = 'userdata/storage/apps/gaeru/'
 MANIFEST = 'gaeru-recovery/source-v1.json'
 ORIGIN = 'https://github.com/thien-gaeru/gaeru.git'
 RUNTIME_DIRS = ('media', 'public/uploads', 'certs')
+# Capture and recovery share this exact inventory. Directory entries have a
+# component boundary; privileged namespaces such as /etc are never wildcards.
+CONFIG_DIRS = ('userdata/storage/admin', 'etc/cloudflared')
+CONFIG_FILES = (
+    'etc/init.d/cloudflared', 'etc/gaeru-backup-gpg.conf',
+    'etc/init/node-app.conf', 'etc/init/node-apps.conf',
+    'etc/init/postgresql-chroot.conf', 'etc/init/gaeru-gpu-ai.conf',
+    'etc/init/network-watchdog.conf', 'etc/init/gaeru-health.conf',
+    'etc/init/gaeru-screen.conf', 'etc/init/server-dashboard.conf',
+    'etc/init/server-hardware-tuning.conf', 'etc/init/battery-limiter.conf',
+    'etc/battery_limiter.conf', 'usr/local/bin/network_watchdog.sh',
+    'usr/local/bin/hw_tune.sh', 'usr/local/bin/battery_limiter.py',
+    'usr/local/bin/gaeru-media-sync.py', 'usr/local/sbin/gaeru-gpg-common.sh',
+    'usr/local/sbin/gaeru-pg-backup.sh', 'usr/local/sbin/gaeru-media-backup.sh',
+    'usr/local/sbin/gaeru-backup-prune.sh', 'usr/local/sbin/gaeru-gdrive-sync.sh',
+    'usr/local/sbin/gaeru-full-restore.sh', 'usr/local/sbin/gaeru-source-recovery.sh',
+    'usr/local/sbin/gaeru-healthcheck.sh', 'usr/local/sbin/gaeru-screen.py',
+    'usr/local/sbin/ubuntu-mount.sh', 'etc/cron.d/gaeru-backups',
+    'etc/logrotate.d/gaeru-custom',
+)
 
 def fail(message):
     raise ValueError(message)
@@ -29,6 +50,142 @@ def safe_name(name):
     if not isinstance(name, str) or not name or name.startswith('/') or '\\' in name or any(ord(c) < 32 for c in name) or any(p in ('', '.', '..') for p in name.split('/')):
         fail('Unsafe recovery path')
     return name
+
+def config_allowed(name, directory):
+    safe_name(name)
+    if name in CONFIG_FILES: return not directory
+    if any(name == root or name.startswith(root + '/') for root in CONFIG_DIRS):
+        return directory or name not in CONFIG_DIRS
+    # Harmless structural directory records may accompany an exact file.
+    return directory and any(root.startswith(name + '/') for root in CONFIG_DIRS + CONFIG_FILES)
+
+def validate_config_member(name, member):
+    if not (member.isfile() or member.isdir()) or not config_allowed(name, member.isdir()):
+        fail('Configuration path is not allowlisted: ' + name)
+    if member.sparse is not None or any(key.startswith('GNU.sparse') for key in member.pax_headers):
+        fail('Sparse configuration member is forbidden')
+
+def config_members(archive):
+    members = {}
+    for member in archive.getmembers():
+        name = member.name.rstrip('/')
+        while name.startswith('./'): name = name[2:]
+        safe_name(name)
+        if name in members: fail('Duplicate configuration path: ' + name)
+        validate_config_member(name, member)
+        members[name] = member
+    # Reject file/descendant conflicts before validating filesystem targets.
+    for name in members:
+        for parent in Path(name).parents:
+            if str(parent) == '.': continue
+            if str(parent) in members and not members[str(parent)].isdir():
+                fail('Conflicting configuration paths')
+    return members
+
+def trusted_config_stat(info, name, directory, production):
+    owners = {0} if production else {os.geteuid()}
+    if production and name == 'userdata/storage': owners.add(32011)
+    if info.st_uid not in owners or info.st_mode & 0o022:
+        fail('Untrusted owner or writable configuration target: ' + (name or '/'))
+    if directory:
+        if not stat.S_ISDIR(info.st_mode): fail('Configuration ancestor must be a real directory: ' + name)
+    elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        fail('Configuration target must be a regular single-link file: ' + name)
+
+def open_config_root(destination):
+    root = Path(destination).absolute()
+    if str(root) != os.path.normpath(str(root)): fail('Noncanonical configuration root')
+    production = str(root) == '/'
+    if production and os.geteuid() != 0: fail('Host configuration installation requires root')
+    descriptor = os.open(str(root), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try: trusted_config_stat(os.fstat(descriptor), '', True, production)
+    except Exception:
+        os.close(descriptor); raise
+    return descriptor, production
+
+def config_parent(root, parts, production, create=False):
+    current = os.dup(root)
+    try:
+        for index, part in enumerate(parts):
+            name = '/'.join(parts[:index + 1])
+            try: child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            except FileNotFoundError:
+                if not create: os.close(current); return None
+                os.mkdir(part, 0o755, dir_fd=current)
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+            try: trusted_config_stat(os.fstat(child), name, True, production)
+            except Exception:
+                os.close(child); raise
+            os.close(current); current = child
+        return current
+    except Exception:
+        os.close(current); raise
+
+def validate_config_targets(root, members, production):
+    for name, member in members.items():
+        parts = name.split('/')
+        parent = config_parent(root, parts[:-1], production)
+        if parent is None: continue
+        try:
+            try: info = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError: continue
+            trusted_config_stat(info, name, member.isdir(), production)
+        finally: os.close(parent)
+
+def config_mode(name, directory):
+    if name == 'etc/cloudflared' or name.startswith('etc/cloudflared/'): return 0o700 if directory else 0o600
+    if directory: return 0o755
+    if name.startswith('usr/local/') or name == 'etc/init.d/cloudflared': return 0o755
+    if name == 'userdata/storage/admin/pty_helper.py': return 0o700
+    if name.startswith('userdata/storage/admin/') and not name.startswith('userdata/storage/admin/public/'): return 0o600
+    return 0o600 if name == 'etc/gaeru-backup-gpg.conf' else 0o644
+
+def restore_configs(filename, destination, install=False):
+    root, production = open_config_root(destination)
+    try:
+        with tarfile.open(str(filename), 'r:gz') as archive:
+            members = config_members(archive)
+            # Every archive and existing destination is checked before writes.
+            validate_config_targets(root, members, production)
+            if not install: return
+            for name, member in sorted(members.items(), key=lambda pair: (pair[0].count('/'), pair[0])):
+                parts = name.split('/')
+                parent = config_parent(root, parts[:-1], production, create=True)
+                temporary = None
+                try:
+                    mode = config_mode(name, member.isdir())
+                    if member.isdir():
+                        try: os.mkdir(parts[-1], mode, dir_fd=parent)
+                        except FileExistsError: pass
+                        child = os.open(parts[-1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                        try:
+                            trusted_config_stat(os.fstat(child), name, True, production)
+                            # Structural records must not alter host ancestors.
+                            if name in CONFIG_DIRS or any(name.startswith(item + '/') for item in CONFIG_DIRS):
+                                if production: os.fchown(child, 0, 0)
+                                os.fchmod(child, mode)
+                        finally: os.close(child)
+                        continue
+                    try: info = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+                    except FileNotFoundError: info = None
+                    if info is not None: trusted_config_stat(info, name, False, production)
+                    temporary = '.gaeru-config-' + uuid.uuid4().hex
+                    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+                    with os.fdopen(descriptor, 'wb') as output:
+                        reader = archive.extractfile(member)
+                        for chunk in iter(lambda: reader.read(1024 * 1024), b''): output.write(chunk)
+                        if production: os.fchown(output.fileno(), 0, 0)
+                        os.fchmod(output.fileno(), mode); output.flush(); os.fsync(output.fileno())
+                    # Recheck the leaf before atomic replacement, never follow it.
+                    try: info = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+                    except FileNotFoundError: info = None
+                    if info is not None: trusted_config_stat(info, name, False, production)
+                    os.replace(temporary, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
+                    temporary = None
+                finally:
+                    if temporary is not None: os.unlink(temporary, dir_fd=parent)
+                    os.close(parent)
+    finally: os.close(root)
 
 def runtime(name):
     if name == 'public/uploads/.gitkeep': return False
@@ -151,7 +308,7 @@ def stage_source(filename, destination, configs):
         metadata, raw, trees, members = read_metadata(archive)  # all validation precedes any staging write
         for name in members:
             if name in (MANIFEST, 'gaeru-recovery', PREFIX.rstrip('/')) or name.startswith(PREFIX): continue
-            if not name.startswith(('etc/', 'usr/local/', 'userdata/storage/admin')): fail('Unexpected configuration archive namespace')
+            validate_config_member(name, members[name])
         git(stage, 'init', '--quiet', '--template=')
         git(stage, 'symbolic-ref', 'HEAD', 'refs/heads/gaeru')
         for key, value in [('core.autocrlf','false'),('core.filemode','true'),('core.hooksPath','/dev/null'),('remote.origin.url',ORIGIN),('remote.origin.fetch','+refs/heads/*:refs/remotes/origin/*')]: git(stage, 'config', key, value)
@@ -188,7 +345,7 @@ def stage_source(filename, destination, configs):
                     target.chmod(member.mode & 0o777)
                     if os.geteuid() == 0: os.chown(str(target), member.uid, member.gid)
                 else:
-                    if not name.startswith(('etc/', 'usr/local/', 'userdata/storage/admin')): fail('Unexpected configuration archive namespace')
+                    validate_config_member(name, member)
                     output.addfile(member, archive.extractfile(member) if member.isfile() else None)
         # Source + Git metadata are immutable to UID 33; media remains writable.
         for directory, dirs, files in os.walk(str(stage)):
@@ -250,7 +407,10 @@ try:
     elif command == 'stage': stage_source(*sys.argv[2:5])
     elif command == 'exchange': exchange(*sys.argv[2:4])
     elif command == 'verify': verify(*sys.argv[2:4])
-    else: fail('Expected manifest, stage, exchange or verify')
+    elif command == 'config-paths': print('\n'.join(CONFIG_DIRS + CONFIG_FILES))
+    elif command == 'validate-config-targets': restore_configs(*sys.argv[2:4])
+    elif command == 'install-configs': restore_configs(*sys.argv[2:4], install=True)
+    else: fail('Expected manifest, stage, exchange, verify, config-paths, validate-config-targets or install-configs')
 except Exception as error:
     print('SOURCE_RECOVERY_FAILED: '+str(error),file=sys.stderr);sys.exit(1)
 PYRECOVERY

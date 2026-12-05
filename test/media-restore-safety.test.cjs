@@ -301,11 +301,14 @@ fi
       { name: 'gaeru-recovery/source-v1.json', data: fs.readFileSync(metadata, 'utf8') },
       { name: current, type: 'symlink', target: '/not-followed' }
     ]);
+    // Signature authentication is covered with real keys in restore-signature;
+    // this workflow fixture isolates source switching and service rollback.
+    fs.writeFileSync(path.join(f.root, input + '.sig'), 'synthetic signature boundary');
     // Privileged boundaries are replaced explicitly; no original host path is run.
     const workflow = actualFunction('restore_media_code')
       .replace(/(^|[\s"'=])\/userdata\/storage/gm, '$1$FIXTURE_ROOT/userdata/storage')
       .replace('/usr/local/sbin/ubuntu-mount.sh', 'mount_fixture')
-      .replace('tar -xzpf "$config_archive" -C / --numeric-owner', 'tar -xzpf "$config_archive" -C . --no-same-owner --no-same-permissions');
+      .replaceAll('"$config_archive" /', '"$config_archive" "$FIXTURE_ROOT"');
     assert.doesNotMatch(workflow, /-C \/ |\/usr\/local\/sbin\/ubuntu-mount\.sh|"\/var\/tmp"/);
     const result = f.run(`${actualFunction('prepare_media_archive')}
 ${actualFunction('rollback_media_dependencies')}
