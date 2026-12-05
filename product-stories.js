@@ -45,7 +45,7 @@
   const cables = rest.length ? rest.shift() : g1FallbackPhoto;
   return [hero, cables, ...rest];
  }
- function render(product){
+ function render(product, originRow = ''){
  const isP01 = product.slug === 'gaeru-p01';
  const c = isP01 ? p01Story(product) : stories[product.slug];
  // Older catalogs used a different length in the otherwise identical P185 factory description.
@@ -68,7 +68,7 @@
   const caption=photo?.caption ? '<figcaption>'+h(photo.caption)+'</figcaption>' : '';
   return '<figure>'+(imgArt?.picture?.(img,url)||img)+caption+'</figure>';
  };
- return '<div class="product-description-media product-feature-story"><section class="product-feature-intro"><p class="eyebrow">'+h(product.name)+'</p><h3>'+h(c.title)+'</h3><p>'+h(c.intro)+'</p><div class="product-feature-highlights">'+c.highlights.map(([title,copy])=>'<div><strong>'+h(title)+'</strong><span>'+h(copy)+'</span></div>').join('')+'</div>'+art(0)+'</section>'+c.chapters.map(([title,copy],i)=>'<section class="product-feature-chapter"><div><p class="eyebrow">'+String(i+1).padStart(2,'0')+' / '+h(product.name)+'</p><h3>'+h(title)+'</h3><p>'+h(copy)+'</p></div>'+art(i+1)+'</section>').join('')+'<section class="product-feature-specs" id="product-specs"><p class="eyebrow">CHI TIẾT ĐỂ CHỌN ĐÚNG</p><h3>Thông tin '+h(product.name)+'.</h3><dl>'+c.specs.map(([name,value])=>'<div><dt>'+h(name)+'</dt><dd>'+h(value)+'</dd></div>').join('')+'</dl><p>Thông tin dựa trên mô tả sản phẩm GAERU. Thiết kế, phụ kiện và khả năng tương thích có thể khác theo phiên bản; ưu tiên nhãn và tài liệu đi kèm thiết bị.</p><a class="text-link" href="/huong-dan/'+h(product.slug)+'">Hướng dẫn sử dụng '+h(product.name)+' ↗</a></section></div>';
+ return '<div class="product-description-media product-feature-story"><section class="product-feature-intro"><p class="eyebrow">'+h(product.name)+'</p><h3>'+h(c.title)+'</h3><p>'+h(c.intro)+'</p><div class="product-feature-highlights">'+c.highlights.map(([title,copy])=>'<div><strong>'+h(title)+'</strong><span>'+h(copy)+'</span></div>').join('')+'</div>'+art(0)+'</section>'+c.chapters.map(([title,copy],i)=>'<section class="product-feature-chapter"><div><p class="eyebrow">'+String(i+1).padStart(2,'0')+' / '+h(product.name)+'</p><h3>'+h(title)+'</h3><p>'+h(copy)+'</p></div>'+art(i+1)+'</section>').join('')+'<section class="product-feature-specs" id="product-specs"><p class="eyebrow">CHI TIẾT ĐỂ CHỌN ĐÚNG</p><h3>Thông tin '+h(product.name)+'.</h3><dl>'+originRow+c.specs.map(([name,value])=>'<div><dt>'+h(name)+'</dt><dd>'+h(value)+'</dd></div>').join('')+'</dl><p>Thông tin dựa trên mô tả sản phẩm GAERU. Thiết kế, phụ kiện và khả năng tương thích có thể khác theo phiên bản; ưu tiên nhãn và tài liệu đi kèm thiết bị.</p><a class="text-link" href="/huong-dan/'+h(product.slug)+'">Hướng dẫn sử dụng '+h(product.name)+' ↗</a></section></div>';
  }
  return {render};
 });

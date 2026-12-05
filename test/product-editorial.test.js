@@ -1,4 +1,24 @@
 const test=require('node:test'),assert=require('node:assert/strict'),{render,informationHeader}=require('../product-description');
+test('K9 and P185 disclose origin in the specifications through both rendering paths', () => {
+  const { parseHTML } = require('linkedom');
+  const { productBody } = require('../src/seo-pages');
+  const k9Description = require('../k9-description').content().description;
+  const products = [
+    { slug: 'gaeru-k9', name: 'GAERU K9', description: k9Description },
+    { slug: 'gaeru-p185', name: 'GAERU P185', description: 'Gậy chụp ảnh P185 có remote bluetooth' }
+  ];
+  for (const item of products) {
+    for (const description of [item.description, 'Mô tả đã chỉnh sửa', 'Thông số kỹ thuật\nNội dung đã chỉnh sửa']) {
+      const product = { ...item, description, variants: [] };
+      for (const html of [productBody(product), render(product)]) {
+        const specs = parseHTML(html).document.querySelector('#product-specs');
+        assert.ok(specs, product.slug);
+        assert.match(specs.textContent, /Xuất xứ:?\s*Trung Quốc/);
+        assert.equal(specs.textContent.split('Xuất xứ').length - 1, 1);
+      }
+    }
+  }
+});
 test('both published products use the original G1 feature layout',()=>{
  const {productBody}=require('../src/seo-pages');
  const {parseHTML}=require('linkedom');

@@ -1,5 +1,5 @@
 /* Curated GAERU K9 story with GAERU scannable typography and visual hierarchy. */
-function renderK9() {
+function renderK9(originRow = '') {
   const image = (n, alt, w = 800, h = 1024) =>
     `<figure><a href="/assets/products/k9-description/${n}.webp" target="_blank" rel="noopener noreferrer" aria-label="Xem ảnh lớn: ${alt} (mở trong tab mới)"><picture><source type="image/avif" srcset="/assets/products/k9-description/${n}.avif"><img src="/assets/products/k9-description/${n}.webp" alt="${alt}" width="${w}" height="${h}" loading="lazy" decoding="async"></picture></a></figure>`;
 
@@ -101,6 +101,7 @@ function renderK9() {
       <p class="chapter-body-text">Thông số kỹ thuật chuẩn xác theo tài liệu GAERU. Thời lượng pin và khoảng cách truyền tín hiệu thực tế có thể thay đổi tùy thuộc vào môi trường sử dụng.</p>
     </header>
     <dl>
+      ${originRow}
       ${specs.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}
     </dl>
     <div class="k9-specs-footer">

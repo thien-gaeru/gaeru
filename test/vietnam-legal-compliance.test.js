@@ -70,10 +70,29 @@ test('Delivery and returns policy covers co-inspection and logistics liability r
 test('Payment policy transparently discloses authorized VN payment methods and security standards', () => {
   const html = fs.readFileSync(path.join(ROOT_DIR, 'payment.html'), 'utf8');
   assert.ok(html.includes('COD'), 'Must support COD');
-  assert.ok(html.includes('VietQR'), 'Must support automated VietQR bank transfer');
-  assert.ok(html.includes('MoMo'), 'Payment policy lists the active online wallet');
+  assert.match(html, /Khi VietQR xuất hiện ở bước thanh toán/);
+  assert.match(html, /qua Ví MoMo khi phương thức này xuất hiện ở bước thanh toán/);
   assert.doesNotMatch(html, /VNPAY|ZaloPay/i);
   assert.ok(html.includes('HTTPS') && html.includes('OTP'));
+});
+
+test('Public purchase policies distinguish the request deadline from the refund processing period', () => {
+  const { parseHTML } = require('linkedom');
+  const doc = file => parseHTML(fs.readFileSync(path.join(ROOT_DIR, file), 'utf8')).document;
+  const home = doc('index.html');
+  const orderCard = [...home.querySelectorAll('.care-card')].find(card => card.textContent.includes('Đặt hàng trực tiếp'));
+  assert.match(orderCard.textContent, /Xem phí giao hàng và phương thức thanh toán khả dụng trước khi đặt hàng/);
+  assert.doesNotMatch(orderCard.textContent, /VietQR|MoMo|COD/);
+
+  const terms = doc('terms.html');
+  const returns = doc('delivery-returns.html');
+  const refundPeriod = /3–5 ngày làm việc kể từ khi xác nhận hủy đơn hợp lệ hoặc khi kho GAERU kiểm tra xong hàng trả đủ điều kiện hoàn tiền/;
+  const requestDeadline = /7 ngày kể từ khi ký nhận hàng để gửi yêu cầu/;
+  assert.match(terms.querySelector('main').textContent, requestDeadline);
+  assert.match(returns.querySelector('#doi-tra + p').textContent, requestDeadline);
+  for (const policy of [terms, returns, doc('payment.html')]) {
+    assert.match(policy.querySelector('main').textContent, refundPeriod);
+  }
 });
 
 test('Privacy policy complies with Decree 356/2025/ND-CP Personal Data Protection', () => {
