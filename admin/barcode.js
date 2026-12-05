@@ -136,7 +136,7 @@
               </svg>
               Trạm Quét Mã Vạch Kho Hàng (Barcode Scanner)
             </h2>
-            <p style="margin:4px 0 0 0; font-size:13px; color:var(--text-muted, #6b7280);">
+            <p style="margin:4px 0 0 0; font-size:13px; color:var(--text-muted, #4b5563);">
               Hỗ trợ máy quét cầm tay USB/Bluetooth, camera và nhập liệu nhanh: Tra cứu, Kiểm tra đóng gói, Nhập kho, Kiểm kê và In tem nhãn.
             </p>
           </div>
@@ -154,23 +154,23 @@
         <!-- Shift Metrics summary banner -->
         <div id="barcode-metrics-banner" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; margin-bottom: 20px;">
           <div style="background:var(--card-bg, #ffffff); border:1px solid var(--border-color, #e5e7eb); border-radius:8px; padding:12px 16px;">
-            <div style="font-size:12px; color:var(--text-muted, #6b7280); font-weight:600;">LƯỢT QUÉT HÔM NAY</div>
+            <div style="font-size:12px; color:var(--text-muted, #4b5563); font-weight:600;">LƯỢT QUÉT HÔM NAY</div>
             <div id="metric-scans" style="font-size:24px; font-weight:800; color:#2563eb; margin-top:4px;">0</div>
           </div>
           <div style="background:var(--card-bg, #ffffff); border:1px solid var(--border-color, #e5e7eb); border-radius:8px; padding:12px 16px;">
-            <div style="font-size:12px; color:var(--text-muted, #6b7280); font-weight:600;">ĐƠN ĐÓNG GÓI XONG</div>
-            <div id="metric-packs" style="font-size:24px; font-weight:800; color:#16a34a; margin-top:4px;">0</div>
+            <div style="font-size:12px; color:var(--text-muted, #4b5563); font-weight:600;">ĐƠN ĐÓNG GÓI XONG</div>
+            <div id="metric-packs" style="font-size:24px; font-weight:800; color:#14783b; margin-top:4px;">0</div>
           </div>
           <div style="background:var(--card-bg, #ffffff); border:1px solid var(--border-color, #e5e7eb); border-radius:8px; padding:12px 16px;">
-            <div style="font-size:12px; color:var(--text-muted, #6b7280); font-weight:600;">ĐƠN XUẤT KHO</div>
+            <div style="font-size:12px; color:var(--text-muted, #4b5563); font-weight:600;">ĐƠN XUẤT KHO</div>
             <div id="metric-dispatches" style="font-size:24px; font-weight:800; color:#9333ea; margin-top:4px;">0</div>
           </div>
           <div style="background:var(--card-bg, #ffffff); border:1px solid var(--border-color, #e5e7eb); border-radius:8px; padding:12px 16px;">
-            <div style="font-size:12px; color:var(--text-muted, #6b7280); font-weight:600;">LẦN NHẬP KHO NHANH</div>
+            <div style="font-size:12px; color:var(--text-muted, #4b5563); font-weight:600;">LẦN NHẬP KHO NHANH</div>
             <div id="metric-inbounds" style="font-size:24px; font-weight:800; color:#ea580c; margin-top:4px;">0</div>
           </div>
           <div style="background:var(--card-bg, #ffffff); border:1px solid var(--border-color, #e5e7eb); border-radius:8px; padding:12px 16px;">
-            <div style="font-size:12px; color:var(--text-muted, #6b7280); font-weight:600;">LẦN CÂN ĐỐI KIỂM KÊ</div>
+            <div style="font-size:12px; color:var(--text-muted, #4b5563); font-weight:600;">LẦN CÂN ĐỐI KIỂM KÊ</div>
             <div id="metric-counts" style="font-size:24px; font-weight:800; color:#0891b2; margin-top:4px;">0</div>
           </div>
         </div>
@@ -180,19 +180,19 @@
           <button type="button" role="tab" aria-selected="true" class="barcode-tab-btn is-active" data-tab="lookup" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid #2563eb; color:#2563eb; cursor:pointer;">
             🔍 Tra Cứu (Lookup)
           </button>
-          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="packing" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #6b7280); cursor:pointer;">
+          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="packing" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer;">
             📦 Đóng Gói & Xuất Kho
           </button>
-          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="inbound" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #6b7280); cursor:pointer;">
+          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="inbound" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer;">
             📥 Nhập Kho Nhanh
           </button>
-          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="cycle_count" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #6b7280); cursor:pointer;">
+          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="cycle_count" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer;">
             📊 Kiểm Kê Tồn Kho
           </button>
-          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="print" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #6b7280); cursor:pointer;">
+          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="print" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer;">
             🏷️ In Tem Mã Vạch (Code 128)
           </button>
-          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="history" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #6b7280); cursor:pointer;">
+          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="history" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer;">
             🕒 Lịch Sử Quét
           </button>
         </div>
@@ -217,7 +217,7 @@
 
         <!-- Tab 1: Lookup Panel -->
         <div id="tab-panel-lookup" class="barcode-tab-content">
-          <div id="lookup-result-container" style="background:var(--card-bg, #ffffff); border:1px solid var(--border-color, #e5e7eb); border-radius:8px; padding:20px; min-height:160px; text-align:center; color:var(--text-muted, #6b7280);">
+          <div id="lookup-result-container" style="background:var(--card-bg, #ffffff); border:1px solid var(--border-color, #e5e7eb); border-radius:8px; padding:20px; min-height:160px; text-align:center; color:var(--text-muted, #4b5563);">
             <p style="font-size:15px; margin:20px 0;">Sẵn sàng nhận tín hiệu quét mã vạch. Vui lòng quét mã SKU sản phẩm, mã đơn hàng hoặc mã vận đơn.</p>
           </div>
         </div>
@@ -229,7 +229,7 @@
               <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
                 <div>
                   <h3 style="margin:0; font-size:18px; font-weight:700;">Kiểm Tra Đóng Gói Đơn Hàng (Pack Verification)</h3>
-                  <p style="margin:4px 0 0; font-size:13px; color:var(--text-muted, #6b7280);">
+                  <p style="margin:4px 0 0; font-size:13px; color:var(--text-muted, #4b5563);">
                     Quét mã đơn hàng để nạp danh sách, sau đó quét từng món hàng để chống gửi nhầm hoặc thiếu món.
                   </p>
                 </div>
@@ -241,14 +241,14 @@
 
               <!-- Checklist table -->
               <div id="pack-checklist-container" style="overflow-x:auto;">
-                <p style="color:var(--text-muted, #6b7280); font-style:italic;">Chưa chọn đơn hàng. Quét mã đơn hàng (VD: GA-...) để bắt đầu đóng gói.</p>
+                <p style="color:var(--text-muted, #4b5563); font-style:italic;">Chưa chọn đơn hàng. Quét mã đơn hàng (VD: GA-...) để bắt đầu đóng gói.</p>
               </div>
 
               <!-- Dispatch action button -->
               <div id="pack-dispatch-box" style="margin-top:20px; padding-top:16px; border-top:1px solid var(--border-color, #e5e7eb); display:none; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
                 <div>
-                  <div style="font-weight:700; color:#16a34a; font-size:15px;" id="pack-completion-notice">✅ Đã kiểm tra đủ toàn bộ món hàng!</div>
-                  <div style="font-size:13px; color:var(--text-muted, #6b7280);">Đơn hàng sẵn sàng xuất kho và bàn giao hãng vận chuyển.</div>
+                  <div style="font-weight:700; color:#14783b; font-size:15px;" id="pack-completion-notice">✅ Đã kiểm tra đủ toàn bộ món hàng!</div>
+                  <div style="font-size:13px; color:var(--text-muted, #4b5563);">Đơn hàng sẵn sàng xuất kho và bàn giao hãng vận chuyển.</div>
                 </div>
                 <button type="button" id="btn-dispatch-order" class="primary-button" style="background:#16a34a; font-size:15px; padding:10px 24px; font-weight:700;">
                   🚀 Xác Nhận Xuất Kho (Dispatch)
@@ -262,7 +262,7 @@
         <div id="tab-panel-inbound" class="barcode-tab-content" hidden>
           <div style="background:var(--card-bg, #ffffff); border:1px solid var(--border-color, #e5e7eb); border-radius:8px; padding:20px; max-width:640px;">
             <h3 style="margin:0 0 8px; font-size:18px; font-weight:700;">Nhập Kho Nhanh Bằng Máy Quét (Quick Inbound)</h3>
-            <p style="margin:0 0 20px; font-size:13px; color:var(--text-muted, #6b7280);">
+            <p style="margin:0 0 20px; font-size:13px; color:var(--text-muted, #4b5563);">
               Quét mã vạch sản phẩm, chọn kho đích và xác nhận số lượng để cộng thẳng vào số dư kho có lưu vết nhật ký.
             </p>
             <form id="form-quick-inbound">
@@ -296,7 +296,7 @@
         <div id="tab-panel-cycle_count" class="barcode-tab-content" hidden>
           <div style="background:var(--card-bg, #ffffff); border:1px solid var(--border-color, #e5e7eb); border-radius:8px; padding:20px; max-width:640px;">
             <h3 style="margin:0 0 8px; font-size:18px; font-weight:700;">Kiểm Kê Cân Đối Tồn Kho (Cycle Count)</h3>
-            <p style="margin:0 0 20px; font-size:13px; color:var(--text-muted, #6b7280);">
+            <p style="margin:0 0 20px; font-size:13px; color:var(--text-muted, #4b5563);">
               Quét mã SKU trên kệ, kiểm tra số tồn sổ sách và nhập số lượng đếm thực tế để điều chỉnh cân bằng kho.
             </p>
             <form id="form-cycle-count">
@@ -330,7 +330,7 @@
         <div id="tab-panel-print" class="barcode-tab-content" hidden>
           <div style="background:var(--card-bg, #ffffff); border:1px solid var(--border-color, #e5e7eb); border-radius:8px; padding:20px;">
             <h3 style="margin:0 0 8px; font-size:18px; font-weight:700;">In Tem Mã Vạch Chuẩn Code 128 (Thermal Label Printer)</h3>
-            <p style="margin:0 0 20px; font-size:13px; color:var(--text-muted, #6b7280);">
+            <p style="margin:0 0 20px; font-size:13px; color:var(--text-muted, #4b5563);">
               Tạo vector SVG siêu nét, in trực tiếp ra máy in nhiệt (40×30mm, 50×30mm) hoặc máy in A4/A6 để dán lên bao bì sản phẩm.
             </p>
             <div style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:20px;">
@@ -358,7 +358,7 @@
               </button>
             </div>
             <div id="barcode-history-table-container" style="overflow-x:auto;">
-              <p style="color:var(--text-muted, #6b7280);">Đang tải nhật ký...</p>
+              <p style="color:var(--text-muted, #4b5563);">Đang tải nhật ký...</p>
             </div>
           </div>
         </div>
@@ -479,7 +479,7 @@
       b.classList.toggle("is-active", active);
       b.setAttribute("aria-selected", String(active));
       b.style.borderBottom = active ? "3px solid #2563eb" : "3px solid transparent";
-      b.style.color = active ? "#2563eb" : "var(--text-muted, #6b7280)";
+      b.style.color = active ? "#2563eb" : "var(--text-muted, #4b5563)";
     });
 
     viewPanel.querySelectorAll(".barcode-tab-content").forEach((p) => {
@@ -522,15 +522,15 @@
       if (state.soundEnabled) playBeep("success");
 
       if (res.type === "sku") {
-        feedback.innerHTML = `<span style="color:#16a34a;">✅ Đã nhận diện SKU: <strong>${escape(res.variant.sku)}</strong> (${escape(res.variant.productName)})</span>`;
+        feedback.innerHTML = `<span style="color:#14783b;">✅ Đã nhận diện SKU: <strong>${escape(res.variant.sku)}</strong> (${escape(res.variant.productName)})</span>`;
         renderSkuLookup(res);
         if (state.activeTab !== "lookup") switchTab("lookup");
       } else if (res.type === "order") {
-        feedback.innerHTML = `<span style="color:#16a34a;">✅ Đã nhận diện Đơn Hàng: <strong>${escape(res.order.orderNumber)}</strong> - ${escape(res.order.customerName)}</span>`;
+        feedback.innerHTML = `<span style="color:#14783b;">✅ Đã nhận diện Đơn Hàng: <strong>${escape(res.order.orderNumber)}</strong> - ${escape(res.order.customerName)}</span>`;
         loadOrderIntoPacking(res);
         switchTab("packing");
       } else if (res.type === "waybill") {
-        feedback.innerHTML = `<span style="color:#16a34a;">✅ Đã nhận diện Vận Đơn: <strong>${escape(res.shipment.tracking_number)}</strong> (Đơn ${escape(res.order.orderNumber)})</span>`;
+        feedback.innerHTML = `<span style="color:#14783b;">✅ Đã nhận diện Vận Đơn: <strong>${escape(res.shipment.tracking_number)}</strong> (Đơn ${escape(res.order.orderNumber)})</span>`;
         renderWaybillLookup(res);
         if (state.activeTab !== "lookup") switchTab("lookup");
       } else {
@@ -596,8 +596,8 @@
             </div>
           </div>
           <div style="text-align:right;">
-            <div style="font-size:13px; color:#6b7280; font-weight:600;">TỔNG TỒN KHẢ DỤNG</div>
-            <div style="font-size:28px; font-weight:800; color:#16a34a;">${v.stockQuantity}</div>
+            <div style="font-size:13px; color:#4b5563; font-weight:600;">TỔNG TỒN KHẢ DỤNG</div>
+            <div style="font-size:28px; font-weight:800; color:#14783b;">${v.stockQuantity}</div>
             <button type="button" class="secondary-button" id="btn-quick-print-sku" style="margin-top:8px; padding:6px 12px; font-size:12px;">
               🏷️ In tem SKU này
             </button>
@@ -717,13 +717,13 @@
           <div style="font-size:13px; color:#4b5563; margin-top:4px;">
             Khách hàng: <strong>${escape(res.order.customerName)}</strong> (${escape(res.order.phone)})
           </div>
-          <div style="font-size:13px; color:#6b7280; margin-top:2px;">
+          <div style="font-size:13px; color:#4b5563; margin-top:2px;">
             Địa chỉ giao: ${escape(res.order.address)}, ${escape(res.order.city)}
           </div>
         </div>
         <div style="text-align:right;">
           <div style="font-size:13px; font-weight:700; color:#1e40af;">Tổng tiền: ${(res.order.totalVnd || 0).toLocaleString("vi-VN")} ₫</div>
-          <div style="font-size:12px; color:#6b7280;">Thanh toán: <strong>${escape(({ cod: 'COD (Khi nhận hàng)', bank_transfer: 'Chuyển khoản', vnpay: 'VNPAY', momo: 'Ví MoMo', zalopay: 'ZaloPay' })[res.order.paymentMethod] || res.order.paymentMethod)}</strong> (${escape(({ paid: 'Đã thanh toán', pending: 'Chờ thanh toán', failed: 'Thất bại', refunded: 'Đã hoàn tiền' })[res.order.paymentStatus] || res.order.paymentStatus)})</div>
+          <div style="font-size:12px; color:#4b5563;">Thanh toán: <strong>${escape(({ cod: 'COD (Khi nhận hàng)', bank_transfer: 'Chuyển khoản', vnpay: 'VNPAY', momo: 'Ví MoMo', zalopay: 'ZaloPay' })[res.order.paymentMethod] || res.order.paymentMethod)}</strong> (${escape(({ paid: 'Đã thanh toán', pending: 'Chờ thanh toán', failed: 'Thất bại', refunded: 'Đã hoàn tiền' })[res.order.paymentStatus] || res.order.paymentStatus)})</div>
           <div style="margin-top:6px; font-size:14px; font-weight:800; color:#2563eb;">
             Tiến độ: <span id="pack-progress-text">${ver.scanned_items} / ${ver.total_items} món</span>
           </div>
@@ -740,7 +740,7 @@
     const dispatchBox = viewPanel.querySelector("#pack-dispatch-box");
 
     if (!state.currentChecklist || state.currentChecklist.length === 0) {
-      listContainer.innerHTML = `<p style="color:#6b7280;">Không có món hàng nào trong đơn này.</p>`;
+      listContainer.innerHTML = `<p style="color:#4b5563;">Không có món hàng nào trong đơn này.</p>`;
       return;
     }
 
@@ -775,7 +775,7 @@
           <td style="padding:10px 14px;">
             <div style="font-weight:700; font-size:14px;">${escape(it.productName)}</div>
             <div style="font-size:13px; color:#4b5563;">Phân loại: ${escape(it.variantName)}</div>
-            <div style="font-family:monospace; font-size:12px; color:#6b7280;">
+            <div style="font-family:monospace; font-size:12px; color:#4b5563;">
               SKU: <strong>${escape(it.sku)}</strong> ${it.barcode ? `· Mã vạch: ${escape(it.barcode)}` : ''}
             </div>
           </td>
@@ -785,7 +785,7 @@
           </td>
           <td style="padding:10px 14px; text-align:right;">
             ${done
-              ? '<span style="color:#16a34a; font-weight:700; font-size:13px;">Đủ hàng</span>'
+              ? '<span style="color:#14783b; font-weight:700; font-size:13px;">Đủ hàng</span>'
               : `<span style="color:#ea580c; font-weight:600; font-size:13px;">Thiếu ${it.requiredQuantity - it.scannedQuantity}</span>`}
           </td>
         </tr>
@@ -838,10 +838,10 @@
 
         if (res.isComplete) {
           if (state.soundEnabled) playBeep("complete");
-          feedback.innerHTML = `<span style="color:#16a34a; font-size:15px; font-weight:800;">🎉 ĐÃ QUÉT ĐỦ TOÀN BỘ MÓN HÀNG TRONG ĐƠN #${escape(res.orderNumber)}! Sẵn sàng xuất kho.</span>`;
+          feedback.innerHTML = `<span style="color:#14783b; font-size:15px; font-weight:800;">🎉 ĐÃ QUÉT ĐỦ TOÀN BỘ MÓN HÀNG TRONG ĐƠN #${escape(res.orderNumber)}! Sẵn sàng xuất kho.</span>`;
         } else {
           if (state.soundEnabled) playBeep("success");
-          feedback.innerHTML = `<span style="color:#16a34a;">✅ Đã quét khớp món: <strong>${escape(res.matchedItem.sku)}</strong> (${res.matchedItem.scannedQuantity}/${res.matchedItem.requiredQuantity})</span>`;
+          feedback.innerHTML = `<span style="color:#14783b;">✅ Đã quét khớp món: <strong>${escape(res.matchedItem.sku)}</strong> (${res.matchedItem.scannedQuantity}/${res.matchedItem.requiredQuantity})</span>`;
         }
       } else {
         if (state.soundEnabled) playBeep("error");
@@ -1030,7 +1030,7 @@
         area.textContent = 'Không thể hiển thị mã vạch an toàn.';
       }
       const note = document.createElement('p');
-      note.style.cssText = 'margin-top:12px; font-size:13px; color:#6b7280;';
+      note.style.cssText = 'margin-top:12px; font-size:13px; color:#4b5563;';
       note.textContent = 'Chuẩn Code 128 (Subset B) · Phù hợp tem nhiệt 50×30mm / 40×30mm';
       container.appendChild(area);
       container.appendChild(note);
@@ -1044,14 +1044,14 @@
   // History loader
   async function loadHistory() {
     const container = viewPanel.querySelector("#barcode-history-table-container");
-    container.innerHTML = `<p style="color:#6b7280;">Đang tải nhật ký quét...</p>`;
+    container.innerHTML = `<p style="color:#4b5563;">Đang tải nhật ký quét...</p>`;
 
     try {
       const res = await window.GAERUAdmin.request(`/api/gaeru_ceo/barcode/history?limit=30`);
       const logs = res.logs || [];
 
       if (logs.length === 0) {
-        container.innerHTML = `<p style="color:#6b7280; font-style:italic;">Chưa có lượt quét nào được ghi nhận.</p>`;
+        container.innerHTML = `<p style="color:#4b5563; font-style:italic;">Chưa có lượt quét nào được ghi nhận.</p>`;
         return;
       }
 

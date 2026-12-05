@@ -352,7 +352,7 @@
 .chat-folder-item.is-active,
 .chat-folder-item[aria-pressed="true"] {
   background: #f1f5f9 !important;
-  color: #0891b2 !important;
+  color: #0e6580 !important;
   font-weight: 600 !important;
 }
 
@@ -361,7 +361,7 @@
 }
 
 .chat-folder-item[data-chat-filter="assigned"] {
-  color: #0891b2 !important;
+  color: #0e6580 !important;
 }
 
 .chat-folder-item .chat-folder-icon {
@@ -376,7 +376,7 @@
 }
 
 .chat-folder-item .chat-icon-teal {
-  color: #0891b2 !important;
+  color: #0e6580 !important;
 }
 
 .chat-folder-item .chat-folder-label {
@@ -399,7 +399,7 @@
 
 .chat-folder-item.is-active .chat-folder-badge,
 .chat-folder-item.is-card .chat-folder-badge {
-  color: #0891b2 !important;
+  color: #0e6580 !important;
   font-weight: 600 !important;
 }
 

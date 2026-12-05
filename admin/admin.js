@@ -2489,6 +2489,7 @@ async function activateView(view, { updateHistory = true } = {}) {
   document.querySelectorAll("[data-view]").forEach((item) => item.setAttribute("aria-current", item === button ? "page" : "false"));
   document.querySelector(".sidebar").classList.remove("navigation-open");
   document.querySelector(".sidebar-toggle").setAttribute("aria-expanded", "false");
+  window.scrollTo?.({top:0,behavior:'instant'});
   try {
     await loadAdminAssets(view);
     if (requestId !== state.viewRequest || !state.session) return;

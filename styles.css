@@ -41,6 +41,7 @@ img { display: block; max-width: 100%; }
 .primary-nav a, .nav-actions a { display: inline-flex; align-items: center; min-height: 28px; padding: 4px 2px; font-size: 12px; color: #333336; white-space: nowrap; transition: color .2s ease; }
 .primary-nav a:hover, .footer-column a:hover { color: var(--blue); }
 .nav-actions { display: flex; align-items: center; gap: 14px; }
+[data-footer-products] > a[href="/cua-hang"] { display:inline-flex; align-items:center; min-height:28px; padding:3px 2px; box-sizing:border-box; }
 .icon-button { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 40px; padding: 0; border: 0; border-radius: 50%; color: var(--ink); background: transparent; cursor: pointer; transition: color .2s ease, background-color .2s ease; }
 .icon-button svg, .search-submit svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .icon-button:hover, .icon-button[aria-expanded="true"] { color: var(--blue); background: rgba(0, 113, 227, 0.07); }
@@ -642,7 +643,7 @@ img { display: block; max-width: 100%; }
 @media (max-width: 760px) {
   .nav-wrap { max-width: none; }
   .nav-actions { gap: 7px; }
-  .account-link { display: none; }
+  .nav-actions .account-link { display: none; }
   .catalog { padding-top: 25px; padding-bottom: 60px; }
   .catalog-toolbar { align-items: flex-start; flex-direction: column-reverse; gap: 12px; }
   .catalog-toolbar input { width: 100%; }

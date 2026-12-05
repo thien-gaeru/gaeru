@@ -216,7 +216,7 @@
       <div>
         <strong>Hệ thống Email Tên miền @gaeru.com · 100% iCloud+ Mail</strong> ${smtpBadge}
         <p>Hệ thống email nội bộ đã được tắt và gỡ bỏ hoàn toàn. Toàn bộ thư đến &amp; thư đi tên miền <code>@gaeru.com</code> vận hành qua <b>iCloud+ Custom Email Domain</b> (<code>mx01.mail.icloud.com</code>, <code>mx02.mail.icloud.com</code>, SMTP <code>${esc(smtpHost)}:${esc(smtpPort)}</code>).</p>
-        <p style="font-size:13px;opacity:.9;margin-top:6px">Gửi thông báo người dùng (<code>SMTP_FROM</code>): <b>${esc(senderEmail)}</b> · Nhận thông báo quản trị &amp; phản hồi (<code>Reply-To</code>): <b>${esc(replyTo)}</b> (Quản trị: <b>${esc(adminEmail)}</b>)</p>
+        <p style="font-size:13px;color:#52525b;margin-top:6px">Gửi thông báo người dùng (<code>SMTP_FROM</code>): <b>${esc(senderEmail)}</b> · Nhận thông báo quản trị &amp; phản hồi (<code>Reply-To</code>): <b>${esc(replyTo)}</b> (Quản trị: <b>${esc(adminEmail)}</b>)</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" data-mail-open="https://www.icloud.com/mail">Mở iCloud Mail ↗</button>

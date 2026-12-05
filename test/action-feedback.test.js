@@ -62,6 +62,31 @@ function fixture(fetchImpl) {
 const tick = () => new Promise(r => setTimeout(r, 10));
 const response = (status, data) => new Response(JSON.stringify(data), {status, headers: {'Content-Type': 'application/json'}});
 
+test('concurrent same-origin CSRF bootstraps wait for the first cookie without serializing writes', async () => {
+  let release; const gate = new Promise(resolve => release = resolve); const calls=[];
+  const f=fixture(async (url, options={}) => {
+    calls.push([url,options.method||'GET']);
+    if(calls.length===1)await gate;
+    return response(200,{csrfToken:'fixture-token'});
+  });
+  const first=f.window.fetch('/api/csrf');
+  const second=f.window.fetch('/api/csrf',{credentials:'same-origin'});
+  await tick();assert.equal(calls.length,1);
+  await f.window.fetch('/api/fixture-write',{method:'POST'});
+  assert.equal(calls.length,2);
+  release(); await Promise.all([first,second]);
+  assert.equal(calls.filter(x=>x[0]==='/api/csrf').length,2);
+  await f.window.fetch('/api/csrf');
+  assert.equal(calls.length,4,'Later sessions must get a fresh response, never a cached token');
+});
+
+test('failed CSRF bootstrap releases the next caller with its original abort signal', async () => {
+  let calls=0;const controller=new AbortController();
+  const f=fixture(async (_url,options={})=>{calls++;if(calls===1)throw Error('network failure');assert.equal(options.signal,controller.signal);return response(200,{});});
+  const first=f.window.fetch('/api/csrf');const second=f.window.fetch('/api/csrf',{signal:controller.signal});
+  await assert.rejects(first,/network failure/);assert.equal((await second).status,200);assert.equal(calls,2);
+});
+
 test('explicit stock validation errors produce an error notice without a request or a success-colored toast', async () => {
   let calls=0;const f=fixture(async()=>{calls++;return response(200,{});}),button=new f.Element(),status=new f.Element('p');
   f.document.statuses=[status];

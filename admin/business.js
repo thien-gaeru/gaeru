@@ -41,7 +41,7 @@
       </article>
       <article class="marketplace-hub-card ${shopeeProvider?.connected ? 'connected' : ''}">
         <div class="hub-card-header">
-          <span class="hub-card-badge" style="background:#fff1ee;color:#ee4d2d;font-weight:700;padding:4px 8px;border-radius:6px;font-size:11px">Shopee</span>
+          <span class="hub-card-badge" style="background:#fff1ee;color:#b63420;font-weight:700;padding:4px 8px;border-radius:6px;font-size:11px">Shopee</span>
           <div>
             <h4 style="margin:0;font-size:14px">Sàn Shopee</h4>
             <p class="hub-status-text" style="margin:2px 0 0;font-size:11px;color:${shopeeProvider?.connected?'#15803d':'#6b7280'}">${shopeeProvider?.connected ? '🟢 Đã lưu kết nối' : '⚪ Chưa kết nối Open Platform'}</p>

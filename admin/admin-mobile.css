@@ -1,4 +1,7 @@
 /* Shared phone layouts, loaded after feature styles on both admin entry points. */
+.enterprise-table-wrap:focus-visible,.variant-table-wrap:focus-visible{outline:3px solid #0060c7;outline-offset:2px}
+#news-view td a[target="_blank"]{display:inline-flex;align-items:center;min-height:28px;padding:3px 2px;box-sizing:border-box}
+@media(max-width:360px){.admin-shell .sidebar>.admin-wordmark{flex-wrap:wrap;gap:2px}.admin-shell .sidebar>.admin-wordmark .brand-window{max-width:100%}}
 @media(max-width:760px){
  .admin-shell,#admin-app,.admin-content,.view-panel{min-width:0;max-width:100%;box-sizing:border-box}
  #admin-app{display:block;width:100%}

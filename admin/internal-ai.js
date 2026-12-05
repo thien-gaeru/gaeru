@@ -488,9 +488,9 @@
         </div>
       `;
     } else if (card.status === 'executed') {
-      statusBody = `<div style="font-size:12px;color:#16a34a;font-weight:600;">✓ Đã thực thi thành công trên hệ thống</div>`;
+      statusBody = `<div style="font-size:12px;color:#14783b;font-weight:600;">✓ Đã thực thi thành công trên hệ thống</div>`;
     } else if (card.status === 'cancelled') {
-      statusBody = `<div style="font-size:12px;color:#64748b;font-weight:600;">✕ Đã hủy bỏ đề xuất này.</div>`;
+      statusBody = `<div style="font-size:12px;color:#526176;font-weight:600;">✕ Đã hủy bỏ đề xuất này.</div>`;
     } else {
       statusBody = `<div style="font-size:12px;color:#b45309;font-weight:600;">⚠ Đề xuất không thể thực thi (${escapeHtml(card.status)})</div>`;
     }
@@ -513,7 +513,7 @@
           const res = await api(`/actions/${card.actionId}/execute`, { method: 'POST' });
           cardEl.classList.add('is-executed');
           const msg = res.result?.message || 'Đã thực thi thành công trên hệ thống!';
-          cardEl.querySelector('.copilot-action-buttons').innerHTML = `<div class="action-executed-badge" style="font-size:12px;color:#16a34a;font-weight:600;padding:6px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;">✓ ${escapeHtml(msg)}</div>`;
+          cardEl.querySelector('.copilot-action-buttons').innerHTML = `<div class="action-executed-badge" style="font-size:12px;color:#14783b;font-weight:600;padding:6px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;">✓ ${escapeHtml(msg)}</div>`;
           if (window.GAERUNotify?.toast) {
             window.GAERUNotify.toast(msg, 'success');
           } else if (typeof window.notify === 'function') {
@@ -545,7 +545,7 @@
         try {
           await api(`/actions/${card.actionId}/cancel`, { method: 'POST' });
           cardEl.classList.add('is-cancelled');
-          cardEl.querySelector('.copilot-action-buttons').innerHTML = `<div style="font-size:12px;color:#64748b;font-weight:600;padding:4px 0;">✕ Đã hủy bỏ đề xuất này.</div>`;
+          cardEl.querySelector('.copilot-action-buttons').innerHTML = `<div style="font-size:12px;color:#526176;font-weight:600;padding:4px 0;">✕ Đã hủy bỏ đề xuất này.</div>`;
           if (window.GAERUNotify?.toast) window.GAERUNotify.toast('Đã hủy bỏ đề xuất.', 'info');
         } catch (e) {
           if (window.GAERUNotify?.error) window.GAERUNotify.error('Không thể hủy đề xuất: ' + (e?.message || 'Lỗi kết nối'));

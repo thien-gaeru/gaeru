@@ -224,7 +224,7 @@
   box-shadow: 0 1px 3px rgba(0, 102, 204, 0.08);
 }
 .sidebar .nav-item.is-active>svg {
-  color: #0071e3;
+  color: #0060c7;
 }
 .sidebar .nav-item:active {
   transform: scale(0.98);
@@ -496,7 +496,7 @@
 }
 .product-scope-tabs button[aria-pressed="true"] {
   background: #ffffff;
-  color: #0071e3;
+  color: #0060c7;
   font-weight: 700;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }

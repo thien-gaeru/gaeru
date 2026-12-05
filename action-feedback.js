@@ -993,6 +993,15 @@
   }, true);
 
   const fetchRequest = window.fetch.bind(window);
+  // A first CSRF request establishes the anonymous cookie. Serialize later
+  // bootstraps until its headers have arrived, so independent widgets cannot
+  // create competing sessions. Never cache tokens or retry checkout writes.
+  let csrfBootstrap = Promise.resolve();
+  function bootstrapCsrf(input, options) {
+    const pending = csrfBootstrap.then(() => fetchRequest(input, options));
+    csrfBootstrap = pending.then(() => undefined, () => undefined);
+    return pending;
+  }
   window.fetch = async (input, options = {}) => {
     const method = (options.method || input?.method || 'GET').toUpperCase();
     const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url, location.href);
@@ -1002,7 +1011,10 @@
     const track = !options.gaeruBackground && ctx && url.origin === location.origin && url.pathname.startsWith('/api/') && (current || mutation);
     if (track) { ctx.cancelled = false; begin(ctx); }
     try {
-      const response = await fetchRequest(input, options);
+      const credentials = options.credentials || input?.credentials || 'same-origin';
+      const bootstrap = method === 'GET' && url.origin === location.origin &&
+        url.pathname === '/api/csrf' && !url.search && credentials !== 'omit';
+      const response = await (bootstrap ? bootstrapCsrf(input, options) : fetchRequest(input, options));
       if (track) {
         if (response.ok) ctx.networkError = null;
         let data = {};

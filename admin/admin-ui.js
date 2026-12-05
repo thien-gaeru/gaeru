@@ -51,6 +51,35 @@
   root.GAERUAdminUI=api;
   const document=root.document,nav=document.querySelector('#admin-navigation');
   if(!nav)return;
+  // Tables rendered by lazy views need a keyboard entry point when clipped.
+  let scrollFocusFrame = 0;
+  function syncScrollableTables() {
+    scrollFocusFrame = 0;
+    for (const node of document.querySelectorAll('.enterprise-table-wrap,.variant-table-wrap')) {
+      const needsFocus = node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 1;
+      if (needsFocus && !node.hasAttribute('tabindex')) {
+        node.tabIndex = 0;
+        node.dataset.scrollFocusManaged = 'true';
+      } else if (!needsFocus && node.dataset.scrollFocusManaged === 'true') {
+        node.removeAttribute('tabindex');
+        delete node.dataset.scrollFocusManaged;
+      }
+      if (needsFocus && !node.hasAttribute('aria-label') && !node.hasAttribute('aria-labelledby')) {
+        node.setAttribute('role', 'region');
+        node.setAttribute('aria-label', node.querySelector('caption')?.textContent.trim() || 'Bảng dữ liệu cuộn ngang');
+      }
+    }
+  }
+  function scheduleScrollFocus() {
+    if (!scrollFocusFrame) scrollFocusFrame = requestAnimationFrame(syncScrollableTables);
+  }
+  document.addEventListener('DOMContentLoaded', () => {
+    new MutationObserver(scheduleScrollFocus).observe(document.body, {childList:true,subtree:true});
+    scheduleScrollFocus();
+  });
+  document.addEventListener('gaeru:view-changed', scheduleScrollFocus);
+  root.addEventListener('resize', scheduleScrollFocus);
+
   for(const button of nav.querySelectorAll('[data-view]')){
     const info=views[button.dataset.view];if(!info)continue;
     const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
