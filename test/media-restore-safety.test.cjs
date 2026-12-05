@@ -251,10 +251,12 @@ exit 73`, { SCENARIO: 'success' });
 });
 
 for (const scenario of ['success', 'config-failure', 'start-failure', 'readiness-failure']) {
-  test(`private media/code workflow ${scenario} retains old dependencies through config and service validation`, available, t => {
+  test(`private media/code workflow ${scenario} retains complete previous release through config and service validation`, { skip: process.platform !== 'linux' ? 'Atomic directory exchange requires Linux' : available.skip }, t => {
     const f = fixture(t), app = path.join(f.root, 'userdata/storage/apps/gaeru');
     fs.mkdirSync(path.join(app, 'node_modules'), { recursive: true });
     fs.writeFileSync(path.join(app, 'node_modules/identity'), 'old dependencies');
+    fs.mkdirSync(path.join(app, 'src'));
+    fs.writeFileSync(path.join(app, 'src/app.js'), 'live newer application');
     fs.mkdirSync(path.join(f.root, 'bin'));
     fs.writeFileSync(path.join(f.root, 'bin/chroot'), `#!/bin/bash
 set -euo pipefail
@@ -265,7 +267,7 @@ if [[ "$*" == *'npm ci'* ]]; then
   mkdir -p "\${stages[0]}/node_modules/express" "\${stages[0]}/node_modules/pg"
   printf 'new dependencies' > "\${stages[0]}/node_modules/identity"
 elif [[ "$*" == *"require('./src/config')"* ]]; then
-  previous=("$FIXTURE_ROOT/userdata/storage/apps/gaeru"/.gaeru-deps-recovery.*/previous/identity)
+  previous=("$FIXTURE_ROOT/userdata/storage/apps"/.gaeru-source-stage.*/node_modules/identity)
   [ "\${#previous[@]}" -eq 1 ]
   [ "$(cat "\${previous[0]}")" = 'old dependencies' ]
   printf 'old retained at config\\n' >> "$FIXTURE_ROOT/proof.log"
@@ -274,20 +276,40 @@ else
   printf 'Unexpected private chroot invocation\\n' >&2; exit 90
 fi
 `, { mode: 0o700 });
-    const input = f.archive([
+    const tracked = [
       ...normal,
       { name: 'userdata/storage/apps/gaeru/package.json', data: '{"name":"synthetic"}' },
       { name: 'userdata/storage/apps/gaeru/package-lock.json', data: '{"lockfileVersion":3}' },
+      { name: 'userdata/storage/apps/gaeru/.gitignore', data: 'node_modules/\nlogs/\n.env\napp.env\nmedia/\n' }
+    ];
+    const backupSource = path.join(f.root, 'backup-source');
+    fs.mkdirSync(backupSource);
+    for (const item of tracked) {
+      const name = path.join(backupSource, item.name.slice('userdata/storage/apps/gaeru/'.length));
+      fs.mkdirSync(path.dirname(name), { recursive: true }); fs.writeFileSync(name, item.data);
+    }
+    for (const args of [['init', '-q', '--initial-branch=gaeru'], ['config', 'user.name', 'Synthetic fixture'], ['config', 'user.email', 'fixture@example.invalid'], ['add', '.'], ['commit', '-qm', 'synthetic recovery']]) {
+      const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', '-C', backupSource, ...args], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+    }
+    const helper = path.join(scripts, 'gaeru-source-recovery.sh');
+    const metadata = path.join(f.root, 'source-v1.json');
+    const created = spawnSync(bash, [helper, 'manifest', backupSource, metadata], { encoding: 'utf8' });
+    assert.equal(created.status, 0, created.stderr);
+    const input = f.archive([
+      ...tracked,
+      { name: 'gaeru-recovery/source-v1.json', data: fs.readFileSync(metadata, 'utf8') },
       { name: current, type: 'symlink', target: '/not-followed' }
     ]);
     // Privileged boundaries are replaced explicitly; no original host path is run.
     const workflow = actualFunction('restore_media_code')
-      .replace(/(^|[\s"'=])\/userdata\/storage/gm, '$1./userdata/storage')
+      .replace(/(^|[\s"'=])\/userdata\/storage/gm, '$1$FIXTURE_ROOT/userdata/storage')
       .replace('/usr/local/sbin/ubuntu-mount.sh', 'mount_fixture')
-      .replace('tar -xzpf "$archive" -C / --numeric-owner', 'tar -xzpf "$archive" -C . --no-same-owner --no-same-permissions');
+      .replace('tar -xzpf "$config_archive" -C / --numeric-owner', 'tar -xzpf "$config_archive" -C . --no-same-owner --no-same-permissions');
     assert.doesNotMatch(workflow, /-C \/ |\/usr\/local\/sbin\/ubuntu-mount\.sh|"\/var\/tmp"/);
     const result = f.run(`${actualFunction('prepare_media_archive')}
 ${actualFunction('rollback_media_dependencies')}
+${actualFunction('rollback_media_source')}
 ${actualFunction('finish_restore')}
 ${actualFunction('install_media_dependencies')}
 ${actualFunction('start_gaeru_app')}
@@ -299,6 +321,11 @@ NM_SWAP_PENDING=0
 NM_HAD_OLD=0
 NM_ACTIVE=''
 NM_RECOVERY=''
+SOURCE_RECOVERY_HELPER='${helper}'
+SOURCE_STAGE=''
+SOURCE_STAGE_ID=''
+SOURCE_ACTIVE=''
+SOURCE_SWAP_PENDING=0
 MEDIA_DIR=./userdata/storage/gaeru-media-backups
 GAERU_TMP_CLEANUP_DIRS=()
 GAERU_TMP_CLEANUP_FILES=()
@@ -306,6 +333,7 @@ export PATH="$FIXTURE_ROOT/bin:$PATH"
 mkdir -p "$MEDIA_DIR" temporary
 say() { :; }
 mount_fixture() { :; }
+assert_restore_source_parent() { :; } # Ownership boundary has separate DAC tests.
 chown() { :; }
 resolve_chroot() { printf 'private-not-a-real-chroot'; }
 prepare_restore_input() { printf '%s' "$1"; }
@@ -331,7 +359,7 @@ initctl() {
   if [ "$1" = status ]; then printf 'node-app start/running\\n'; return 0; fi
   [ "$1" = start ] || return 91
   shopt -s nullglob
-  previous=(./userdata/storage/apps/gaeru/.gaeru-deps-recovery.*/previous/identity)
+  previous=(./userdata/storage/apps/.gaeru-source-stage.*/node_modules/identity)
   [ "\${#previous[@]}" -eq 1 ]
   [ "$(cat "\${previous[0]}")" = 'old dependencies' ]
   printf 'old retained at start\\n' >> proof.log
@@ -349,7 +377,7 @@ GAERU_RESTORE_READY_TIMEOUT=2 restore_media_code '${input}'`, { SCENARIO: scenar
     if (scenario === 'success') {
       assert.match(proof, /old retained at config[\s\S]*old retained at start/);
       assert.equal(fs.readFileSync(path.join(app, 'node_modules/identity'), 'utf8'), 'new dependencies');
-      assert.equal(fs.readdirSync(app).some(name => name.startsWith('.gaeru-deps-recovery.')), false);
+      assert.equal(fs.readdirSync(path.dirname(app)).some(name => name.startsWith('.gaeru-source-stage.')), false);
     } else {
       assert.equal(fs.readFileSync(path.join(app, 'node_modules/identity'), 'utf8'), 'old dependencies');
       assert.match(result.stderr, /node-app remains stopped/);
@@ -357,6 +385,6 @@ GAERU_RESTORE_READY_TIMEOUT=2 restore_media_code '${input}'`, { SCENARIO: scenar
       else assert.match(services, /start attempt[\s\S]*stop/);
       if (scenario === 'readiness-failure') assert.match(result.stderr, /did not pass readiness and API health probes/);
     }
-    assert.equal(fs.readFileSync(path.join(app, 'src/app.js'), 'utf8'), 'synthetic application');
+    assert.equal(fs.readFileSync(path.join(app, 'src/app.js'), 'utf8'), scenario === 'success' ? 'synthetic application' : 'live newer application');
   });
 }

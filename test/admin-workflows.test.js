@@ -144,7 +144,7 @@ test("admin cannot undo received payments, alter gateway results, or reprice pai
           statements.push(sql);
           if (sql === "SELECT * FROM orders WHERE id=$1 FOR UPDATE") return { rows: [{
             id: orderId, status: "pending", payment_method: scenario.method, payment_status: scenario.payment,
-            shipping_fee_vnd: 30000, subtotal_vnd: 100000
+            shipping_fee_vnd: 30000, subtotal_vnd: 100000, total_vnd: 130000
           }] };
           return { rows: [] };
         },

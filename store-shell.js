@@ -417,6 +417,7 @@ function closeActivePanel({ restoreFocus = true, immediate = false } = {}) {
     menuToggle.setAttribute("aria-label", menuToggle.dataset.openLabel || "Mở menu");
   }
   if (panel.id === "search-panel") {
+    cancelShellSearch();
     const qInput = panel.querySelector("#search-query");
     const qResults = panel.querySelector("#search-results");
     const qQuicklinks = panel.querySelector("[data-search-quicklinks]");
@@ -580,7 +581,18 @@ function filterSearchProducts(query) {
 }
 
 let semanticSearchTimer;
-let semanticSearchAbort = null;
+let shellSemanticSearchRequest = null;
+
+function cancelShellSearch() {
+  clearTimeout(searchRenderTimer);
+  clearTimeout(semanticSearchTimer);
+  const request = shellSemanticSearchRequest;
+  shellSemanticSearchRequest = null;
+  if (request) {
+    clearTimeout(request.deadline);
+    request.controller?.abort();
+  }
+}
 
 function renderSearchResultRows(matches, articles = [], isSemantic = false) {
   let html = '';
@@ -605,12 +617,7 @@ function renderSearchResultRows(matches, articles = [], isSemantic = false) {
 }
 
 searchInput?.addEventListener("input", () => {
-  clearTimeout(searchRenderTimer);
-  clearTimeout(semanticSearchTimer);
-  if (semanticSearchAbort) {
-    try { semanticSearchAbort.abort(); } catch (_) {}
-    semanticSearchAbort = null;
-  }
+  cancelShellSearch();
   searchRenderTimer = window.setTimeout(() => {
     const query = searchInput.value.trim();
     if (!query) {
@@ -634,14 +641,36 @@ searchInput?.addEventListener("input", () => {
       semanticSearchTimer = window.setTimeout(() => {
         if (searchInput.value.trim() !== query) return;
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
-        semanticSearchAbort = controller;
+        const request = { controller, deadline: null };
+        shellSemanticSearchRequest = request;
+        const isCurrent = () => shellSemanticSearchRequest === request && searchInput.value.trim() === query;
+        const showFailure = () => {
+          if (!isCurrent()) return;
+          shellSemanticSearchRequest = null;
+          clearTimeout(request.deadline);
+          // Existing lexical links remain usable, including keyboard focus.
+          if (matches.length === 0) {
+            searchResults.innerHTML = '<p class="search-no-results">Chưa thể tải gợi ý tìm kiếm. Vui lòng thử lại hoặc chọn liên kết mua sắm bên dưới.</p><a class="search-result" href="/cua-hang">Mua sắm trực tuyến</a>';
+          }
+        };
+        request.deadline = window.setTimeout(() => {
+          showFailure();
+          controller?.abort();
+        }, 8000);
         fetch('/api/search/semantic?q=' + encodeURIComponent(query) + '&limit=4', {
           cache: 'default',
           signal: controller ? controller.signal : undefined
         })
-          .then((r) => (r.ok ? r.json() : null))
+          .then((r) => {
+            if (!r.ok) throw new Error('Search unavailable');
+            return r.json();
+          })
           .then((data) => {
-            if (!data || searchInput.value.trim() !== query) return;
+            if (!isCurrent()) return;
+            if (!data || typeof data !== 'object' || Array.isArray(data) ||
+                (!Array.isArray(data.products) && !Array.isArray(data.articles))) {
+              throw new Error('Invalid search response');
+            }
             const seenSlugs = new Set(matches.map((m) => m.slug));
             const mergedProducts = [...matches];
             for (const p of (Array.isArray(data.products) ? data.products : [])) {
@@ -657,10 +686,10 @@ searchInput?.addEventListener("input", () => {
               searchResults.innerHTML = '<p class="search-no-results">Không tìm thấy sản phẩm phù hợp. Thử “micro” hoặc “gimbal”.</p>';
             }
           })
-          .catch(() => {
-            if (matches.length === 0 && searchInput.value.trim() === query) {
-              searchResults.innerHTML = '<p class="search-no-results">Không tìm thấy sản phẩm phù hợp. Thử “micro” hoặc “gimbal”.</p>';
-            }
+          .catch(showFailure)
+          .finally(() => {
+            clearTimeout(request.deadline);
+            if (shellSemanticSearchRequest === request) shellSemanticSearchRequest = null;
           });
       }, 220);
     }

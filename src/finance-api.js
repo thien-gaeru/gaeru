@@ -115,7 +115,7 @@ function createFinanceApi(pool) {
     ELSE GREATEST(0::bigint, COALESCE(r.received,0)::bigint - COALESCE(mr.refunded,0)::bigint)
   END`;
   const outstandingPredicateSql = `((o.payment_status<>'paid' AND o.return_completed_at IS NULL) OR (o.payment_method='cod' AND ${unsettledCarrierCodSql} AND COALESCE(r.received,0)<COALESCE(o.total_vnd,0))) AND o.status<>'cancelled'`;
-  const momoRefundJoinSql = `LEFT JOIN (SELECT order_id,SUM(amount_vnd) refunded,SUM(COALESCE(loyalty_clawback_vnd,0)) clawback FROM momo_refunds WHERE status='succeeded' GROUP BY order_id) mr ON mr.order_id=o.id`;
+  const momoRefundJoinSql = `LEFT JOIN (SELECT order_id,SUM(amount_vnd) refunded,SUM(loyalty_clawback_vnd) clawback FROM (SELECT order_id,amount_vnd,COALESCE(loyalty_clawback_vnd,0) AS loyalty_clawback_vnd FROM momo_refunds WHERE status='succeeded' UNION ALL SELECT order_id,amount_vnd,0 FROM order_cancellation_refunds) refunds GROUP BY order_id) mr ON mr.order_id=o.id`;
   router.get("/finance/summary", requirePermission("finance.read"), route(async (_req, res) => {
     const result = await pool.query(`SELECT
       (SELECT COALESCE(SUM(${effectiveCollectedExpr}),0) FROM orders o LEFT JOIN (SELECT order_id,SUM(amount_vnd) received FROM sales_receipts GROUP BY order_id) r ON r.order_id=o.id ${momoRefundJoinSql}) AS "salesPaidVnd",

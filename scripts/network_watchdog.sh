@@ -50,9 +50,20 @@ reconnect_wifi() {
   [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = "up" ] && iw dev wlan0 set power_save off 2>/dev/null || true
 }
 
+is_release_operation_active() {
+  local lock_file="${1:-/run/gaeru-deploy.lock}"
+  [ -e "$lock_file" ] || return 1
+  # Keep the lifecycle's stable lock inode. Existence does not mean it is held.
+  if command -v flock >/dev/null 2>&1; then
+    if flock -n "$lock_file" true; then return 1; fi
+  fi
+  # A missing lock tool or check failure must not race an active deployment.
+  return 0
+}
+
 ensure_upstart() {
   local svc="$1"
-  [ -e /run/gaeru-deploy.lock ] && return 0
+  is_release_operation_active && return 0
   [ -f "/etc/init/${svc}.conf" ] || return 0
   local ov="/etc/init/${svc}.override"
   if [ -f "$ov" ] && grep -qE '^[[:space:]]*manual[[:space:]]*$' "$ov"; then
@@ -109,7 +120,7 @@ while true; do
 
   # 3. Ubuntu 26 Node.js (gaeru) Service Check (respect deploy lock, AUTOSTART=yes & manual override)
   GAERU_APP_ENV="/storage/apps/gaeru/app.env"
-  if [ ! -e /run/gaeru-deploy.lock ] && [ -f "$GAERU_APP_ENV" ] && grep -q '^AUTOSTART=yes' "$GAERU_APP_ENV" && \
+  if ! is_release_operation_active && [ -f "$GAERU_APP_ENV" ] && grep -q '^AUTOSTART=yes' "$GAERU_APP_ENV" && \
      ! { [ -f /etc/init/node-app.override ] && grep -qE '^[[:space:]]*manual[[:space:]]*$' /etc/init/node-app.override; }; then
     if ! run_t 10 initctl status node-app APP=gaeru 2>/dev/null | grep -q "start/running"; then
       log "[AUTO-HEAL] node-app (gaeru) is stopped! Restarting now..."
@@ -149,7 +160,7 @@ while true; do
   elif [ -d /etc/rc2.d ] && ! ls /etc/rc2.d/S*cloudflared >/dev/null 2>&1 && ls /etc/rc2.d/K*cloudflared >/dev/null 2>&1; then
     CF_DISABLED=1
   fi
-  if [ "$CF_DISABLED" -eq 0 ] && [ ! -e /run/gaeru-deploy.lock ] && ! pgrep -f "cloudflared.*tunnel run" >/dev/null 2>&1; then
+  if [ "$CF_DISABLED" -eq 0 ] && ! is_release_operation_active && ! pgrep -f "cloudflared.*tunnel run" >/dev/null 2>&1; then
     log "[AUTO-HEAL] cloudflared is not running! Starting cloudflared..."
     run_t 20 /etc/init.d/cloudflared start >> "$LOG_FILE" 2>&1 || true
   fi

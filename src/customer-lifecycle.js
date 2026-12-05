@@ -116,6 +116,15 @@ function isValidVietnamMobile(phone) {
 
 const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
 
+function phoneInvalidAtAfterReactivation(customer, now = new Date()) {
+  const phone = typeof customer.phone === 'string' ? customer.phone.trim() : '';
+  if (!phone || isValidVietnamMobile(phone)) return null;
+  // Only a real reactivation starts a new grace period. Repeated admin updates
+  // or restore requests must not postpone the existing deadline indefinitely.
+  if (customer.active === false || customer.deleted_at || customer.deletedAt) return now;
+  return customer.phone_invalid_at || customer.phoneInvalidAt || customer.created_at || customer.createdAt || now;
+}
+
 function checkCustomerPhoneStatus(customer, now = new Date()) {
   const phone = typeof customer.phone === 'string' ? customer.phone.trim() : '';
   // Các tài khoản chưa nhập số điện thoại chỉ xử lý cảnh báo khi đã nhập số điện thoại và nhập sai
@@ -329,12 +338,14 @@ async function softDeleteCustomer(pool, customerId, actor, reason = 'Quản tr�
 
 async function restoreCustomerFromTrash(pool, customerId, actor, reason = 'Quản trị viên khôi phục tài khoản') {
   const restored = await withTransaction(pool, async (client) => {
+    const current = (await client.query('SELECT * FROM customers WHERE id = $1 FOR UPDATE', [customerId])).rows[0];
+    if (!current) return null;
     const res = await client.query(
       `UPDATE customers
-       SET active = true, deleted_at = NULL, lock_reason = NULL, locked_at = NULL, updated_at = now()
+       SET active = true, deleted_at = NULL, lock_reason = NULL, locked_at = NULL, phone_invalid_at = $2, updated_at = now()
        WHERE id = $1
        RETURNING id, full_name, email, deleted_at, active`,
-      [customerId]
+      [customerId, phoneInvalidAtAfterReactivation(current)]
     );
     if (!res.rows.length) return null;
     await client.query(
@@ -566,6 +577,7 @@ module.exports = {
   hasBlockingCustomerActivity,
   isValidVietnamMobile,
   checkCustomerPhoneStatus,
+  phoneInvalidAtAfterReactivation,
   checkCustomerRegEmailStatus,
   sendRegistrationNotificationEmail,
   autoLockAccount,

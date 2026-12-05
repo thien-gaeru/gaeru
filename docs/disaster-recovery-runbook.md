@@ -21,6 +21,12 @@ The PostgreSQL producer streams custom/plain dump formats through encryption (SQ
 - Cron schedule: `infra/mi6/cron/gaeru-backups`
 
 ## 3. Full Restore Procedure (`gaeru-full-restore.sh`)
+Install `gaeru-source-recovery.sh` beside `gaeru-full-restore.sh` and `gaeru-media-backup.sh`; the recovery kit includes all three. Media/code recovery requires Bash, Python 3 (3.5+), Git, and Linux with atomic `renameat2(RENAME_EXCHANGE)` support on the application filesystem. Filesystem/subprocess boundaries use string paths and decoded JSON for Python 3.5 compatibility; initialization also works with Git 2.7. Older Mi 6 host libc is supported through the Linux aarch64 syscall when the libc wrapper is absent; unsupported kernels/filesystems fail closed. Rehearse the target platform before relying on it.
+
+New media backups hold a shared deployment lock and require tracked source bytes to match HEAD. They embed `gaeru-recovery/source-v1.json` containing the commit object, full Git tree/blob identity and SHA-256 of every tracked file. Restore checks this identity before stopping the service, creates a clean shallow Git checkout without importing archived Git hooks/config, installs matching production dependencies, and atomically exchanges the complete app directory. Only `.env*`/`app.env*`, `media`, `public/uploads` and `certs` are restored as application runtime data; `.env.example` remains tracked source, logs are recreated, and arbitrary untracked code is not restored. Readiness/config failure restores the previous source/dependency tree and leaves the service stopped because external host configuration changes are not transactional.
+
+Legacy media archives without the source manifest are rejected before service shutdown/live writes. They are not deleted. Prefer a new verified backup. If only legacy backups survive, provision and independently verify their exact source commit, then arrange separate validated data/config recovery in isolation; do not bypass the gate or overlay old source onto an existing checkout. Source restoration recreates an exact shallow root; normal subsequent deployment/fetch remains supported.
+
 1. Obtain the latest `.gpg` archive and matching `.sha256` manifest (and `.sig` detached signature when enforcing `GAERU_REQUIRE_BACKUP_SIGNATURE=1`).
 2. Run the non-restoring integrity check first:
    ```bash

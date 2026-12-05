@@ -7,25 +7,86 @@ unset LD_PRELOAD
 LOG=/var/log/gaeru-health.log
 EVENTLOG=/var/log/gaeru-health-events.log
 STATEFILE=/var/run/gaeru-health-state
-ALERT_TS_FILE=/var/run/gaeru-health-alert-ts
+ALERT_OUTBOX_DIR="${GAERU_ALERT_OUTBOX_DIR:-/var/lib/gaeru-health}"
+ALERT_TS_FILE="$ALERT_OUTBOX_DIR/last-send-ts"
 INTERVAL="${GAERU_HEALTH_INTERVAL:-60}"
 ALERT_WEBHOOK_URL="${GAERU_ALERT_WEBHOOK_URL:-}"
 ALERT_COOLDOWN_SEC="${GAERU_ALERT_COOLDOWN_SEC:-300}"
+ALERT_RETRY_SEC="${GAERU_ALERT_RETRY_SEC:-60}"
+case "$ALERT_COOLDOWN_SEC" in ''|*[!0-9]*) ALERT_COOLDOWN_SEC=300 ;; esac
+case "$ALERT_RETRY_SEC" in ''|*[!0-9]*) ALERT_RETRY_SEC=60 ;; esac
+[ "$ALERT_COOLDOWN_SEC" -le 86400 ] 2>/dev/null || ALERT_COOLDOWN_SEC=300
+if ! [ "$ALERT_RETRY_SEC" -ge 1 ] 2>/dev/null || ! [ "$ALERT_RETRY_SEC" -le 300 ] 2>/dev/null; then ALERT_RETRY_SEC=60; fi
 
 send_alert_webhook() {
-    local status="$1" message="$2" now last_ts payload
+    local status="$1" message="$2" now last_ts payload http_code
     [ -n "$ALERT_WEBHOOK_URL" ] || return 0
     now="$(date +%s)"
     last_ts="$(cat "$ALERT_TS_FILE" 2>/dev/null || echo 0)"
     case "$last_ts" in ''|*[!0-9]*) last_ts=0 ;; esac
     if [ "$status" = "ALERT" ] && [ $((now - last_ts)) -lt "$ALERT_COOLDOWN_SEC" ]; then
-        return 0
+        return 2 # Deferred, never acknowledge an unsent notification.
     fi
     payload="$(printf '{"service":"gaeru-mi6","status":"%s","message":"%s","ts":"%s"}' \
-        "$status" "$(printf '%s' "$message" | tr '"' "'" | tr '\n' ' ')" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')")"
-    if curl -fsS -m 5 -X POST -H 'Content-Type: application/json' -d "$payload" "$ALERT_WEBHOOK_URL" >/dev/null 2>&1; then
-        printf '%s\n' "$now" > "$ALERT_TS_FILE"
+        "$status" "$(printf '%s' "$message" | tr '\r\n\t' '   ' | sed 's/\\/\\\\/g; s/"/\\"/g')" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')")"
+    if http_code=$(curl -fsS -m 5 -X POST -H 'Content-Type: application/json' -d "$payload" -o /dev/null -w '%{http_code}' "$ALERT_WEBHOOK_URL" 2>/dev/null); then
+        case "$http_code" in 2[0-9][0-9]) ;; *) return 1 ;; esac
+        printf '%s\n' "$now" > "$ALERT_TS_FILE.tmp.$$" && mv -f -- "$ALERT_TS_FILE.tmp.$$" "$ALERT_TS_FILE" || return 1
+        return 0
     fi
+    return 1
+}
+
+# The observed health state and webhook delivery are independent. Persist each
+# transition before recording it as queued; a restart may resend but cannot
+# silently acknowledge an event that never reached the webhook.
+queue_alert_webhook() {
+    local status="$1" message="$2" dir="$ALERT_OUTBOX_DIR"
+    [ -n "$ALERT_WEBHOOK_URL" ] || return 0
+    command -v flock >/dev/null 2>&1 || return 1
+    mkdir -p -- "$dir" && chmod 700 -- "$dir" || return 1
+    (
+        flock -w 1 8 || exit 1
+        local latest now next_ts pending_status pending_message result failures delay sent=0
+        latest="$(cat "$dir/last-state" 2>/dev/null || true)"
+        if [ "$status" != "$latest" ]; then
+            {
+                if [ -f "$dir/pending" ]; then cat -- "$dir/pending" || exit 1; fi
+                printf '%s\t%s\n' "$status" "$(printf '%s' "$message" | tr '\r\n\t' '   ')"
+            } > "$dir/pending.tmp.$$" && mv -f -- "$dir/pending.tmp.$$" "$dir/pending" || exit 1
+            printf '%s\n' "$status" > "$dir/last-state.tmp.$$" && mv -f -- "$dir/last-state.tmp.$$" "$dir/last-state" || exit 1
+        fi
+        now="$(date +%s)"
+        next_ts="$(cat "$dir/retry-at" 2>/dev/null || echo 0)"
+        case "$next_ts" in ''|*[!0-9]*) next_ts=0 ;; esac
+        [ "$now" -ge "$next_ts" ] || exit 0
+        # Bound work per observation even if a recovered endpoint has a backlog.
+        while [ "$sent" -lt 3 ] && [ -s "$dir/pending" ]; do
+            IFS=$'\t' read -r pending_status pending_message < "$dir/pending" || exit 1
+            case "$pending_status" in OK|ALERT) ;; *) exit 1 ;; esac
+            if send_alert_webhook "$pending_status" "$pending_message"; then
+                sed '1d' "$dir/pending" > "$dir/pending.tmp.$$" && mv -f -- "$dir/pending.tmp.$$" "$dir/pending" || exit 1
+                printf '0\n' > "$dir/failures"
+                printf '0\n' > "$dir/retry-at"
+                sent=$((sent + 1))
+            else
+                result=$?
+                if [ "$result" -eq 2 ]; then
+                    next_ts=$(( $(cat "$ALERT_TS_FILE" 2>/dev/null || echo 0) + ALERT_COOLDOWN_SEC ))
+                else
+                    failures="$(cat "$dir/failures" 2>/dev/null || echo 0)"
+                    case "$failures" in ''|*[!0-9]*) failures=0 ;; esac
+                    [ "$failures" -lt 6 ] || failures=6
+                    delay=$((ALERT_RETRY_SEC * (1 << failures)))
+                    [ "$delay" -le 300 ] || delay=300
+                    printf '%s\n' "$((failures + 1))" > "$dir/failures"
+                    next_ts=$((now + delay))
+                fi
+                printf '%s\n' "$next_ts" > "$dir/retry-at.tmp.$$" && mv -f -- "$dir/retry-at.tmp.$$" "$dir/retry-at" || exit 1
+                break
+            fi
+        done
+    ) 8>"$dir/outbox.lock"
 }
 
 has_job() {
@@ -233,8 +294,10 @@ check_once() {
         if command -v logger >/dev/null 2>&1; then
             logger -t gaeru-health "$line" 2>/dev/null || true
         fi
-        send_alert_webhook "$state" "$line"
         printf '%s\n' "$state" > "$STATEFILE"
+    fi
+    if ! queue_alert_webhook "$state" "$line"; then
+        printf '%s alert_outbox_error notification_not_acknowledged\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$LOG"
     fi
 }
 

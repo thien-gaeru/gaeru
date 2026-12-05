@@ -279,6 +279,7 @@ try {
 foreach ($relPath in @(
     "mi6-backup\gaeru-gpg-common.sh",
     "mi6-backup\gaeru-full-restore.sh",
+    "mi6-backup\gaeru-source-recovery.sh",
     "mi6-backup\gaeru-gdrive-sync.sh",
     "mi6-backup\gaeru-pg-backup.sh",
     "mi6-backup\gaeru-media-backup.sh",

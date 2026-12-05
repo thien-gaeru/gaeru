@@ -11,7 +11,7 @@ const { withTransaction } = require("./db");
 const { verifyVnpayQuery } = require("./vnpay");
 const { activeChannelIds } = require("./payment-channels");
 const { decoratePublicProductImages } = require("./lib/public-image-urls");
-const { checkCustomerPhoneStatus, checkCustomerRegEmailStatus } = require("./customer-lifecycle");
+const { checkCustomerPhoneStatus, checkCustomerRegEmailStatus, phoneInvalidAtAfterReactivation } = require("./customer-lifecycle");
 const { getFreshData, stockMap, isValidOrderQuantity, reserveStock, releaseStock, seedStock, flushAllCache, invalidateTags } = require("./cache");
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -2369,14 +2369,16 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       const parsed = z.object({ active: z.boolean() }).safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "Trạng thái khách hàng chưa hợp lệ." });
       const customer = await withTransaction(pool, async (client) => {
+      const current = (await client.query('SELECT * FROM customers WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [req.params.id])).rows[0];
+      if (!current) return null;
       const sql = parsed.data.active
-        ? `UPDATE customers SET active = true, lock_reason = NULL, locked_at = NULL, phone_invalid_at = NULL, reg_email_failed_at = NULL, updated_at = now() WHERE id = $1 AND deleted_at IS NULL
+        ? `UPDATE customers SET active = true, lock_reason = NULL, locked_at = NULL, phone_invalid_at = $2, reg_email_failed_at = NULL, updated_at = now() WHERE id = $1 AND deleted_at IS NULL
            RETURNING id, full_name AS "fullName", email, phone, active,
                      email_verified_at IS NOT NULL AS "emailVerified"`
         : `UPDATE customers SET active = false, lock_reason = COALESCE(lock_reason, 'admin_locked'), locked_at = COALESCE(locked_at, now()), updated_at = now() WHERE id = $1 AND deleted_at IS NULL
            RETURNING id, full_name AS "fullName", email, phone, active,
                      email_verified_at IS NOT NULL AS "emailVerified"`;
-      const result = await client.query(sql, [req.params.id]);
+      const result = await client.query(sql, parsed.data.active ? [req.params.id, phoneInvalidAtAfterReactivation(current)] : [req.params.id]);
       if (!result.rowCount) return null;
       const accountKey = "customer:" + req.params.id;
       await client.query(

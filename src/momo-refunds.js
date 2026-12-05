@@ -95,7 +95,12 @@ async function getOrderRefundLedger(client, order, { lock = false, receivedVnd =
      WHERE order_id = $1 AND kind = 'return' AND status = 'resolved'`,
     [order.id]
   )).rows[0];
-  const manualSettledVnd = Number(manualRmaRow?.settled_rma_vnd || 0);
+  const cancellationRefund = (await client.query(
+    `SELECT amount_vnd FROM order_cancellation_refunds WHERE order_id = $1${lock ? ' FOR UPDATE' : ''}`,
+    [order.id]
+  )).rows[0];
+  const cancellationSettledVnd = Number(cancellationRefund?.amount_vnd || 0);
+  const manualSettledVnd = Number(manualRmaRow?.settled_rma_vnd || 0) + cancellationSettledVnd;
   const manualRmaClawbackVnd = Number(manualRmaRow?.rma_clawback_vnd || 0);
   const collectedVnd = receivedVnd !== null
     ? Number(receivedVnd)
@@ -141,6 +146,7 @@ async function getOrderRefundLedger(client, order, { lock = false, receivedVnd =
     blockingMomo,
     reservedMomoVnd: effectiveReservedMomoVnd,
     manualSettledVnd,
+    cancellationSettledVnd,
     collectedVnd,
     baseCollectedVnd,
     grossRefundableVnd

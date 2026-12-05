@@ -129,8 +129,29 @@ function createOrderWorkflow({
         const fullyRefundedViaGateway = current.payment_method === "momo"
           && gatewayRefundedAmount > 0
           && gatewayRefundedAmount >= Math.max(receivedAmount, Number(current.total_vnd || 0));
-        // REM-046: Allow valid pre-shipment cancellation of non-MoMo prepaid orders when manual refund proof is attested
-        const requiredRefundTotal = Math.max(receivedAmount, Number(current.total_vnd || 0));
+        // Reconcile cancellation against money actually collected, under the order
+        // lock shared by receipt posting. Paid legacy orders without receipts still
+        // require explicit full-payment refund proof; inconsistent ledgers fail closed.
+        const isNewManualCancellation = update.status === "cancelled" && current.status !== "cancelled" && current.payment_method !== "momo";
+        let requiredRefundTotal = 0;
+        let alreadySettledForCancellation = false;
+        let legacyPaidRefund = false;
+        if (isNewManualCancellation) {
+          const totalVnd = Number(current.total_vnd || 0);
+          if (!Number.isSafeInteger(receivedAmount) || receivedAmount < 0 ||
+              !Number.isSafeInteger(totalVnd) || totalVnd < 0 || receivedAmount > totalVnd ||
+              (current.payment_status === 'paid' && (totalVnd <= 0 || (receivedAmount > 0 && receivedAmount !== totalVnd)))) {
+            throw Object.assign(new Error('Sổ thu tiền chưa khớp trạng thái thanh toán; cần đối soát trước khi hủy đơn.'), {status:409});
+          }
+          const ledger = await require('./momo-refunds').getOrderRefundLedger(client, current, {lock:true, receivedVnd:receivedAmount});
+          const settledVnd = ledger.succeededMomoVnd + ledger.momoClawbackVnd + ledger.manualSettledVnd;
+          if (ledger.existingRefunds.some(refund => ['pending_provider', 'pending', 'ambiguous'].includes(refund.status)) || settledVnd > ledger.baseCollectedVnd) {
+            throw Object.assign(new Error('Sổ hoàn tiền chưa được đối soát xong; không thể hủy đơn.'), {status:409});
+          }
+          requiredRefundTotal = ledger.grossRefundableVnd;
+          alreadySettledForCancellation = ledger.baseCollectedVnd > 0 && requiredRefundTotal === 0;
+          legacyPaidRefund = current.payment_status === 'paid' && receivedAmount === 0;
+        }
         const hasValidManualPrepaidRefund = Boolean(
           update.status === "cancelled" &&
           current.status !== "cancelled" &&
@@ -141,14 +162,18 @@ function createOrderWorkflow({
           typeof update.manualRefund.reference === "string" &&
           update.manualRefund.reference.trim().length >= 4 &&
           Number.isSafeInteger(Number(update.manualRefund.amountVnd)) &&
-          Number(update.manualRefund.amountVnd) >= requiredRefundTotal
+          requiredRefundTotal > 0 &&
+          Number(update.manualRefund.amountVnd) === requiredRefundTotal
         );
+        if (isNewManualCancellation && update.manualRefund && !hasValidManualPrepaidRefund) {
+          throw Object.assign(new Error(`Chứng từ hoàn tiền phải xác nhận đúng số tiền còn phải hoàn (${requiredRefundTotal} ₫).`), {status:409});
+        }
         if (hasValidManualPrepaidRefund && actor && actor.role !== "owner" && Array.isArray(actor.permissions) && !actor.permissions.includes("payments.write")) {
           const error = new Error("Cần quyền quản lý thanh toán (payments.write) để xác nhận chứng từ hoàn tiền khi hủy đơn trả trước.");
           error.status = 403;
           throw error;
         }
-        const refundedForCancellation = fullyRefundedViaGateway || hasValidManualPrepaidRefund;
+        const refundedForCancellation = fullyRefundedViaGateway || hasValidManualPrepaidRefund || alreadySettledForCancellation;
         if (receivedAmount > 0 && !refundedForCancellation && ((update.status === "cancelled" && current.status !== "cancelled") || (update.shippingFeeVnd !== undefined && update.shippingFeeVnd !== current.shipping_fee_vnd))) {
           const error = new Error("Đơn đã ghi nhận thu tiền; cần đối soát/hoàn tiền trước khi hủy hoặc đổi tổng tiền."); error.status = 409; throw error;
         }
@@ -328,6 +353,15 @@ function createOrderWorkflow({
           }
         }
         if (update.status === "cancelled" && current.status !== "cancelled") {
+          if (hasValidManualPrepaidRefund) {
+            await client.query(
+              `INSERT INTO order_cancellation_refunds (order_id, amount_vnd, method, reference, note, created_by, legacy_paid_attestation)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+              [current.id, requiredRefundTotal, String(update.manualRefund.method || 'bank_transfer').trim().slice(0, 64),
+               update.manualRefund.reference.trim(), String(update.manualRefund.note || '').trim().slice(0, 300),
+               actor?.username || 'admin', legacyPaidRefund]
+            );
+          }
           await client.query("UPDATE payment_attempts SET status = 'failed', updated_at = now() WHERE order_id = $1 AND status = 'pending'", [current.id]);
           if(current.voucher_code)await client.query('UPDATE voucher_redemptions SET released=true WHERE order_id=$1 AND released=false',[current.id]);
           if (inventory) await inventory.releaseOrderStock(client, { orderId: current.id, actor: actor });

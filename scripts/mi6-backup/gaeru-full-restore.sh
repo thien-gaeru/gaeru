@@ -7,6 +7,8 @@ unset LD_PRELOAD 2>/dev/null || true
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 unset LANGUAGE 2>/dev/null || true
 umask 077
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SOURCE_RECOVERY_HELPER="${SCRIPT_DIR}/gaeru-source-recovery.sh"
 
 PG_DIR="/userdata/storage/gaeru-pg-backups"
 MEDIA_DIR="/userdata/storage/gaeru-media-backups"
@@ -41,6 +43,43 @@ NM_SWAP_PENDING=0
 NM_HAD_OLD=0
 NM_ACTIVE=""
 NM_RECOVERY=""
+SOURCE_STAGE=""
+SOURCE_STAGE_ID=""
+SOURCE_ACTIVE=""
+SOURCE_SWAP_PENDING=0
+
+assert_restore_source_parent() {
+  local target="$1" directory part identity owner mode trusted_owner
+  [ "$target" = /userdata/storage/apps/gaeru ] || die "Unexpected source restore root"
+  directory=/
+  # Same external ownership boundary as mi6-release-lifecycle.sh. The storage
+  # administrator may own the mount; source parent/app remain root controlled.
+  for part in '' userdata storage apps gaeru; do
+    [ -z "$part" ] || directory="${directory%/}/$part"
+    if [ "$directory" = "$target" ] && [ ! -e "$directory" ] && [ ! -L "$directory" ]; then continue; fi
+    [ -d "$directory" ] && [ ! -L "$directory" ] || die "Unsafe source restore ancestor: $directory"
+    identity=$(stat -c '%u %a' -- "$directory") || die "Cannot verify source restore ancestor: $directory"
+    read -r owner mode <<< "$identity"
+    trusted_owner=0
+    [ "$directory" != /userdata/storage ] || trusted_owner=32011
+    { [ "$owner" = 0 ] || [ "$owner" = "$trusted_owner" ]; } && (( (8#$mode & 0022) == 0 )) ||
+      die "Source restore ancestor must have a trusted owner and no group/other write: $directory"
+  done
+}
+
+rollback_media_source() {
+  [ "${SOURCE_SWAP_PENDING:-0}" -eq 1 ] || return 0
+  # Check inode identity, not an assignment after rename: EXIT/TERM can run
+  # immediately after the atomic exchange and before its caller resumes.
+  if [ "$(stat -c '%d:%i' "$SOURCE_ACTIVE" 2>/dev/null || true)" = "$SOURCE_STAGE_ID" ]; then
+    if [ -d "$SOURCE_STAGE" ]; then
+      bash "$SOURCE_RECOVERY_HELPER" exchange "$SOURCE_STAGE" "$SOURCE_ACTIVE" || return 1
+    else
+      mv -- "$SOURCE_ACTIVE" "$SOURCE_STAGE" || return 1
+    fi
+  fi
+  SOURCE_SWAP_PENDING=0
+}
 
 rollback_media_dependencies() {
   [ "$NM_SWAP_PENDING" -eq 1 ] || return 0
@@ -74,6 +113,11 @@ finish_restore() {
     if [ "$allow_dependency_rollback" -eq 1 ] && ! rollback_media_dependencies; then
       printf 'Dependency recovery failed; retained recovery files at %s\n' "$NM_RECOVERY" >&2
     fi
+    if [ "$allow_dependency_rollback" -eq 1 ] && [ "${SOURCE_SWAP_PENDING:-0}" -eq 1 ]; then
+      if ! rollback_media_source; then
+        printf 'Source recovery failed; preserve both %s and %s for recovery.\n' "$SOURCE_ACTIVE" "$SOURCE_STAGE" >&2
+      fi
+    fi
     # Code/config extraction is not transactional. Never restart mixed code and
     # dependencies after a partial restore; the operator must finish recovery.
     if [ "$MEDIA_MUTATION_STARTED" -eq 1 ]; then
@@ -96,6 +140,10 @@ finish_restore() {
       initctl start node-app APP=gaeru >&2 || result=1
   fi
   cleanup_temp_files
+  # Never remove the only retained old release if shutdown/rollback failed.
+  if [ "${SOURCE_SWAP_PENDING:-0}" -eq 0 ] && [ -n "${SOURCE_STAGE:-}" ] && [ -d "$SOURCE_STAGE" ]; then
+    rm -rf -- "$SOURCE_STAGE"
+  fi
   cleanup_deploy_lock
   exit "$result"
 }
@@ -739,6 +787,10 @@ restore_media_code() {
   tmp_dir=$(create_media_tmp_dir)
   chmod 700 "$tmp_dir"
   GAERU_TMP_CLEANUP_DIRS+=("$tmp_dir")
+  [ -f "$SOURCE_RECOVERY_HELPER" ] && [ ! -L "$SOURCE_RECOVERY_HELPER" ] || die "Missing trusted source recovery helper; install gaeru-source-recovery.sh beside this script."
+  # Restoring /usr/local/sbin must not replace the helper executing this recovery.
+  cp -- "$SOURCE_RECOVERY_HELPER" "$tmp_dir/source-recovery.sh"
+  SOURCE_RECOVERY_HELPER="$tmp_dir/source-recovery.sh"
   local tmp_plain="${tmp_dir}/restore-media.tar.gz"
   GAERU_TMP_CLEANUP_FILES+=("$tmp_plain")
   local archive
@@ -750,21 +802,26 @@ restore_media_code() {
   local safe_archive="${tmp_dir}/validated-media.tar.gz"
   prepare_media_archive "$archive" "$safe_archive"
   archive="$safe_archive"
-  # Resolve/install dependencies before stopping the app or overwriting code.
-  # A network/npm failure therefore leaves the running release untouched.
+  # Validate every tracked blob, Git tree and commit before service shutdown or
+  # live writes. Never overlay old code onto a newer checkout/.git directory.
+  SOURCE_ACTIVE=/userdata/storage/apps/gaeru
+  assert_restore_source_parent "$SOURCE_ACTIVE"
+  [ ! -L "$SOURCE_ACTIVE" ] || die "Refusing symlink application root"
+  [ "$(realpath -m "$(dirname "$SOURCE_ACTIVE")")" = "$(dirname "$SOURCE_ACTIVE")" ] || die "Refusing redirected application parent"
+  SOURCE_STAGE=$(mktemp -d /userdata/storage/apps/.gaeru-source-stage.XXXXXX)
+  local config_archive="${tmp_dir}/validated-config.tar.gz" expected_sha
+  expected_sha=$(bash "$SOURCE_RECOVERY_HELPER" stage "$archive" "$SOURCE_STAGE" "$config_archive")
+  # Resolve/install dependencies before stopping the app. npm failure leaves
+  # the running release untouched; staging contains no archived Git metadata.
   /usr/local/sbin/ubuntu-mount.sh
   local chroot_dir lock_sha="" stage_dir=""
   chroot_dir=$(resolve_chroot)
-  local package_dir="${tmp_dir}/packages"
-  mkdir "$package_dir"
-  tar -xzf "$archive" -C "$package_dir" --no-same-owner --no-same-permissions \
-    userdata/storage/apps/gaeru/package.json userdata/storage/apps/gaeru/package-lock.json
-  lock_sha=$(sha256sum "$package_dir/userdata/storage/apps/gaeru/package-lock.json" | awk '{print $1}')
+  lock_sha=$(sha256sum "$SOURCE_STAGE/package-lock.json" | awk '{print $1}')
   # Restore can target older releases or an incomplete installation. Stage a new
   # production-only tree rather than trusting the dependency tree being replaced.
   stage_dir=$(mktemp -d /userdata/storage/apps/.gaeru-npm-stage.XXXXXX)
   GAERU_TMP_CLEANUP_DIRS+=("$stage_dir")
-  cp "$package_dir/userdata/storage/apps/gaeru/package.json" "$package_dir/userdata/storage/apps/gaeru/package-lock.json" "$stage_dir/"
+  cp "$SOURCE_STAGE/package.json" "$SOURCE_STAGE/package-lock.json" "$stage_dir/"
   : > "$stage_dir/.npm-global-empty"
   chown -R 33:33 "$stage_dir"
   local chroot_stage="${stage_dir#/userdata}"
@@ -772,25 +829,32 @@ restore_media_code() {
   env -u LD_PRELOAD chroot "$chroot_dir" runuser -u www-data -- /usr/bin/env -i LANG=C.UTF-8 HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
     bash -euo pipefail -c 'cd "$1" && npm ci --omit=dev --ignore-scripts --userconfig=/dev/null --globalconfig="$1/.npm-global-empty" --no-audit --no-fund && node -e "require(\"express\"); require(\"pg\");"' _ "$chroot_stage"
   printf '%s\n' "$lock_sha" > "$stage_dir/node_modules/.gaeru-lock-sha256"
-  chown 33:33 "$stage_dir/node_modules/.gaeru-lock-sha256"
+  mv -- "$stage_dir/node_modules" "$SOURCE_STAGE/node_modules"
+  chown -h -R root:33 "$SOURCE_STAGE/node_modules"
+  find -P "$SOURCE_STAGE/node_modules" -type d -exec chmod u+rwx,g+rx,go-w,o-rwx {} +
+  find -P "$SOURCE_STAGE/node_modules" -type f -exec chmod u+rw,g+r,go-w,o-rwx {} +
+  bash "$SOURCE_RECOVERY_HELPER" verify "$SOURCE_STAGE" "$expected_sha"
   if initctl status node-app APP=gaeru 2>/dev/null | grep -q 'start/running'; then
     RESTART_ON_EXIT=1
   fi
   stop_gaeru_app
   MEDIA_MUTATION_STARTED=1
-  say "Extracting validated Media, Codebase, Admin Dashboard, and Server Configs to / ..."
-  tar -xzpf "$archive" -C / --numeric-owner
-  if [ -n "$stage_dir" ]; then
-    install_media_dependencies "$stage_dir" /userdata/storage/apps/gaeru/node_modules
-  fi
+  say "Restoring validated external configurations and switching exact source release $expected_sha..."
+  tar -xzpf "$config_archive" -C / --numeric-owner
+  SOURCE_STAGE_ID=$(stat -c '%d:%i' "$SOURCE_STAGE")
+  SOURCE_SWAP_PENDING=1
+  bash "$SOURCE_RECOVERY_HELPER" exchange "$SOURCE_STAGE" "$SOURCE_ACTIVE"
+  bash "$SOURCE_RECOVERY_HELPER" verify "$SOURCE_ACTIVE" "$expected_sha"
   env -u LD_PRELOAD chroot "$chroot_dir" runuser -u www-data -- /usr/bin/env -u LANGUAGE PATH=/usr/local/bin:/usr/bin:/bin \
     bash -euo pipefail -c "cd /storage/apps/gaeru && node -e \"require('./src/config'); require('express'); require('pg');\""
   start_gaeru_app
+  bash "$SOURCE_RECOVERY_HELPER" verify "$SOURCE_ACTIVE" "$expected_sha"
   RESTART_ON_EXIT=0
+  SOURCE_SWAP_PENDING=0
   NM_SWAP_PENDING=0
   [ -z "$NM_RECOVERY" ] || rm -rf -- "$NM_RECOVERY"
   cleanup_deploy_lock
-  say "Media + Codebase + System Configs restored cleanly."
+  say "Media + Codebase + System Configs restored cleanly at verified Git commit $expected_sha."
 }
 
 case "${1:---help}" in

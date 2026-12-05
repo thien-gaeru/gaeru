@@ -129,7 +129,9 @@ test('Wave 1: DR backup scripts keep LF endings, trap EXIT cleanup and exclude g
   const fullRestore = fs.readFileSync(path.join(__dirname, '../scripts/mi6-backup/gaeru-full-restore.sh'), 'utf8');
   assert.equal(fullRestore.includes('\r\n'), false);
   assert.match(fullRestore, /trap finish_restore EXIT/);
-  assert.match(fullRestore, /cleanup_temp_files\s+cleanup_deploy_lock\s+exit "\$result"/);
+  const cleanup = fullRestore.match(/^finish_restore\(\) \{[\s\S]*?^\}/m)?.[0] || '';
+  assert.match(cleanup, /cleanup_temp_files[\s\S]*cleanup_deploy_lock\s+exit "\$result"/);
+  assert.match(cleanup, /\[ "\$\{SOURCE_SWAP_PENDING:-0\}" -eq 0 \][\s\S]*rm -rf -- "\$SOURCE_STAGE"/);
 
   const pcFailover = fs.readFileSync(path.join(__dirname, '../scripts/failover-restore-to-pc.ps1'), 'utf8');
   assert.match(pcFailover, /-globals-/);
