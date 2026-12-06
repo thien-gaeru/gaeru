@@ -672,6 +672,49 @@ function safeProductImage(value, fallback = '/assets/products/k9.webp') {
  const image=String(value||'').replace(/^https?:\/\/(?:www\.)?gaeru\.com(?=\/)/i,'').replace(/^assets\//,'/assets/');
  return /^\/(?:assets\/products\/|api\/catalog-images\/|media\/products\/)[a-zA-Z0-9/_.?=&%+-]+$/.test(image) ? image : fallback;
 }
+function resolveSafeStageArtwork(product, variant, { preferredGroup = "", preferredValue = "" } = {}) {
+  const artwork = window.GAERUProductArtwork;
+  const fallbackBase = safeProductImage(product?.imageUrl, "/assets/brand/gaeru-logo.webp");
+  const fallbackArt = variant && artwork?.variantImage
+    ? (() => {
+        const vi = artwork.variantImage(product, variant);
+        const safeVi = safeProductImage(vi?.url, "");
+        return safeVi ? { url: safeVi, micCount: vi.micCount ?? null } : { url: fallbackBase, micCount: null };
+      })()
+    : { url: safeProductImage(variant?.imageUrl || product?.imageUrl, fallbackBase), micCount: null };
+  if (artwork?.stageImage) {
+    const candidate = artwork.stageImage(product, variant, { preferredGroup, preferredValue });
+    const safeUrl = safeProductImage(candidate?.url, "");
+    if (safeUrl) {
+      return {
+        url: safeUrl,
+        source: candidate.source || "product-default",
+        micCount: candidate.micCount ?? null,
+        fallbackUrl: safeUrl !== fallbackArt.url ? fallbackArt.url : "/assets/brand/gaeru-logo.webp",
+        fallbackMicCount: safeUrl !== fallbackArt.url ? fallbackArt.micCount : null
+      };
+    }
+  }
+  const optUrl = typeof selectedOptionImageUrl === "function"
+    ? selectedOptionImageUrl(product, variant, preferredGroup, preferredValue)
+    : "";
+  if (optUrl) {
+    return {
+      url: optUrl,
+      source: "option",
+      micCount: null,
+      fallbackUrl: optUrl !== fallbackArt.url ? fallbackArt.url : "/assets/brand/gaeru-logo.webp",
+      fallbackMicCount: optUrl !== fallbackArt.url ? fallbackArt.micCount : null
+    };
+  }
+  return {
+    url: fallbackArt.url,
+    source: fallbackArt.micCount ? "k9-default" : "product-default",
+    micCount: fallbackArt.micCount,
+    fallbackUrl: fallbackArt.url !== "/assets/brand/gaeru-logo.webp" ? "/assets/brand/gaeru-logo.webp" : "",
+    fallbackMicCount: null
+  };
+}
 
 async function loadAndRenderBundles(product, currentVariantId) {
   const container = document.querySelector("[data-product-bundles-wrap]");
@@ -1050,9 +1093,22 @@ function renderProduct() {
   setCountdown(selected);
   if (typeof updateSaleCountdowns === 'function') updateSaleCountdowns();
   let pendingOptionImage = null;
-  const applyMainStageImage = (url, altText, micCount = null) => {
+  let stageRenderToken = 0;
+  const applyMainStageImage = (url, altText, micCount = null, fallbackUrl = "", fallbackMicCount = null) => {
     const image = root.querySelector("[data-product-main-image]");
     if (!image || !url) return;
+    const token = String(++stageRenderToken);
+    if (image.dataset) {
+      image.dataset.stageToken = token;
+      delete image.dataset.fallbackTried;
+    }
+    image.onerror = fallbackUrl && fallbackUrl !== url ? () => {
+      if (image.dataset?.stageToken !== token || image.dataset?.fallbackTried === "1") return;
+      if (image.dataset) image.dataset.fallbackTried = "1";
+      image.onerror = null;
+      if (window.GAERUProductArtwork?.updateImage) window.GAERUProductArtwork.updateImage(image, fallbackUrl, { micCount: fallbackMicCount });
+      else image.src = fallbackUrl;
+    } : null;
     if (window.GAERUProductArtwork?.updateImage) window.GAERUProductArtwork.updateImage(image, url, { micCount });
     else image.src = url;
     image.alt = altText;
@@ -1101,15 +1157,11 @@ function renderProduct() {
     root.querySelectorAll("[data-visual-variant]").forEach(b=>b.setAttribute("aria-pressed",String(variant.id===b.dataset.visualVariant)));
     const clickedOpt = pendingOptionImage;
     pendingOptionImage = null;
-    const optUrl = clickedOpt?.url || selectedOptionImageUrl(product, variant);
-    const art = optUrl
-      ? { url: optUrl, micCount: null }
-      : (window.GAERUProductArtwork?.variantImage?.(product, variant) || { url: variant.imageUrl || product.imageUrl, micCount: null });
-    applyMainStageImage(
-      safeProductImage(art.url),
-      clickedOpt?.label ? `${clickedOpt.label} · ${product.name}` : `${variantDisplayLabel(variant)} · ${product.name}`,
-      art.micCount
-    );
+    const art = resolveSafeStageArtwork(product, variant, clickedOpt ? { preferredGroup: clickedOpt.group, preferredValue: clickedOpt.value } : {});
+    const altText = art.source === "option" && clickedOpt?.label
+      ? `${clickedOpt.label} · ${product.name}`
+      : `${variantDisplayLabel(variant)} · ${product.name}`;
+    applyMainStageImage(art.url, altText, art.micCount, art.fallbackUrl, art.fallbackMicCount);
     updateAllBundleCards(variant.id);
     if (!suppressUrlSync && variant.sku && typeof history !== "undefined" && typeof history.pushState === "function" && typeof location !== "undefined") {
       try {
@@ -1154,12 +1206,8 @@ function renderProduct() {
     if (buyNow) { buyNow.dataset.buyNow = ""; buyNow.disabled = true; }
     root.querySelectorAll("[data-option-group]").forEach((b) => b.setAttribute("aria-pressed", "false"));
     root.querySelectorAll("[data-visual-variant]").forEach((b) => b.setAttribute("aria-pressed", "false"));
-    const image = root.querySelector("[data-product-main-image]");
-    if (image) {
-      if (window.GAERUProductArtwork?.updateImage) window.GAERUProductArtwork.updateImage(image, safeProductImage(product.imageUrl));
-      else image.src = safeProductImage(product.imageUrl);
-      image.alt = product.imageAlt || product.name;
-    }
+    pendingOptionImage = null;
+    applyMainStageImage(safeProductImage(product.imageUrl), product.imageAlt || product.name, null, "/assets/brand/gaeru-logo.webp", null);
     updateAllBundleCards("");
   };
   const findVariantFromParams = (params) => {
@@ -1210,7 +1258,7 @@ function renderProduct() {
   root.addEventListener('touchstart',event=>{galleryTouch=event.touches.length===1&&event.target.closest('[data-product-main-image]')?{x:event.touches[0].clientX,y:event.touches[0].clientY}:null;},{passive:true});
   root.addEventListener('touchcancel',()=>{galleryTouch=null;},{passive:true});
   root.addEventListener('touchend',event=>{const start=galleryTouch;galleryTouch=null;if(!start||event.changedTouches.length!==1)return;const dx=event.changedTouches[0].clientX-start.x,dy=event.changedTouches[0].clientY-start.y;if(Math.abs(dx)<40||Math.abs(dx)<Math.abs(dy)*1.5)return;const buttons=[...root.querySelectorAll('[data-gallery-image]')];if(buttons.length<2)return;const current=buttons.findIndex(b=>b.getAttribute('aria-pressed')==='true');const next=buttons[(Math.max(0,current)+(dx<0?1:-1)+buttons.length)%buttons.length];next.click();const rail=next.parentElement;rail.scrollTo({left:Math.max(0,next.offsetLeft-rail.offsetLeft-(rail.clientWidth-next.offsetWidth)/2),behavior:'smooth'});},{passive:true});
-  root.addEventListener("click",e=>{const imageButton=e.target.closest("[data-gallery-image]");if(imageButton){pendingOptionImage=null;const mainImage=root.querySelector("[data-product-main-image]");if(window.GAERUProductArtwork?.updateImage)window.GAERUProductArtwork.updateImage(mainImage,safeProductImage(imageButton.dataset.galleryImage));else mainImage.src=safeProductImage(imageButton.dataset.galleryImage);root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(b===imageButton)));return;}const option=e.target.closest("[data-option-group]"),direct=e.target.closest("[data-visual-variant]");if(!option&&!direct)return;const current=variants.find(v=>v.id===selector.value);const optUrl=option?selectedOptionImageUrl(product,null,option.dataset.optionGroup,option.dataset.optionValue):"";const optLabel=option?`${option.dataset.optionGroup}: ${formatDisplayLabel(option.dataset.optionValue)}`:"";const next=direct?variants.find(v=>v.id===direct.dataset.visualVariant):window.GAERUVariantChoices.choose(variants,current,option.dataset.optionGroup,option.dataset.optionValue);if(next){const sameVariant=selector.value===next.id;if(optUrl)pendingOptionImage={url:optUrl,label:optLabel};selector.value=next.id;selector.dispatchEvent(new Event("change"));if(sameVariant&&optUrl){pendingOptionImage=null;applyMainStageImage(optUrl,`${optLabel} · ${product.name}`,null);}}else if(optUrl){applyMainStageImage(optUrl,`${optLabel} · ${product.name}`,null);}}); window.GAERUK9Loop?.mountHome(); void loadAndRenderBundles(product, selector?.value);
+  root.addEventListener("click",e=>{const imageButton=e.target.closest("[data-gallery-image]");if(imageButton){pendingOptionImage=null;const gUrl=safeProductImage(imageButton.dataset.galleryImage);applyMainStageImage(gUrl,product.imageAlt||product.name,null,safeProductImage(product.imageUrl),null);root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(b===imageButton)));return;}const option=e.target.closest("[data-option-group]"),direct=e.target.closest("[data-visual-variant]");if(!option&&!direct)return;const current=variants.find(v=>v.id===selector.value);const optGroup=option?option.dataset.optionGroup:"";const optVal=option?option.dataset.optionValue:"";const optLabel=option?`${optGroup}: ${formatDisplayLabel(optVal)}`:"";const next=direct?variants.find(v=>v.id===direct.dataset.visualVariant):window.GAERUVariantChoices.choose(variants,current,optGroup,optVal);if(next){const sameVariant=selector.value===next.id;if(option)pendingOptionImage={group:optGroup,value:optVal,label:optLabel};selector.value=next.id;selector.dispatchEvent(new Event("change"));if(sameVariant){pendingOptionImage=null;const art=resolveSafeStageArtwork(product,next,option?{preferredGroup:optGroup,preferredValue:optVal}:{});applyMainStageImage(art.url,art.source==="option"&&optLabel?`${optLabel} · ${product.name}`:`${variantDisplayLabel(next)} · ${product.name}`,art.micCount,art.fallbackUrl,art.fallbackMicCount);}}else if(option){const art=resolveSafeStageArtwork(product,null,{preferredGroup:optGroup,preferredValue:optVal});if(art.source==="option")applyMainStageImage(art.url,`${optLabel} · ${product.name}`,null,art.fallbackUrl,art.fallbackMicCount);}}); window.GAERUK9Loop?.mountHome(); void loadAndRenderBundles(product, selector?.value);
   try {
     const curVariant = variants.find(v => v.id === selector?.value) || variants[0];
     window.GAERUAnalytics?.trackViewItem?.(product, curVariant);
@@ -2424,7 +2472,38 @@ function bindGlobalControls() {
     const flashPool = salePool.filter((item) => item.promotion?.type === "flash");
     const defaultPromo = flashPool[0]?.promotion || salePool[0]?.promotion || null;
 
-    let qcPreferredOptionImage = null;
+    let qcPreferredOpt = null;
+    let qcStageToken = 0;
+    const applyQcStage = (url, altText, micCount = null, fallbackUrl = "") => {
+      if (!stageImg || !url) return;
+      const token = String(++qcStageToken);
+      if (stageImg.dataset) {
+        stageImg.dataset.stageToken = token;
+        delete stageImg.dataset.fallbackTried;
+        if (micCount === 1 || micCount === 2) stageImg.dataset.k9MicCount = String(micCount);
+        else delete stageImg.dataset.k9MicCount;
+      }
+      stageImg.onerror = fallbackUrl && fallbackUrl !== url ? () => {
+        if (stageImg.dataset?.stageToken !== token || stageImg.dataset?.fallbackTried === "1") return;
+        if (stageImg.dataset) {
+          stageImg.dataset.fallbackTried = "1";
+          delete stageImg.dataset.k9MicCount;
+        }
+        stageImg.onerror = null;
+        stageImg.src = fallbackUrl;
+      } : null;
+      if (stageImg.getAttribute("src") !== url) {
+        stageImg.classList.add("is-swapping");
+        stageImg.src = url;
+        stageImg.alt = altText;
+        setTimeout(() => stageImg.classList.remove("is-swapping"), 180);
+      } else {
+        stageImg.alt = altText;
+      }
+      dialog.querySelectorAll("[data-qc-thumb]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", String(micCount !== 1 && btn.dataset.qcThumb === url));
+      });
+    };
     const syncUi = (updateImage = true, forceCover = false) => {
       const v = selectedVariant;
       const isSelected = Boolean(v);
@@ -2451,18 +2530,17 @@ function bindGlobalControls() {
 
       // Update main stage image & thumbnail highlight
       if (updateImage && stageImg) {
-        const nextUrl = forceCover
-          ? mainCoverImg
-          : (qcPreferredOptionImage || (isSelected ? (selectedOptionImageUrl(product, v) || qcResolveVariantImage(product, v)) : mainCoverImg));
-        if (stageImg.getAttribute("src") !== nextUrl) {
-          stageImg.classList.add("is-swapping");
-          stageImg.src = nextUrl;
-          stageImg.alt = isSelected ? `${product.name} · ${v.name}` : product.name;
-          setTimeout(() => stageImg.classList.remove("is-swapping"), 180);
+        if (forceCover) {
+          applyQcStage(mainCoverImg, product.name, null, "/assets/brand/gaeru-logo.webp");
+        } else {
+          const art = resolveSafeStageArtwork(product, isSelected ? v : null, qcPreferredOpt || {});
+          applyQcStage(
+            art.url,
+            isSelected ? `${product.name} · ${v.name}` : product.name,
+            art.micCount,
+            art.fallbackUrl || mainCoverImg
+          );
         }
-        dialog.querySelectorAll("[data-qc-thumb]").forEach((btn) => {
-          btn.setAttribute("aria-pressed", String(btn.dataset.qcThumb === nextUrl));
-        });
       }
 
       // Discount badge in stage bar
@@ -2635,7 +2713,13 @@ function bindGlobalControls() {
         if (!stageImg) return;
         const url = btn.dataset.qcThumb;
         if (!url) return;
-        qcPreferredOptionImage = null;
+        qcPreferredOpt = null;
+        ++qcStageToken;
+        if (stageImg.dataset) {
+          delete stageImg.dataset.k9MicCount;
+          delete stageImg.dataset.fallbackTried;
+        }
+        stageImg.onerror = null;
         stageImg.src = qcSafeImg(url);
         dialog.querySelectorAll("[data-qc-thumb]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
       });
@@ -2645,7 +2729,7 @@ function bindGlobalControls() {
       btn.addEventListener("click", () => {
         const next = activeVariants.find((item) => item.id === btn.dataset.qcVariantId);
         if (next) {
-          qcPreferredOptionImage = null;
+          qcPreferredOpt = null;
           selectedVariant = next;
           syncUi(true, false);
         }
@@ -2657,7 +2741,7 @@ function bindGlobalControls() {
         const gName = btn.dataset.qcOptGroup;
         const gVal = btn.dataset.qcOptValue;
         selectedOptions[gName] = gVal;
-        qcPreferredOptionImage = selectedOptionImageUrl(product, null, gName, gVal) || null;
+        qcPreferredOpt = { preferredGroup: gName, preferredValue: gVal };
         const allChosen = optionGroups.every((g) => Boolean(selectedOptions[g.name]));
         if (allChosen) {
           const exact = activeVariants.find((item) => optionGroups.every((g) => item.options?.[g.name] === selectedOptions[g.name]))
@@ -2669,7 +2753,8 @@ function bindGlobalControls() {
           syncUi(true, false);
         } else {
           selectedVariant = null;
-          syncUi(Boolean(qcPreferredOptionImage), false);
+          const previewArt = resolveSafeStageArtwork(product, null, qcPreferredOpt);
+          syncUi(previewArt.source === "option", false);
         }
       });
     });

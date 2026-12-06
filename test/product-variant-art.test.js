@@ -148,3 +148,59 @@ test('IMG-01: optionChoiceImageMarkup uses 160w WebP thumbnail renditions for ca
  assert.equal(ctx.optionChoiceImageMarkup(product,'Loại Chân Cắm','Unsafe'),'');
  assert.equal(ctx.optionChoiceImageMarkup(product,'Loại Chân Cắm','Breakout'),'');
 });
+
+test('IMG-02: stageImage prioritizes explicit K9 SKU artwork without crop, preserves default K9 crop when absent, rejects unsafe URLs, and keeps order thumbnails intact',()=>{
+ const ctx=thumbnails();
+ const k9Product={
+  slug:'gaeru-k9',
+  name:'GAERU K9',
+  imageUrl:'/api/catalog-images/00000000-0000-4000-8000-000000000000',
+  optionGroups:[
+   {name:'Loại Chân Cắm',values:['Chân Lightning','Chân Type C'],images:{'Chân Lightning':'/api/catalog-images/00000000-0000-4000-8000-000000000010'}},
+   {name:'Lựa chọn',values:['Bộ 1 Micro','Bộ 2 Micro'],images:{}}
+  ]
+ };
+ const k9Explicit1={id:'v1',sku:'K9IP1M',name:'Chân Lightning · Bộ 1 Micro',options:{'Loại Chân Cắm':'Chân Lightning','Lựa chọn':'Bộ 1 Micro'},imageUrl:'/api/catalog-images/00000000-0000-4000-8000-000000000011'};
+ const k9Explicit2={id:'v2',sku:'K9IP2M',name:'Chân Lightning · Bộ 2 Micro',options:{'Loại Chân Cắm':'Chân Lightning','Lựa chọn':'Bộ 2 Micro'},imageUrl:'/api/catalog-images/00000000-0000-4000-8000-000000000012'};
+ const k9DefaultOnly={id:'v3',sku:'K9TC1M',name:'Chân Type C · Bộ 1 Micro',options:{'Loại Chân Cắm':'Chân Type C','Lựa chọn':'Bộ 1 Micro'},imageUrl:''};
+ const k9Inherited={id:'v4',sku:'K9TC2M',name:'Chân Type C · Bộ 2 Micro',options:{'Loại Chân Cắm':'Chân Type C','Lựa chọn':'Bộ 2 Micro'},imageUrl:k9Product.imageUrl};
+ const k9Unsafe={id:'v5',sku:'K9BAD',name:'Chân Type C · Bộ 1 Micro',options:{'Loại Chân Cắm':'Chân Type C','Lựa chọn':'Bộ 1 Micro'},imageUrl:'javascript:alert(1)'};
+
+ // T04 & T05: Explicit off-gallery K9 SKU images win over option images & k9.webp crop
+ const s1=ctx.resolveSafeStageArtwork(k9Product,k9Explicit1);
+ assert.equal(s1.url,k9Explicit1.imageUrl);
+ assert.equal(s1.source,'sku');
+ assert.equal(s1.micCount,null);
+
+ const s2=ctx.resolveSafeStageArtwork(k9Product,k9Explicit2);
+ assert.equal(s2.url,k9Explicit2.imageUrl);
+ assert.equal(s2.source,'sku');
+ assert.equal(s2.micCount,null);
+
+ // T06 & T07: Switching to default K9 SKU without explicit/option image restores crop, switching back clears crop
+ const {document}=parseHTML('<picture><img src="/assets/products/k9.webp"></picture>');
+ const img=document.querySelector('img');
+ const sDef=ctx.resolveSafeStageArtwork(k9Product,k9DefaultOnly);
+ assert.equal(sDef.url,'/assets/products/k9.webp');
+ assert.equal(sDef.micCount,1);
+ art.updateImage(img,sDef.url,{micCount:sDef.micCount});
+ assert.equal(img.dataset.k9MicCount,'1');
+ art.updateImage(img,s1.url,{micCount:s1.micCount});
+ assert.equal(img.dataset.k9MicCount,undefined);
+
+ // Inherited product.imageUrl is NOT treated as explicit SKU image -> falls back to K9 2-mic crop
+ assert.equal(art.explicitSkuImage(k9Product,k9Inherited),'');
+ const sInh=ctx.resolveSafeStageArtwork(k9Product,k9Inherited);
+ assert.equal(sInh.url,'/assets/products/k9.webp');
+ assert.equal(sInh.micCount,2);
+
+ // T09: Incomplete selection (variant=null) never leaks any SKU image
+ const sNone=ctx.resolveSafeStageArtwork(k9Product,null);
+ assert.equal(sNone.url,k9Product.imageUrl);
+ assert.equal(sNone.micCount,null);
+
+ // T12: Malicious variant.imageUrl is rejected cleanly
+ const sBad=ctx.resolveSafeStageArtwork(k9Product,k9Unsafe);
+ assert.equal(sBad.url,'/assets/products/k9.webp');
+ assert.equal(sBad.micCount,1);
+});

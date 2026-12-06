@@ -8,6 +8,37 @@
   for(const label of labels){const match=String(label).match(/(?:^|\s)([12])\s*(?:micro|mic)(?=\s|$|[-·])/iu);if(match)return {url:curated['gaeru-k9'],micCount:Number(match[1])};}
   return fallback;
  }
+ const normalizeArtKey=value=>String(value||'').replace(/^https?:\/\/(?:www\.)?gaeru\.com(?=\/)/i,'').replace(/^assets\//,'/assets/').split(/[?#]/)[0];
+ function explicitSkuImage(product,variant){
+  const raw=typeof variant?.imageUrl==='string'?variant.imageUrl.trim():'';
+  if(!raw)return '';
+  const k=normalizeArtKey(raw);
+  if(!k||k==='/assets/brand/gaeru-logo.webp')return '';
+  const inherited=new Set([product?.imageUrl,curated[product?.slug]].filter(Boolean).map(normalizeArtKey));
+  return inherited.has(k)?'':raw;
+ }
+ function stageImage(product,variant,{preferredGroup='',preferredValue=''}={}){
+  if(!product)return {url:'/assets/brand/gaeru-logo.webp',source:'placeholder',micCount:null};
+  const skuUrl=explicitSkuImage(product,variant);
+  if(skuUrl)return {url:skuUrl,source:'sku',micCount:null};
+  if(preferredGroup&&preferredValue){
+   const prefUrl=optionImage(product,preferredGroup,preferredValue);
+   if(prefUrl)return {url:prefUrl,source:'option',micCount:null};
+  }
+  if(variant?.options){
+   for(const g of product.optionGroups||[]){
+    const val=variant.options[g.name];
+    if(!val)continue;
+    const optUrl=optionImage(product,g.name,val);
+    if(optUrl)return {url:optUrl,source:'option',micCount:null};
+   }
+  }
+  if(variant){
+   const vi=variantImage(product,variant);
+   if(vi?.url)return {url:vi.url,source:vi.micCount?'k9-default':'variant-default',micCount:vi.micCount??null};
+  }
+  return {url:product.imageUrl||image(product),source:'product-default',micCount:null};
+ }
  function orderImages(product,variant){
   const artwork=variantImage(product,variant);
   const main={url:artwork.micCount===1||artwork.micCount===2?artwork.url:(product.imageUrl||image(product)),micCount:artwork.micCount};
@@ -41,5 +72,5 @@
  function sync(){if(motion.matches){index=0;paint();}const run=visible&&!paused&&!motion.matches&&!doc.hidden;if(!run&&timer!==null){win.clearInterval(timer);timer=null;}if(run&&timer===null)timer=win.setInterval(()=>{index=(index+1)%frames.length;paint();},4200);}
  const observer=win.IntersectionObserver?new win.IntersectionObserver(rows=>{visible=rows.some(r=>r.isIntersecting);sync();},{threshold:.15}):null;observer?.observe(root);button.addEventListener('click',()=>{paused=!paused;paint();sync();});doc.addEventListener('visibilitychange',sync);motion.addEventListener?.('change',sync);paint();return {destroy(){if(timer!==null)win.clearInterval(timer);observer?.disconnect();doc.removeEventListener('visibilitychange',sync);motion.removeEventListener?.('change',sync);delete root.dataset.mounted;}};
  }
- return {image,variantImage,orderImages,optionImage,thumbSrc,mountStory,attributes,picture,updateImage};
+ return {image,variantImage,explicitSkuImage,stageImage,orderImages,optionImage,thumbSrc,mountStory,attributes,picture,updateImage};
 });
