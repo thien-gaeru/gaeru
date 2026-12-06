@@ -1,0 +1,8 @@
+{
+  "contractVersion": 1,
+  "ordersTestFlag": {
+    "supportedStates": ["present_empty", "absent"],
+    "requireNoLegacyTestOrders": true
+  },
+  "migrationEpoch": "orders-test-flag-contract-v1"
+}

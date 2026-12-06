@@ -2,6 +2,7 @@ try { require('node:module').enableCompileCache?.(); } catch (_) {}
 if (typeof process.setMaxListeners === 'function') process.setMaxListeners(25);
 let stopOrderEmail;let stopChatFileRetention;let stopTikTokAds;let stopMomoReconciliation;
 require("dotenv").config();
+const path = require("node:path");
 const expressSession = require("express-session");
 const connectPgSimple = require("connect-pg-simple");
 const { loadConfig } = require("./config");
@@ -9,6 +10,7 @@ const dbModule = require("./db");
 const { createPool, inspectDatabaseTls } = dbModule;
 const { createApp } = require("./app");
 const { migrateDatabase } = require("./migrate");
+const { verifyReleaseSchemaCompatibility } = require("./schema-contract");
 const { setReady, setStartupError } = require("./lib/readiness-gate");
 
 // Set readiness to false at the start of production server process
@@ -154,6 +156,13 @@ async function start() {
 
   // Phase 2: Run critical database migrations while incoming traffic is gated safely
   await migrateDatabase(pool, { lockTimeoutMs: isPrimaryWorkerSlot ? 30000 : 120000 });
+  if (shuttingDown) return;
+  await verifyReleaseSchemaCompatibility({
+    releaseDir: path.join(__dirname, ".."),
+    pool,
+    willDropColumn: false,
+    allExistingWorkersSafe: true
+  });
   if (shuttingDown) return;
 
   // Priority DB concurrency controller initialized at module scope above createApp().

@@ -38,6 +38,7 @@ if (process.env.GAERU_SHUTDOWN_TEST_CHILD) {
       }
     }) },
     './migrate': { migrateDatabase: async () => {} },
+    './schema-contract': { verifyReleaseSchemaCompatibility: async () => ({ compatible: true }) },
     './lib/readiness-gate': { setReady() {}, setStartupError() {} },
     './lib/filesystem-media': { probe: async () => ({ verified: true }) },
     './lib/cache-warmup': { warmUpCache: async () => {} },

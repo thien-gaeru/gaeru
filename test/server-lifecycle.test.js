@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const source = fs.readFileSync(require.resolve('../src/server'), 'utf8');
@@ -17,12 +18,14 @@ function fixture({ migrationError, pendingMigration = false, mediaCheck = { veri
   server.close = callback => { calls.listenerClosed++; callback(); };
   const modules = {
     dotenv: { config() {} },
+    'node:path': require('node:path'),
     'express-session': {},
     'connect-pg-simple': () => Store,
     './config': { loadConfig: () => ({ PORT: 3000 }) },
     './db': { createPool: () => pool, inspectDatabaseTls: async () => ({}) },
     './app': { createApp: () => ({ listen(port, host, ready) { calls.listening++; queueMicrotask(ready); return server; } }) },
     './migrate': { migrateDatabase: async () => { await migration; if (migrationError) throw migrationError; } },
+    './schema-contract': { verifyReleaseSchemaCompatibility: async () => ({ compatible: true }) },
     './lib/readiness-gate': require('../src/lib/readiness-gate'),
     'node:perf_hooks': require('node:perf_hooks'),
     './lib/filesystem-media': { probe: async () => mediaCheck },
@@ -50,6 +53,7 @@ function fixture({ migrationError, pendingMigration = false, mediaCheck = { veri
   for (const [module, method] of Object.entries(workerNames)) modules[module] = { [method]: () => { calls.workersStarted.push(method); return () => calls.workersStopped++; } };
   const fakeProcess = { env, on: events.on.bind(events), exitCode: 0, send(message) { calls.readyMessages.push(message); } };
   vm.runInNewContext(source, {
+    __dirname: path.join(__dirname, '..', 'src'),
     require(name) { assert.ok(modules[name], `Unexpected import ${name}`); return modules[name]; },
     console: { log(...args) { calls.logs.push(args); }, error(...args) { calls.errors.push(args); } }, process: fakeProcess
   }, { filename: 'server.js' });

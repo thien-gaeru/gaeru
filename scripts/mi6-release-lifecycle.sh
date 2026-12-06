@@ -280,6 +280,29 @@ require(path.join(root, 'pg'));
 GAERU_DEPENDENCY_CHECK
 }
 
+gaeru_assert_schema_compatibility() {
+  local target="$1" chroot_target="$1" chroot_app="$APP_DIR" checker="" mode="${RELOAD_MODE:-restart}"
+  case "$chroot_target" in /userdata/storage|/userdata/storage/*) chroot_target="/storage${chroot_target#/userdata/storage}" ;; esac
+  case "$chroot_app" in /userdata/storage|/userdata/storage/*) chroot_app="/storage${chroot_app#/userdata/storage}" ;; esac
+  if [ ! -f "$target/release-schema-contract.json" ] || [ -L "$target/release-schema-contract.json" ]; then
+    echo "ERROR: Target release $EXPECTED_SHA is missing release-schema-contract.json; refusing schema-blind deploy/rollback" >&2
+    return 1
+  fi
+  if [ -f "$target/src/schema-contract.js" ] && [ ! -L "$target/src/schema-contract.js" ]; then
+    checker="$chroot_target/src/schema-contract.js"
+  elif [ -f "$APP_DIR/src/schema-contract.js" ] && [ ! -L "$APP_DIR/src/schema-contract.js" ]; then
+    checker="$chroot_app/src/schema-contract.js"
+  else
+    echo "ERROR: Schema contract verifier src/schema-contract.js is missing; refusing deploy/rollback" >&2
+    return 1
+  fi
+  env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -u LANGUAGE -u NODE_OPTIONS -u NODE_PATH HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+    node "$checker" --release-dir "$chroot_target" --app-dir "$chroot_app" --reload-mode "$mode" || {
+    echo "ERROR: Schema compatibility gate rejected release $EXPECTED_SHA" >&2
+    return 1
+  }
+}
+
 gaeru_prepare_transaction() {
   local target actual
   target=$(realpath -m -- "$RELEASE_DIR") || return 1
@@ -292,6 +315,7 @@ gaeru_prepare_transaction() {
   GAERU_OLD_LOCK_SHA=$(sha256sum "$APP_DIR/package-lock.json" | awk '{print $1}') || return 1
   GAERU_NEW_LOCK_SHA=$(sha256sum "$target/package-lock.json" | awk '{print $1}') || return 1
   gaeru_validate_dependencies "$APP_DIR/node_modules" "$GAERU_OLD_LOCK_SHA" || { echo 'ERROR: Existing dependencies do not match the production lock; rebuild with npm ci --omit=dev before release' >&2; return 1; }
+  gaeru_assert_schema_compatibility "$target" || return 1
   GAERU_RECOVERY_DIR=$(mktemp -d "$RELEASES_ROOT/.gaeru-recovery.XXXXXX") || return 1
   chmod 0700 "$GAERU_RECOVERY_DIR" || return 1
   GAERU_OLD_LIST="$GAERU_RECOVERY_DIR/old-files"

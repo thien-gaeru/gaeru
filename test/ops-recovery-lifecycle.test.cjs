@@ -12,7 +12,7 @@ function fixture(t){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gaeru-ops-lifecycle-'));t.after(()=>{const real=fs.realpathSync(dir),temp=fs.realpathSync(os.tmpdir());assert.ok(real.startsWith(temp+path.sep));fs.rmSync(real,{recursive:true,force:true});});
  const active=path.join(dir,'storage/apps/gaeru'),releases=path.join(dir,'storage/releases'),target=path.join(releases,'target');
  fs.mkdirSync(target,{recursive:true});fs.mkdirSync(path.join(dir,'etc/init'),{recursive:true});fs.mkdirSync(path.join(dir,'run'),{recursive:true});
- for(const [p,s] of Object.entries({'src/app.js':'one','src/only-old.js':'old-only','src/cluster-master.js':'master','src/cluster.js':'cluster','scripts/node-app.conf':'config','package.json':'{"name":"fixture","version":"1.0.0"}','package-lock.json':'{"version":"one"}'}))write(path.join(target,p),s);
+ for(const [p,s] of Object.entries({'src/app.js':'one','src/only-old.js':'old-only','src/cluster-master.js':'master','src/cluster.js':'cluster','src/schema-contract.js':'// stub','release-schema-contract.json':'{"contractVersion":1,"ordersTestFlag":{"supportedStates":["present_empty","absent"],"requireNoLegacyTestOrders":true},"migrationEpoch":"orders-test-flag-contract-v1"}','scripts/node-app.conf':'config','package.json':'{"name":"fixture","version":"1.0.0"}','package-lock.json':'{"version":"one"}'}))write(path.join(target,p),s);
  git(target,'init','--quiet');git(target,'add','.');git(target,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','old');const old=git(target,'rev-parse','HEAD');fs.cpSync(target,active,{recursive:true});
  write(path.join(target,'src/app.js'),'two');fs.unlinkSync(path.join(target,'src/only-old.js'));write(path.join(target,'src/only-new.js'),'new-only');write(path.join(target,'package-lock.json'),'{"version":"two"}');git(target,'add','.');git(target,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','new');const sha=git(target,'rev-parse','HEAD');
  const oldHash=crypto.createHash('sha256').update('{"version":"one"}').digest('hex'),newHash=crypto.createHash('sha256').update('{"version":"two"}').digest('hex');
@@ -43,6 +43,7 @@ env(){
     grep -Eq "(root|www-data):www-data $GAERU_STAGE" ${quote(root+'/chown-calls')} || return 67
   fi
   if [ "$SCENARIO" = cache-invalid ] && [[ " $* " == *" node - ${posix(f.cache)} "* ]]; then return 65; fi
+  if [ "$SCENARIO" = schema-incompatible ] && [[ " $* " == *"/schema-contract.js "* ]]; then return 72; fi
   if printf '%s' "$*" | grep -q 'npm ci'; then
     if [ "$SCENARIO" = npm-failure ]; then return 42; fi
     mkdir -p "$GAERU_STAGE/node_modules/fixture-dep" || return 1
@@ -139,3 +140,14 @@ for(const scenario of ['recovery-move-failure','recovery-health-failure','denied
  test('release lifecycle preserves recovery assets: '+scenario,t=>{const f=fixture(t),r=run(f,scenario);assert.notEqual(r.status,0);assert.match(r.stderr,/RECOVERY_FAILED: preserve/,r.stderr);const backups=fs.readdirSync(f.releases).filter(n=>n.startsWith('.gaeru-recovery.'));assert.equal(backups.length,1);assert.equal(fs.readFileSync(path.join(f.releases,backups[0],'source/src/app.js'),'utf8'),'one');if(scenario==='recovery-move-failure')assert.equal(fs.readFileSync(path.join(f.releases,backups[0],'node_modules/fixture-dep/version'),'utf8'),'one');});
 }
 test('manual rollback renders the same embedded lifecycle and verifies source/dependency identity',t=>{const f=fixture(t),r=run(f,'success','rollback-mi6.ps1');assert.equal(r.status,0,r.stderr);consistent(f,'two');assert.match(r.stdout,/ROLLBACK_VERIFIED=/);});
+test('DEP-01: schema compatibility gate blocks deploy and rollback before mutating APP_DIR when manifest missing or incompatible',t=>{
+  const f1=fixture(t);
+  fs.unlinkSync(path.join(f1.target,'release-schema-contract.json'));
+  git(f1.target,'add','-A');git(f1.target,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','drop-manifest');
+  f1.sha=git(f1.target,'rev-parse','HEAD');
+  const r1=run(f1,'success','rollback-mi6.ps1');
+  assert.notEqual(r1.status,0);assert.match(r1.stderr,/missing release-schema-contract\.json/i);consistent(f1,'one');
+  const f2=fixture(t);
+  const r2=run(f2,'schema-incompatible','rollback-mi6.ps1');
+  assert.notEqual(r2.status,0);assert.match(r2.stderr,/Schema compatibility gate rejected/i);consistent(f2,'one');
+});

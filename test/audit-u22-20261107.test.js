@@ -1572,6 +1572,7 @@ test('U22: Readiness Gate holds traffic with 503 Retry-After during startup and 
   mockServer.close = (cb) => cb();
   const mockModules = {
     dotenv: { config() {} },
+    'node:path': require('node:path'),
     'express-session': {},
     'connect-pg-simple': () => class { async close() {} },
     './config': { loadConfig: () => ({ PORT: 3000 }) },
@@ -1587,6 +1588,7 @@ test('U22: Readiness Gate holds traffic with 503 Retry-After during startup and 
     },
     './app': { createApp: () => ({ listen(_p, _h, cb) { queueMicrotask(cb); return mockServer; } }) },
     './migrate': { migrateDatabase: async () => ({ appliedCount: 0, timings: [] }) },
+    './schema-contract': { verifyReleaseSchemaCompatibility: async () => ({ compatible: true }) },
     './lib/readiness-gate': require('../src/lib/readiness-gate'),
     'node:perf_hooks': require('node:perf_hooks'),
     './lib/filesystem-media': { probe: async () => ({ verified: true }) },
@@ -1613,6 +1615,7 @@ test('U22: Readiness Gate holds traffic with 503 Retry-After during startup and 
     mockModules[m] = { [fn]: () => () => { stoppedWorkers++; } };
   }
   vm.runInNewContext(serverSrc, {
+    __dirname: path.join(__dirname, '..', 'src'),
     require: (name) => mockModules[name],
     console: { log() {}, error() {} },
     process: { env: { NODE_ENV: 'test' }, on: procEvents.on.bind(procEvents), exitCode: 0 }
