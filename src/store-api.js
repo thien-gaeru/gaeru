@@ -783,11 +783,15 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         const sem = (qVec && pVec) ? Math.max(0, cosineSimilarity(qVec, pVec)) : 0;
         let score = (sem >= 0.24) ? (lex * 0.55 + sem * 0.85) : lex;
         const normRawQ = normalizeVi(rawQ);
-        if (/\b(?:mic|micro|microphone)\b/.test(normRawQ)) {
+        const isIphoneQuery = /\biphone\b/.test(normRawQ);
+        const asksForMic = /\b(?:mic|micro|microphone)\b/.test(normRawQ);
+        if (asksForMic) {
           if (p.category === 'audio' && !isAdapter) score += 0.25;
           else if (isAdapter) score -= 0.35;
         }
-        if (/\biphone\b/.test(normRawQ) && p.category === 'audio' && !isAdapter) {
+        if (isIphoneQuery && asksForMic && !(p.category === 'audio' && !isAdapter)) {
+          score = 0;
+        } else if (isIphoneQuery && p.category === 'audio' && !isAdapter) {
           const isIphone15Plus = /\biphone\s*(?:15|16|17|18|19)\b/.test(normRawQ);
           const isIphoneLightning = /\biphone\s*(?:14|13|12|11|x|xr|xs|se|8|7)\b/.test(normRawQ);
           const hasNativeLightning = variants.some(v => {
