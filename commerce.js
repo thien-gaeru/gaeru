@@ -363,8 +363,13 @@ function variantOptionImageMarkup(product, variant) {
   }).join("");
 }
 function optionChoiceImageMarkup(product, name, value) {
-  const url = safeProductImage(window.GAERUProductArtwork?.optionImage?.(product, name, value), "");
-  return url ? `<img class="option-choice-image" src="${escapeHtml(url)}" alt="" width="32" height="32" loading="lazy" decoding="async">` : "";
+  const artwork = window.GAERUProductArtwork;
+  const url = safeProductImage(artwork?.optionImage?.(product, name, value), "");
+  if (!url) return "";
+  const fallbackSrc = safeProductImage(artwork?.thumbSrc?.(url) || url, url);
+  const attrs = artwork?.attributes?.(url, "choice") || "";
+  const img = `<img class="option-choice-image" src="${escapeHtml(fallbackSrc)}"${attrs ? " " + attrs : ""} alt="" width="40" height="40" loading="lazy" decoding="async">`;
+  return artwork?.picture?.(img, url, "choice") || img;
 }
 function selectedOptionImageUrl(product, variant, preferredGroup = "", preferredValue = "") {
   if (!product) return "";

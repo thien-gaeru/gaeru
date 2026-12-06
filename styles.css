@@ -1583,4 +1583,5 @@ img.variant-thumbnail-image[data-k9-mic-count="1"] { clip-path: inset(0 50% 0 0)
 .variant-option-photo img { display:block; width:100%; height:100%; object-fit:contain; }
 .variant-option-label { min-width:0; overflow-wrap:anywhere; }
 
+.product-choice-buttons picture,.qc-pill-btn picture{display:contents}
 .product-choice-buttons .option-choice-image,.qc-pill-btn .option-choice-image{display:block;width:40px;height:40px;object-fit:contain;margin:0 auto 6px}

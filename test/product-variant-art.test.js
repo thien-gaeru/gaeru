@@ -77,7 +77,12 @@ test('each selected option image and combination image is shown once with its ow
  assert.equal(doc.querySelectorAll('img').length,3);
  assert.match(doc.textContent||doc.toString(),/Chân (?:&lt;|<)cắm/);
  assert.equal(doc.querySelector('cắm'),null);
- assert.equal(ctx.optionChoiceImageMarkup(product,'Bộ micro','1 Micro').includes('/assets/products/k9.webp'),true);
+ const choiceDoc=parseHTML(ctx.optionChoiceImageMarkup(product,'Bộ micro','1 Micro')).document;
+ assert.match(choiceDoc.querySelector('img.option-choice-image').getAttribute('src'),/\/assets\/products\/k9-display-480-/);
+ assert.equal(choiceDoc.querySelector('img.option-choice-image').getAttribute('sizes'),'40px');
+ assert.equal(choiceDoc.querySelector('img.option-choice-image').getAttribute('width'),'40');
+ assert.equal(choiceDoc.querySelector('img.option-choice-image').getAttribute('alt'),'');
+ assert.ok(choiceDoc.querySelector('picture source[type="image/avif"]'));
  assert.equal(ctx.selectedOptionImageUrl(product,variant,'Chân <cắm>','Type-C'),'/assets/products/m3-home-cutout.webp');
  assert.equal(ctx.selectedOptionImageUrl(product,variant),'/assets/products/k9.webp');
  assert.equal(art.optionImage(product,'Bộ micro','not-selected'),'');
@@ -103,4 +108,43 @@ test('responsive artwork escapes DOM-provided srcsets before they reach card or 
  const normal='/api/catalog-images/00000000-0000-4000-8000-000000000001?v=fixture';
  const doc=parseHTML('<img '+art.attributes(normal,'thumb')+'>').document;
  assert.ok(doc.querySelector('img').getAttribute('srcset').includes('?v=fixture&w=160&format=webp'));
+});
+
+test('IMG-01: optionChoiceImageMarkup uses 160w WebP thumbnail renditions for catalog images, keeps safe fallbacks, and escapes payloads',()=>{
+ const ctx=thumbnails();
+ const uuid='08d05a02-f04e-4dc6-a9a1-136624c9185b';
+ const catalogUrl=`/api/catalog-images/${uuid}`;
+ const product={
+  slug:'gaeru-k9',
+  optionGroups:[{
+   name:'Loại Chân Cắm',
+   values:['Chân Lightning','StaticNonManifest','ExternalBlocked','Unsafe','Breakout'],
+   images:{
+    'Chân Lightning':catalogUrl,
+    'StaticNonManifest':'/media/products/custom-thumb.png',
+    'ExternalBlocked':'https://cdn.example/x.webp',
+    'Unsafe':'javascript:alert(1)',
+    'Breakout':'/assets/products/x.webp" onerror="alert(1)'
+   }
+  }]
+ };
+ const catDoc=parseHTML(ctx.optionChoiceImageMarkup(product,'Loại Chân Cắm','Chân Lightning')).document;
+ const catImg=catDoc.querySelector('img.option-choice-image');
+ assert.equal(catImg.getAttribute('src'),`${catalogUrl}?w=160&format=webp`);
+ assert.equal(catImg.getAttribute('srcset'),`${catalogUrl}?w=160&format=webp 160w`);
+ assert.equal(catImg.getAttribute('sizes'),'40px');
+ assert.equal(catImg.getAttribute('width'),'40');
+ assert.equal(catImg.getAttribute('height'),'40');
+ assert.equal(catImg.getAttribute('alt'),'');
+ assert.equal(catImg.getAttribute('loading'),'lazy');
+ assert.equal(catImg.getAttribute('decoding'),'async');
+ assert.equal(catDoc.querySelector('source[type="image/avif"]'),null);
+
+ const nonManDoc=parseHTML(ctx.optionChoiceImageMarkup(product,'Loại Chân Cắm','StaticNonManifest')).document;
+ assert.equal(nonManDoc.querySelector('img').getAttribute('src'),'/media/products/custom-thumb.png');
+ assert.equal(nonManDoc.querySelector('img').getAttribute('srcset'),null);
+
+ assert.equal(ctx.optionChoiceImageMarkup(product,'Loại Chân Cắm','ExternalBlocked'),'');
+ assert.equal(ctx.optionChoiceImageMarkup(product,'Loại Chân Cắm','Unsafe'),'');
+ assert.equal(ctx.optionChoiceImageMarkup(product,'Loại Chân Cắm','Breakout'),'');
 });
