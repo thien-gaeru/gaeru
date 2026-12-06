@@ -45,6 +45,7 @@ const orderSchema = z.object({
   shippingCarrierId:z.enum(['viettel','spx']).optional(),
   expectedShippingFeeVnd:z.number().int().min(0).max(1000000000).optional(),
   expectedSubtotalVnd:z.number().int().min(0).max(2000000000).optional(),
+  isTest: z.boolean().optional(),
   voucherCode: z.string().trim().toUpperCase().max(40).optional(),
   loyaltyPointsToRedeem: z.number().int().min(0).max(2000000000).optional(),
   idempotencyKey: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/).optional(),
@@ -1499,6 +1500,46 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         return res.status(503).json({ error: "Kênh thanh toán chưa được cấu hình trên máy chủ." });
       }
 
+      const runtimeEnv = config?.NODE_ENV || process.env.NODE_ENV;
+      const isTestAllowed = runtimeEnv !== "production" && config?.ALLOW_TEST_ORDERS !== false && Boolean(
+        config?.ALLOW_TEST_ORDERS === true ||
+        process.env.GAERU_ALLOW_TEST_ORDERS === "true" ||
+        runtimeEnv === "test"
+      );
+      if (parsed.data.isTest === true && !isTestAllowed) {
+        return res.status(403).json({ error: "Chế độ đơn TEST chỉ khả dụng trên môi trường staging/kiểm thử." });
+      }
+      const isTestOrder = parsed.data.isTest === true && isTestAllowed;
+      const buildShippingQuoteSnapshot = (calcObj) => ({
+        routeCity: parsed.data.customer.city,
+        routeAddress: parsed.data.customer.address,
+        carrierId: calcObj.shippingSelection?.id || null,
+        carrierFeeVnd: null,
+        subsidyVnd: 0,
+        customerFeeVnd: calcObj.shippingFee,
+        quoteVersion: "flat-rates-v1",
+        quotedAt: new Date().toISOString()
+      });
+      const persistOrderOperationalMeta = async (client, orderId, calcObj) => {
+        const snapshot = buildShippingQuoteSnapshot(calcObj);
+        await client.query("SAVEPOINT sp_order_ops_meta");
+        try {
+          await client.query(
+            `UPDATE orders
+             SET is_test = $2,
+                 carrier_shipping_fee_vnd = $3,
+                 shipping_subsidy_vnd = $4,
+                 shipping_quote_snapshot = $5::jsonb
+             WHERE id = $1`,
+            [orderId, isTestOrder, snapshot.carrierFeeVnd, snapshot.subsidyVnd, JSON.stringify(snapshot)]
+          );
+          await client.query("RELEASE SAVEPOINT sp_order_ops_meta");
+        } catch (metaErr) {
+          await client.query("ROLLBACK TO SAVEPOINT sp_order_ops_meta");
+          if (metaErr?.code !== "42703") throw metaErr;
+        }
+      };
+
       const uniqueItems = new Map();
       for (const item of parsed.data.items) {
         if (!isValidOrderQuantity(item.quantity)) {
@@ -1526,6 +1567,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         const requestHash = createHash("sha256").update(JSON.stringify({
           customer: parsed.data.customer,
           ...(parsed.data.cartSource ? {cartSource:parsed.data.cartSource} : {}),
+          ...(isTestOrder ? { isTest: true } : {}),
           paymentMethod: parsed.data.paymentMethod,
           shippingCarrierId: parsed.data.shippingCarrierId || null,
           voucherCode: parsed.data.voucherCode || null,
@@ -1656,7 +1698,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           if (calc.finalTotal < 1000 || calc.finalTotal > 50000000) {
             throw Object.assign(new Error('MoMo hỗ trợ thanh toán từ 1.000 ₫ đến 50.000.000 ₫. Vui lòng chọn phương thức khác.'), { status: 400 });
           }
-          const orderNumber = `GR-${vietnamYyyyMmDd(intentNow)}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
+          const orderNumber = `${isTestOrder ? "TEST" : "GR"}-${vietnamYyyyMmDd(intentNow)}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
           const providerRequestId = orderNumber;
 
           let heldLoyaltyPoints = 0;
@@ -1714,6 +1756,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           const intentId = intentIns.rows[0].id;
           const holds = [];
 
+          if (!isTestOrder) {
           for (const item of calc.prepared) {
             if (inventory) {
               const balancesRes = await client.query(
@@ -1802,6 +1845,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
                 quantity: item.quantity
               });
             }
+          }
           }
 
           return {
@@ -1923,6 +1967,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
                 preEnrolledPhase3?.customerId || phase1.activeCustomerId || null]
             );
             const createdOrder = inserted.rows[0];
+            await persistOrderOperationalMeta(client, createdOrder.id, phase1);
+            if (isTestOrder) createdOrder.isTest = true;
 
             if (phase1.shippingSelection) {
               await client.query(
@@ -1980,7 +2026,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               );
             }
 
-            if (inventory) {
+            if (inventory && !isTestOrder) {
               const { appendAudit } = require("./audit");
               for (const hold of phase1.holds) {
                 await client.query(
@@ -2056,7 +2102,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             lockVoucher: true
           });
 
-          const orderNumber = `GR-${vietnamYyyyMmDd()}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
+          const orderPrefix = isTestOrder ? "TEST" : "GR";
+          const orderNumber = `${orderPrefix}-${vietnamYyyyMmDd()}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
           const preEnrolledLocal = checkoutAccounts
             ? await require("./checkout-account").prepareCustomer(client, parsed.data.customer, calc.activeCustomerId)
             : null;
@@ -2073,6 +2120,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               preEnrolledLocal?.customerId || calc.activeCustomerId || null]
           );
           const createdOrder = inserted.rows[0];
+          await persistOrderOperationalMeta(client, createdOrder.id, calc);
+          if (isTestOrder) createdOrder.isTest = true;
 
           if (calc.shippingSelection) {
             await client.query(
@@ -2126,18 +2175,20 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               [createdOrder.id, item.id, item.productName, item.variantName, item.sku,
                 item.priceVnd, item.quantity, item.priceVnd * item.quantity, item.originalPriceVnd, item.promotion]
             );
-            if (inventory) {
-              await inventory.reserveStock(client, {
-                variantId: item.id,
-                quantity: item.quantity,
-                orderId: createdOrder.id,
-                actor: { username: "customer", source: "customer" }
-              });
-            } else {
-              await client.query(
-                "UPDATE product_variants SET stock_quantity = stock_quantity - $2, updated_at = now() WHERE id = $1",
-                [item.id, item.quantity]
-              );
+            if (!isTestOrder) {
+              if (inventory) {
+                await inventory.reserveStock(client, {
+                  variantId: item.id,
+                  quantity: item.quantity,
+                  orderId: createdOrder.id,
+                  actor: { username: "customer", source: "customer" }
+                });
+              } else {
+                await client.query(
+                  "UPDATE product_variants SET stock_quantity = stock_quantity - $2, updated_at = now() WHERE id = $1",
+                  [item.id, item.quantity]
+                );
+              }
             }
           }
 
@@ -2452,7 +2503,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
         COUNT(*) FILTER (WHERE status NOT IN ('completed', 'cancelled'))::int AS "needsAction",
         COUNT(*) FILTER (WHERE payment_status = 'pending' AND status <> 'cancelled' AND return_completed_at IS NULL)::int AS "paymentPending"
-        FROM orders`),
+        FROM orders WHERE COALESCE(is_test, false) = false`),
       getSettings(pool, ["shipping_rates"]),
       getTrafficSummary(pool),
       pool.query(`SELECT COUNT(*)::int AS unread FROM shopping_chat_threads WHERE status <> 'closed' AND awaiting_admin = true`).catch(() => ({ rows: [{ unread: 0 }] })),
@@ -2725,6 +2776,35 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     }
   });
 
+  router.post("/gaeru_ceo/orders/:id/test-flag", requirePermission("orders.write"), requireUuidParam("id"), requireCsrf, async (req, res, next) => {
+    const parsed = z.object({ isTest: z.boolean(), reason: z.string().trim().min(3).max(300).optional() }).safeParse(req.body || {});
+    if (!parsed.success) return res.status(400).json({ error: "Dữ liệu đánh dấu đơn TEST không hợp lệ." });
+    try {
+      const updated = await withTransaction(pool, async (client) => {
+        const cur = (await client.query("SELECT id, order_number AS \"orderNumber\", status, COALESCE(is_test, false) AS \"isTest\" FROM orders WHERE id = $1 FOR UPDATE", [req.params.id])).rows[0];
+        if (!cur) throw Object.assign(new Error("Không tìm thấy đơn hàng."), { status: 404 });
+        if (parsed.data.isTest) {
+          const activeShip = await client.query("SELECT 1 FROM carrier_shipments WHERE order_id = $1 AND status <> 'cancelled' LIMIT 1", [cur.id]);
+          if (activeShip.rows.length) throw Object.assign(new Error("Đơn đã có vận đơn hãng hoạt động; không thể đổi sang đơn TEST."), { status: 409 });
+        }
+        await client.query("UPDATE orders SET is_test = $2, updated_at = now() WHERE id = $1", [cur.id, parsed.data.isTest]);
+        await audit(client, {
+          actor: req.admin || { username: "admin", source: "admin" },
+          action: "order.test_flag.update",
+          entityType: "order",
+          entityId: cur.id,
+          before: { isTest: cur.isTest },
+          after: { isTest: parsed.data.isTest, reason: parsed.data.reason || "" }
+        });
+        return { id: cur.id, orderNumber: cur.orderNumber, isTest: parsed.data.isTest };
+      });
+      try { invalidateTags(["orders", `order:${req.params.id}`]); } catch (_) {}
+      res.json({ order: updated });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.get("/gaeru_ceo/orders", requirePermission("orders.read"), async (req, res) => {
     const status = String(req.query.status || "");
     if (status && !Object.hasOwn(transitions, status) && !['ready_to_ship','cancelled_or_returned','payment_pending'].includes(status)) {
@@ -2772,6 +2852,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         o.email, o.phone, o.address, o.city, o.note, o.payment_method AS "paymentMethod",
         o.payment_status AS "paymentStatus", o.status, o.discount_vnd AS "discountVnd",o.voucher_code AS "voucherCode",o.subtotal_vnd AS "subtotalVnd",
         o.shipping_fee_vnd AS "shippingFeeVnd", o.total_vnd AS "totalVnd", o.created_at AS "createdAt",o.management_version AS version,o.return_completed_at AS "returnedAt",
+        COALESCE(o.is_test, false) AS "isTest", o.carrier_shipping_fee_vnd AS "carrierShippingFeeVnd",
+        COALESCE(o.shipping_subsidy_vnd, 0) AS "shippingSubsidyVnd", COALESCE(o.shipping_quote_snapshot, '{}'::jsonb) AS "shippingQuoteSnapshot",
         CASE WHEN o.return_completed_at IS NOT NULL THEN 'returned' WHEN EXISTS(SELECT 1 FROM order_after_sales a WHERE a.order_id=o.id AND a.kind='return' AND a.status NOT IN ('resolved','rejected')) THEN 'open' ELSE NULL END AS "returnStatus",
         p.provider AS "paymentProvider", p.status AS "paymentAttemptStatus", p.expires_at AS "paymentAttemptExpiresAt",
         p.response_code AS "paymentResponseCode", p.status_check_error AS "paymentStatusCheckError",

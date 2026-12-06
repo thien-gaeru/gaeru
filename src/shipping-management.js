@@ -207,7 +207,7 @@ async function getOrderForFulfillment(client, orderId) {
             o.phone, o.email, o.address, o.city, o.note, o.status,
             o.payment_method AS "paymentMethod", o.payment_status AS "paymentStatus",
             o.subtotal_vnd AS "subtotalVnd", o.discount_vnd AS "discountVnd", o.shipping_fee_vnd AS "shippingFeeVnd",
-            o.total_vnd AS "totalVnd",
+            o.total_vnd AS "totalVnd", COALESCE(o.is_test, false) AS "isTest",
             s.carrier_id AS "selectedCarrierId", s.carrier_name AS "selectedCarrierName"
      FROM orders o
      LEFT JOIN order_shipping_selection s ON s.order_id = o.id
@@ -231,6 +231,9 @@ async function createWaybill(pool, config, { orderId, carrierId, autoShip = fals
   const prepared = await withTransaction(pool, async client => {
     const order = await getOrderForFulfillment(client, orderId);
 
+    if (order.isTest) {
+      throw fail('Đơn TEST không được phép tạo vận đơn hãng thật.', 409);
+    }
     if (order.status === 'cancelled') {
       throw fail('Không thể tạo vận đơn cho đơn hàng đã hủy.', 409);
     }
@@ -347,9 +350,38 @@ async function createWaybill(pool, config, { orderId, carrierId, autoShip = fals
           rawStatus: 'order_created',
           description: `Đã tạo vận đơn trên hệ thống ${CARRIER_NAMES[targetCarrierId] || targetCarrierId}`
         }]),
-        JSON.stringify({ rawResponse: waybillResult.rawResponse || {} })
+        JSON.stringify({
+          coInspectionAllowed: waybillResult.coInspectionAllowed !== false,
+          rawResponse: waybillResult.rawResponse || {}
+        })
       ]
     );
+
+    if (Number.isSafeInteger(waybillResult.shippingFeeVnd) && waybillResult.shippingFeeVnd >= 0) {
+      const customerShippingFee = Math.max(0, Number(order.shippingFeeVnd) || 0);
+      const subsidyVnd = Math.max(0, waybillResult.shippingFeeVnd - customerShippingFee);
+      await client.query('SAVEPOINT sp_order_carrier_fee');
+      try {
+        await client.query(
+          `UPDATE orders
+           SET carrier_shipping_fee_vnd = $2,
+               shipping_subsidy_vnd = $3,
+               shipping_quote_snapshot = COALESCE(shipping_quote_snapshot, '{}'::jsonb) || jsonb_build_object(
+                 'carrierFeeVnd', $2::int,
+                 'subsidyVnd', $3::int,
+                 'customerFeeVnd', $4::int,
+                 'coInspectionAllowed', $5::boolean
+               ),
+               updated_at = now()
+           WHERE id = $1`,
+          [order.id, waybillResult.shippingFeeVnd, subsidyVnd, customerShippingFee, waybillResult.coInspectionAllowed !== false]
+        );
+        await client.query('RELEASE SAVEPOINT sp_order_carrier_fee');
+      } catch (colErr) {
+        await client.query('ROLLBACK TO SAVEPOINT sp_order_carrier_fee');
+        if (colErr?.code !== '42703') throw colErr;
+      }
+    }
 
     const shipment = inserted.rows[0];
     await client.query("UPDATE carrier_shipment_attempts SET status='succeeded',result='Hãng đã trả mã vận đơn; đã ghi vào đơn hàng',updated_at=now() WHERE id=$1 AND status='sending'",[attemptId]);

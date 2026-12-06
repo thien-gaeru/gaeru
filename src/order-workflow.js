@@ -332,7 +332,7 @@ function createOrderWorkflow({
           }
         }
         if (validateOnly) return {id:current.id, status:current.status, hasActiveWaybill};
-        if (targetStatus && ["confirmed", "processing", "shipped", "completed"].includes(targetStatus) && current.status === "pending") {
+        if (targetStatus && ["confirmed", "processing", "shipped", "completed"].includes(targetStatus) && current.status === "pending" && !current.is_test) {
           const hasAllocations = (await client.query("SELECT 1 FROM order_stock_allocations WHERE order_id = $1 AND released_at IS NULL LIMIT 1", [current.id])).rows.length > 0;
           if (!hasAllocations && inventory) {
             let targetWarehouseId = update.warehouseId;
@@ -364,12 +364,14 @@ function createOrderWorkflow({
           }
           await client.query("UPDATE payment_attempts SET status = 'failed', updated_at = now() WHERE order_id = $1 AND status = 'pending'", [current.id]);
           if(current.voucher_code)await client.query('UPDATE voucher_redemptions SET released=true WHERE order_id=$1 AND released=false',[current.id]);
-          if (inventory) await inventory.releaseOrderStock(client, { orderId: current.id, actor: actor });
-          else await client.query(
-            `UPDATE product_variants v SET stock_quantity = v.stock_quantity + i.quantity, updated_at=now()
-             FROM order_items i WHERE i.order_id=$1 AND i.variant_id=v.id`,
-            [current.id]
-          );
+          if (!current.is_test) {
+            if (inventory) await inventory.releaseOrderStock(client, { orderId: current.id, actor: actor });
+            else await client.query(
+              `UPDATE product_variants v SET stock_quantity = v.stock_quantity + i.quantity, updated_at=now()
+               FROM order_items i WHERE i.order_id=$1 AND i.variant_id=v.id`,
+              [current.id]
+            );
+          }
           if (current.customer_id) {
             const { refundPoints } = require('./loyalty-api');
             await refundPoints(client, { customerId: current.customer_id, orderId: current.id, actor });

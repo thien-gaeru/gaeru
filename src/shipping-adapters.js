@@ -420,6 +420,16 @@ async function executeViettelRequest(settings, buildRequestFn, { fetcher = fetch
 
   return { response, res: parsed };
 }
+function buildCoInspectionNote(orderData = {}) {
+  const allow = orderData.allowCoInspection !== false;
+  const prefix = allow ? 'CHO DONG KIEM NGOAI QUAN (khong cam thu)' : 'KHONG DONG KIEM';
+  const skuSummary = Array.isArray(orderData.items) && orderData.items.length
+    ? orderData.items.map(i => [i.sku || i.productName, i.quantity ? `x${i.quantity}` : ''].filter(Boolean).join(' ')).join(', ')
+    : '';
+  const userNote = String(orderData.note || '').trim();
+  return [prefix, skuSummary, userNote].filter(Boolean).join(' | ').slice(0, 250);
+}
+
 const viettelAdapter = {
   async createWaybill(settings, orderData, { fetcher = fetch } = {}) {
     if (!settings.secret) throw fail('Cần lưu API Token của Viettel Post.', 400);
@@ -430,6 +440,8 @@ const viettelAdapter = {
     let serviceCode = orderData.carrierServiceCode || settings.defaultService || 'LCOD';
     const carrierOrderRef = String(orderData.carrierOrderNumber || orderData.orderNumber || '').trim();
     if (!carrierOrderRef) throw fail('Thiếu mã đơn hàng gửi Viettel Post.', 400);
+    const coInspectionAllowed = orderData.allowCoInspection !== false;
+    const orderNote = buildCoInspectionNote(orderData);
 
     const buildPayload = (srv) => ({
       ORDER_NUMBER: carrierOrderRef,
@@ -446,6 +458,7 @@ const viettelAdapter = {
       PRODUCT_WEIGHT: weightGrams,
       PRODUCT_TYPE: 'HH',
       ORDER_PAYMENT: orderPayment,
+      ORDER_NOTE: orderNote,
       MONEY_COLLECTION: isCod ? carrierCodCollectionVnd : 0,
       TYPE: 1
     });
@@ -544,6 +557,7 @@ const viettelAdapter = {
       trackingNumber,
       carrierOrderId: carrierOrderRef,
       shippingFeeVnd: feeVnd,
+      coInspectionAllowed,
       estimatedDelivery: null,
       labelUrl,
       rawResponse: res
@@ -702,6 +716,7 @@ const spxAdapter = {
 
     const carrierOrderRef = String(orderData.carrierOrderNumber || orderData.orderNumber || '').trim();
     if (!carrierOrderRef) throw fail('Thiếu mã đơn hàng gửi SPX.', 400);
+    const coInspectionAllowed = orderData.allowCoInspection !== false;
     const payload = {
       shop_id: settings.accountId,
       order_id: carrierOrderRef,
@@ -712,7 +727,9 @@ const spxAdapter = {
         city: orderData.city
       },
       cod_amount: Number(orderData.codAmountVnd) || 0,
-      weight: Number(orderData.weightGrams) || 500
+      weight: Number(orderData.weightGrams) || 500,
+      mutual_check: coInspectionAllowed ? 1 : 0,
+      note: buildCoInspectionNote(orderData)
     };
 
     const response = await fetcher(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000), redirect: 'error' });
@@ -732,6 +749,7 @@ const spxAdapter = {
       trackingNumber,
       carrierOrderId: carrierOrderRef,
       shippingFeeVnd: feeVnd,
+      coInspectionAllowed,
       estimatedDelivery: null,
       labelUrl,
       rawResponse: res

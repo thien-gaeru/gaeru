@@ -114,11 +114,11 @@ function createFinanceApi(pool) {
     WHEN o.payment_status='paid' THEN GREATEST(0::bigint, COALESCE(o.total_vnd,0)::bigint - COALESCE(mr.refunded,0)::bigint)
     ELSE GREATEST(0::bigint, COALESCE(r.received,0)::bigint - COALESCE(mr.refunded,0)::bigint)
   END`;
-  const outstandingPredicateSql = `((o.payment_status<>'paid' AND o.return_completed_at IS NULL) OR (o.payment_method='cod' AND ${unsettledCarrierCodSql} AND COALESCE(r.received,0)<COALESCE(o.total_vnd,0))) AND o.status<>'cancelled'`;
+  const outstandingPredicateSql = `COALESCE(o.is_test,false)=false AND ((o.payment_status<>'paid' AND o.return_completed_at IS NULL) OR (o.payment_method='cod' AND ${unsettledCarrierCodSql} AND COALESCE(r.received,0)<COALESCE(o.total_vnd,0))) AND o.status<>'cancelled'`;
   const momoRefundJoinSql = `LEFT JOIN (SELECT order_id,SUM(amount_vnd) refunded,SUM(loyalty_clawback_vnd) clawback FROM (SELECT order_id,amount_vnd,COALESCE(loyalty_clawback_vnd,0) AS loyalty_clawback_vnd FROM momo_refunds WHERE status='succeeded' UNION ALL SELECT order_id,amount_vnd,0 FROM order_cancellation_refunds) refunds GROUP BY order_id) mr ON mr.order_id=o.id`;
   router.get("/finance/summary", requirePermission("finance.read"), route(async (_req, res) => {
     const result = await pool.query(`SELECT
-      (SELECT COALESCE(SUM(${effectiveCollectedExpr}),0) FROM orders o LEFT JOIN (SELECT order_id,SUM(amount_vnd) received FROM sales_receipts GROUP BY order_id) r ON r.order_id=o.id ${momoRefundJoinSql}) AS "salesPaidVnd",
+      (SELECT COALESCE(SUM(${effectiveCollectedExpr}),0) FROM orders o LEFT JOIN (SELECT order_id,SUM(amount_vnd) received FROM sales_receipts GROUP BY order_id) r ON r.order_id=o.id ${momoRefundJoinSql} WHERE COALESCE(o.is_test,false)=false) AS "salesPaidVnd",
       (SELECT COALESCE(SUM(GREATEST(COALESCE(o.total_vnd,0)-COALESCE(r.received,0),0)),0) FROM orders o LEFT JOIN (SELECT order_id,SUM(amount_vnd) received FROM sales_receipts GROUP BY order_id) r ON r.order_id=o.id WHERE ${outstandingPredicateSql}) AS "salesOutstandingVnd",
       (SELECT COALESCE(SUM(line_total_vnd),0) FROM goods_receipt_items) AS "purchasesReceivedVnd",
       (SELECT COALESCE(SUM(amount_vnd),0) FROM supplier_payments WHERE status='posted') AS "supplierPaidVnd",
@@ -160,6 +160,7 @@ function createFinanceApi(pool) {
       }
       const order = (await client.query("SELECT * FROM orders WHERE id=$1 FOR UPDATE", [data.orderId])).rows[0];
       if (!order) throw fail(404, "Không tìm thấy đơn hàng.");
+      if (order.is_test) throw fail(409, "Đơn TEST không được phép ghi nhận doanh thu thật.");
       if (["vnpay", "momo", "zalopay"].includes(order.payment_method)) throw fail(409, "Thanh toán trực tuyến được đối soát qua cổng thanh toán.");
       if (order.status === "cancelled" || order.total_vnd === null) throw fail(409, "Đơn đã kết thúc, đã thu đủ tiền hoặc chưa chốt tổng.");
       if (order.payment_method === "cod" && !["shipped", "completed"].includes(order.status)) throw fail(409, "Chỉ ghi nhận tiền COD sau khi giao hàng.");

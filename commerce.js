@@ -1434,7 +1434,7 @@ async function renderCheckout() {
     ${recoveredItemsApplied ? '<div class="checkout-recovered-banner" role="status" style="background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;padding:12px 16px;border-radius:10px;margin-bottom:4px;font-size:13.5px;display:flex;align-items:center;gap:10px;"><span style="font-size:18px;font-weight:bold;">✓</span><span><strong>Giỏ hàng của bạn đã được khôi phục thành công!</strong> GAERU đã tải lại sản phẩm và thông tin của bạn.</span></div>' : ''}
     ${skippedOutOfStock > 0 ? '<div class="checkout-notice" role="status" style="color:#9a3412;border-color:#fed7aa;background:#fff7ed;">Một số phiên bản đã hết hàng trong giỏ đã được bỏ qua khỏi đơn thanh toán này.</div>' : ''}
     <form class="checkout-form" id="checkout-form">
-      <div class="checkout-notice" role="status"><strong>Đơn hàng được xử lý trực tiếp bởi GAERU.</strong>${freeNationwide ? "" : " Chọn tỉnh/thành phố để xem phí giao hàng."}</div>
+      <div class="checkout-notice" role="status"><strong>Đơn hàng được xử lý trực tiếp bởi GAERU.</strong> Chọn tỉnh/thành phố và phường/xã để xem phí giao hàng.</div>
       <label class="saved-address-label" data-saved-address-label hidden>Địa chỉ đã lưu<select data-saved-address><option value="">Nhập địa chỉ mới</option></select></label><p class="address-status" data-address-status role="status"></p>
       <details class="checkout-contact-details" data-contact-details open><summary>Thông tin giao hàng<span data-contact-summary></span></summary>
       <div class="form-section">
@@ -1484,11 +1484,11 @@ async function renderCheckout() {
       </div>
       <p class="summary-total"><span>Tạm tính</span><strong>${formatPrice(total)}</strong></p>
       <p class="checkout-product checkout-bundle-discount" data-checkout-bundle-row hidden><span>Giảm giá combo</span><strong data-checkout-bundle-discount>−0 ₫</strong></p>
-      <p class="checkout-product"><span>Giao hàng</span><strong data-checkout-shipping>${freeNationwide ? "0 ₫" : "Chưa tính phí"}</strong></p>
+      <p class="checkout-product"><span>Giao hàng</span><strong data-checkout-shipping>Tính sau khi chọn địa chỉ</strong></p>
       <section class="checkout-voucher"><label class="visually-hidden" for="checkout-voucher-code">Mã giảm giá</label><input id="checkout-voucher-code" maxlength="40" placeholder="Nhập mã giảm giá" autocomplete="off"><button class="secondary-button" type="button" data-voucher-apply aria-label="Kiểm tra voucher" title="Kiểm tra voucher">✓</button><button class="secondary-button" type="button" data-voucher-wallet>Ví mã ↗</button><p role="status" data-voucher-feedback></p></section><p class="checkout-product checkout-discount"><span>Giảm giá voucher</span><strong data-checkout-discount>0 ₫</strong></p>
-      <section class="checkout-loyalty" data-checkout-loyalty hidden><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px dashed #d2d2d7;margin-top:8px;"><label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;"><input type="checkbox" id="checkout-use-loyalty"><span>Dùng <strong data-loyalty-available>0</strong> GAERU Xu</span></label><span style="font-size:12px;color:#15803d;font-weight:600;" data-loyalty-discount-text>−0 ₫</span></div></section>
-      <p class="summary-total"><span>Tổng cộng</span><strong data-checkout-total><span class="vnd-amount">${formatPrice(total)}</span>${freeNationwide ? "" : " + phí giao hàng"}</strong></p>
-      <p class="prototype-note">${escapeHtml(shippingHelp)}</p>
+      <section class="checkout-loyalty" data-checkout-loyalty hidden><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px dashed #d2d2d7;margin-top:8px;flex-wrap:wrap;"><label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;"><input type="checkbox" id="checkout-use-loyalty"><span>Dùng <strong data-loyalty-available>0</strong> GAERU Xu</span></label><span style="font-size:12px;color:#15803d;font-weight:600;" data-loyalty-discount-text>−0 ₫</span></div><div data-loyalty-custom-wrap hidden style="display:flex;align-items:center;gap:8px;padding-bottom:6px;font-size:12.5px;"><label for="checkout-loyalty-points" style="color:#59595e;">Số Xu dùng:</label><input type="number" id="checkout-loyalty-points" min="0" step="1" inputmode="numeric" style="width:112px;padding:4px 8px;border:1px solid #d2d2d7;border-radius:8px;font-size:13px;" aria-label="Số GAERU Xu muốn dùng"></div><p class="checkout-loyalty-note" data-loyalty-note role="status" hidden style="margin:0 0 6px;font-size:12px;color:#b45309;line-height:1.45;"></p></section>
+      <p class="summary-total"><span>Tổng cộng</span><strong data-checkout-total><span class="vnd-amount">${formatPrice(total)}</span> + phí giao hàng</strong></p>
+      <p class="prototype-note" data-checkout-shipping-help>Phí giao hàng tính sau khi chọn địa chỉ giao hàng và điều kiện áp dụng tại thời điểm đặt đơn.</p>
     </aside>
 `;
 
@@ -1517,38 +1517,83 @@ async function renderCheckout() {
   const paymentMethod = form.elements.paymentMethod;
   const paymentHelp = form.querySelector("[data-payment-help]");
   let voucherDiscount=0,appliedVoucher="",bundleDiscount=0;
-  let loyaltyPoints = 0, loyaltyDiscount = 0, loyaltyLoadedForId = null;
+  let loyaltyPoints = 0, loyaltyDiscount = 0, loyaltyLoadedForId = null, loyaltyCustomDirty = false;
   const loyaltySection = root.querySelector("[data-checkout-loyalty]");
   const loyaltyCheckbox = root.querySelector("#checkout-use-loyalty");
   const loyaltyAvailable = root.querySelector("[data-loyalty-available]");
   const loyaltyText = root.querySelector("[data-loyalty-discount-text]");
-  const updateLoyaltyDiscount = () => {
+  const loyaltyCustomWrap = root.querySelector("[data-loyalty-custom-wrap]");
+  const loyaltyInput = root.querySelector("#checkout-loyalty-points");
+  const loyaltyNote = root.querySelector("[data-loyalty-note]");
+  const updateLoyaltyDiscount = (feeForOnlineCheck) => {
     const remainingProductSubtotal = Math.max(0, total - bundleDiscount - voucherDiscount);
-    if (loyaltyCheckbox?.checked && loyaltyPoints > 0 && remainingProductSubtotal > 0) {
-      const maxAllowed = Math.floor(total * 0.5);
-      loyaltyDiscount = Math.min(loyaltyPoints, maxAllowed, remainingProductSubtotal);
+    const maxPolicyPoints = Math.min(loyaltyPoints, Math.floor(total * 0.5), remainingProductSubtotal);
+    const isOnlinePay = paymentMethod.value !== "cod";
+    const feeVal = typeof feeForOnlineCheck === "number" ? feeForOnlineCheck : 0;
+    const maxOnlineSafePoints = isOnlinePay
+      ? Math.min(maxPolicyPoints, Math.max(0, remainingProductSubtotal + feeVal - 1000))
+      : maxPolicyPoints;
+    if (loyaltyCustomWrap) loyaltyCustomWrap.hidden = !(loyaltyCheckbox?.checked && maxPolicyPoints > 0);
+    if (loyaltyCheckbox?.checked && maxPolicyPoints > 0) {
+      if (loyaltyInput) {
+        loyaltyInput.max = String(maxPolicyPoints);
+        if (!loyaltyCustomDirty) loyaltyInput.value = String(maxOnlineSafePoints);
+      }
+      const rawEntered = loyaltyInput ? Number.parseInt(loyaltyInput.value, 10) : maxOnlineSafePoints;
+      const requested = Number.isFinite(rawEntered) && rawEntered >= 0 ? rawEntered : maxOnlineSafePoints;
+      loyaltyDiscount = Math.min(requested, maxPolicyPoints);
       if (loyaltyText) loyaltyText.textContent = "−" + formatPrice(loyaltyDiscount);
+      if (loyaltyNote) {
+        if (requested > maxPolicyPoints) {
+          loyaltyNote.textContent = `Tối đa ${new Intl.NumberFormat("vi-VN").format(maxPolicyPoints)} Xu cho đơn này (tối đa 50% tiền hàng và không trừ phí giao hàng).`;
+          loyaltyNote.hidden = false;
+        } else if (isOnlinePay && (remainingProductSubtotal + feeVal - loyaltyDiscount) < 1000) {
+          loyaltyNote.textContent = `Thanh toán trực tuyến yêu cầu tối thiểu 1.000 ₫ — giảm về tối đa ${new Intl.NumberFormat("vi-VN").format(maxOnlineSafePoints)} Xu hoặc chọn COD.`;
+          loyaltyNote.hidden = false;
+        } else {
+          loyaltyNote.textContent = "";
+          loyaltyNote.hidden = true;
+        }
+      }
     } else {
       loyaltyDiscount = 0;
       if (loyaltyText) loyaltyText.textContent = "−0 ₫";
+      if (loyaltyNote) { loyaltyNote.textContent = ""; loyaltyNote.hidden = true; }
     }
   };
-  let currentCheckoutFee = freeNationwide ? 0 : undefined;
+  let currentCheckoutFee = undefined;
   let currentNetProductTotal = total;
   let syncPaymentHelp = () => {};
+  const shippingHelpEl = root.querySelector("[data-checkout-shipping-help]");
   const updateShippingTotal = () => {
-    updateLoyaltyDiscount();
-    const fee = freeNationwide ? 0 : window.GAERUCheckout.shippingFee(shippingRates,form.elements.city.value);
+    const cityVal = String(form.elements.city.value || "").trim();
+    const fee = cityVal ? window.GAERUCheckout.shippingFee(shippingRates, cityVal) : undefined;
+    updateLoyaltyDiscount(fee);
     const netProductTotal = Math.max(0, total - bundleDiscount - voucherDiscount - loyaltyDiscount);
     currentCheckoutFee = fee;
     currentNetProductTotal = netProductTotal;
-    root.querySelector("[data-checkout-shipping]").textContent =
-      fee === undefined ? "Chưa tính phí" : formatPrice(fee);
+    const shipEl = root.querySelector("[data-checkout-shipping]");
+    if (shipEl) {
+      if (!cityVal) shipEl.textContent = "Tính sau khi chọn địa chỉ";
+      else if (fee === undefined) shipEl.textContent = "Chưa hỗ trợ tuyến này";
+      else if (fee === 0) shipEl.textContent = "Miễn phí (0 ₫)";
+      else shipEl.textContent = formatPrice(fee);
+    }
     const checkoutTotalEl = root.querySelector("[data-checkout-total]");
     if (checkoutTotalEl) {
-      checkoutTotalEl.innerHTML = fee === undefined
-        ? `<span class="vnd-amount">${escapeHtml(formatPrice(netProductTotal))}</span> + phí giao hàng`
-        : `<span class="vnd-amount">${escapeHtml(formatPrice(netProductTotal + fee))}</span>`;
+      if (!cityVal) {
+        checkoutTotalEl.innerHTML = `<span class="vnd-amount">${escapeHtml(formatPrice(netProductTotal))}</span> + phí giao hàng`;
+      } else if (fee === undefined) {
+        checkoutTotalEl.innerHTML = `Chưa hỗ trợ giao tới địa chỉ này`;
+      } else {
+        checkoutTotalEl.innerHTML = `<span class="vnd-amount">${escapeHtml(formatPrice(netProductTotal + fee))}</span>`;
+      }
+    }
+    if (shippingHelpEl) {
+      if (!cityVal) shippingHelpEl.textContent = "Phí giao hàng tính sau khi chọn địa chỉ giao hàng và điều kiện áp dụng tại thời điểm đặt đơn.";
+      else if (fee === undefined) shippingHelpEl.textContent = "Địa chỉ hiện chưa thuộc tuyến giao hàng đang phục vụ. Vui lòng chọn khu vực khác hoặc liên hệ GAERU.";
+      else if (fee === 0) shippingHelpEl.textContent = "Áp dụng miễn phí giao hàng cho tuyến đã chọn.";
+      else shippingHelpEl.textContent = "Phí giao hàng áp dụng cho tuyến đã chọn theo bảng phí của GAERU.";
     }
     syncPaymentHelp();
   };
@@ -1602,6 +1647,13 @@ async function renderCheckout() {
   document.addEventListener("gaeru:customer-updated", onLoyaltyCustomerUpdated);
   if (loyaltyCheckbox) {
     loyaltyCheckbox.addEventListener("change", () => {
+      loyaltyCustomDirty = false;
+      updateShippingTotal();
+    });
+  }
+  if (loyaltyInput) {
+    loyaltyInput.addEventListener("input", () => {
+      loyaltyCustomDirty = true;
       updateShippingTotal();
     });
   }
@@ -1673,7 +1725,7 @@ async function renderCheckout() {
   // bind paymentMethod change
   paymentMethod.addEventListener("change", () => {
     syncPaymentCards();
-    updatePaymentHelp();
+    updateShippingTotal();
   });
   syncPaymentCards();
   updatePaymentHelp();
