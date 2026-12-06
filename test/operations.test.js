@@ -18,7 +18,6 @@ function memoryClient({ quantity = 5, balances = [[mainId, 2], [otherId, 3]], le
     async query(sql, values = []) {
       state.statements.push({ sql, values });
       if (["BEGIN", "COMMIT", "ROLLBACK"].includes(sql) || sql.startsWith("SAVEPOINT ") || sql.startsWith("RELEASE SAVEPOINT ") || sql.startsWith("ROLLBACK TO SAVEPOINT ")) return { rows: [] };
-      if (sql.startsWith("SELECT COALESCE(is_test, false) AS is_test FROM orders")) return { rows: [{ is_test: false }] };
       if (sql.startsWith("SELECT v.id,v.sku")) return { rows: [{ id: values[0], sku: "K9-USB", variantName: "USB-C", productName: "GAERU K9", stockQuantity: state.quantity }] };
       if (sql.startsWith("SELECT id FROM warehouses WHERE code")) return { rows: [{ id: mainId }] };
       if (sql.startsWith("SELECT id,active FROM warehouses")) return { rows: [{ id: values[0], active: true }] };

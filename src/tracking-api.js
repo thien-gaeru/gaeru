@@ -264,7 +264,6 @@ async function getOrderTrackingDetails(pool, { orderNumber, challenge }) {
             return_completed_at, anonymized_at
      FROM orders
      WHERE UPPER(TRIM(order_number)) = UPPER(TRIM($1))
-       AND is_test IS FALSE
      LIMIT 1`,
     [cleanOrderNumber]
   );
@@ -530,7 +529,7 @@ function createTrackingApi(pool, config = {}) {
     try {
       res.set('Cache-Control', 'no-store');
       const orderRes = await pool.query(
-        'SELECT * FROM orders WHERE UPPER(TRIM(order_number)) = UPPER(TRIM($1)) AND is_test IS FALSE LIMIT 1',
+        'SELECT * FROM orders WHERE UPPER(TRIM(order_number)) = UPPER(TRIM($1)) LIMIT 1',
         [parsed.data.orderNumber]
       );
       const order = orderRes.rows[0];

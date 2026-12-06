@@ -180,25 +180,9 @@ async function reserveStock(client, { variantId, quantity, orderId, actor, wareh
 async function releaseOrderStock(client, { orderId, actor, reason } = {}) {
   const fallbackWarehouseId = arguments[1]?.fallbackWarehouseId || null;
   const releaseReason = typeof reason === "string" && reason.trim() ? reason.trim() : "Hoàn tồn khả dụng do hủy đơn";
-  let isTestOrder = false;
-  await client.query("SAVEPOINT sp_inv_release_test_flag");
-  try {
-    const ordFlag = await client.query("SELECT COALESCE(is_test, false) AS is_test FROM orders WHERE id=$1", [orderId]);
-    isTestOrder = Boolean(ordFlag.rows[0]?.is_test);
-    await client.query("RELEASE SAVEPOINT sp_inv_release_test_flag");
-  } catch (flagErr) {
-    await client.query("ROLLBACK TO SAVEPOINT sp_inv_release_test_flag");
-    if (flagErr?.code !== "42703") throw flagErr;
-  }
   const result = await client.query(
     "SELECT DISTINCT variant_id AS id FROM order_stock_allocations WHERE order_id=$1 AND released_at IS NULL ORDER BY variant_id", [orderId]
   );
-  if (isTestOrder) {
-    if (result.rows.length > 0) {
-      throw operationError("Đơn TEST đang có phân bổ kho thật chưa giải phóng; cần đối soát kho riêng trước khi xử lý.");
-    }
-    return;
-  }
   if (!result.rows.length) {
     const anyAllocation = await client.query("SELECT EXISTS (SELECT 1 FROM order_stock_allocations WHERE order_id=$1) AS allocated", [orderId]);
     if (anyAllocation.rows[0].allocated) return;

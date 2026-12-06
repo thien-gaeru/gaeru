@@ -11,7 +11,7 @@ function visibleSources(admin, config) {
     FROM misa_einvoice_retry_queue q JOIN orders o ON o.id=q.order_id WHERE q.status='failed'`);
   if (can('orders.read')) sources.push(`
     SELECT 2,'order:'||id,NULL::text,created_at,created_at,created_at,0,
-      'Đơn hàng chờ xác nhận',order_number,'orders','info' FROM orders WHERE status='pending' AND COALESCE(is_test,false)=false`, `
+      'Đơn hàng chờ xác nhận',order_number,'orders','info' FROM orders WHERE status='pending'`, `
     SELECT 3,'care:'||id,version::text,NULL::timestamptz,created_at,updated_at,0,
       'Hỗ trợ cần phản hồi',subject,'care','warning' FROM care_requests c
     WHERE status='submitted' OR (status='reviewing' AND

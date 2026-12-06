@@ -218,7 +218,7 @@ test('T10: Viettel Post and SPX waybill payloads explicitly include co-inspectio
   assert.match(spxBody.note, /G4 x2/);
 });
 
-test('T15: is_test orders are blocked on production, and on staging do not deduct stock, emit carrier waybill, send real email, or enter revenue', async (t) => {
+test('T15: isTest orders are permanently blocked across all environments while preserving shipping quote metadata and real order flow', async (t) => {
   const pool = await createMigratedPool(t);
   const wh = (await pool.query("SELECT id FROM warehouses WHERE code='MAIN' LIMIT 1")).rows[0]
     || (await pool.query("INSERT INTO warehouses(code,name,active) VALUES('MAIN','Kho chính',true) RETURNING id")).rows[0];
@@ -227,7 +227,7 @@ test('T15: is_test orders are blocked on production, and on staging do not deduc
   const variant = (await pool.query("INSERT INTO product_variants(product_id,sku,name,price_vnd,stock_quantity,active) VALUES($1,'K9TC2M','Chân Type C · Bộ 2 Micro',286300,10,true) RETURNING id", [prod.id])).rows[0];
   await pool.query("INSERT INTO warehouse_stock(warehouse_id,variant_id,quantity) VALUES($1,$2,10)", [wh.id, variant.id]);
 
-  // 1. Production mode MUST reject isTest: true with 403 (even if ALLOW_TEST_ORDERS were mistakenly set)
+  // 1. Production mode MUST reject isTest: true with 403 (even if legacy ALLOW_TEST_ORDERS were mistakenly set)
   const prodApp = createApp({
     pool,
     sessionStore: new session.MemoryStore(),
@@ -300,7 +300,21 @@ test('T15: is_test orders are blocked on production, and on staging do not deduc
   assert.equal(stageBlockedJson.code, 'TEST_ORDER_DISABLED');
   assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM orders')).rows[0].c), 0);
 
-  // 3. Normal order on staging/test DB records shipping quote metadata cleanly
+  // Wrong-type isTest payload MUST return 400 and create 0 orders
+  const badTypeRes = await fetch(stageBase + '/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: stageBase, 'X-CSRF-Token': stageTok, 'X-Idempotency-Key': 't15-key-badtype', Cookie: stageCookies },
+    body: JSON.stringify({
+      isTest: 'true',
+      customer: { name: 'QA Bad Type', email: 'qa-bad@example.com', phone: '0901234567', address: 'Xã Rạng Đông', city: 'Ninh Bình' },
+      paymentMethod: 'cod',
+      items: [{ variantId: variant.id, quantity: 1 }]
+    })
+  });
+  assert.equal(badTypeRes.status, 400);
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM orders')).rows[0].c), 0);
+
+  // 3. Normal order on staging/test DB records shipping quote metadata cleanly and processes email
   const createRes = await fetch(stageBase + '/api/orders', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: stageBase, 'X-CSRF-Token': stageTok, 'X-Idempotency-Key': 't15-key-real', Cookie: stageCookies },
@@ -314,28 +328,16 @@ test('T15: is_test orders are blocked on production, and on staging do not deduc
   assert.equal(createRes.status, 201, JSON.stringify(createJson));
   assert.match(createJson.order.orderNumber, /^GR-/);
 
-  const ordRow = (await pool.query('SELECT is_test, shipping_quote_snapshot, shipping_subsidy_vnd FROM orders WHERE id=$1', [createJson.order.id])).rows[0];
-  assert.equal(ordRow.is_test, false);
+  const ordRow = (await pool.query('SELECT carrier_shipping_fee_vnd, shipping_quote_snapshot, shipping_subsidy_vnd FROM orders WHERE id=$1', [createJson.order.id])).rows[0];
+  assert.equal(ordRow.carrier_shipping_fee_vnd, null);
+  assert.equal(ordRow.shipping_subsidy_vnd, 0);
   assert.equal(ordRow.shipping_quote_snapshot.routeCity, 'Ninh Bình');
   assert.equal(ordRow.shipping_quote_snapshot.customerFeeVnd, 0);
+  assert.equal(Number((await pool.query('SELECT stock_quantity FROM product_variants WHERE id=$1', [variant.id])).rows[0].stock_quantity), 8);
 
-  // 4. Historical TEST order row seeded in DB MUST skip email outbox unconditionally (even if ALLOW_TEST_ORDER_EMAILS was set) and block carrier waybill
-  const legacyTest = (await pool.query(
-    `INSERT INTO orders(order_number, customer_name, email, phone, address, city, payment_method, payment_status, status, subtotal_vnd, shipping_fee_vnd, total_vnd, is_test)
-     VALUES('TEST-LEGACY-01', 'Legacy QA', 'legacy-qa@example.com', '0901234567', 'Xã Rạng Đông', 'Ninh Bình', 'cod', 'pending', 'confirmed', 500000, 0, 500000, true)
-     RETURNING id`
-  )).rows[0];
-  await pool.query("INSERT INTO order_email_outbox(order_id, kind, status) VALUES($1, 'receipt', 'pending')", [legacyTest.id]);
   for (let i = 0; i < 4; i++) {
     const did = await processOrderEmail(pool, stageConfig, fakeMailer);
     if (!did) break;
   }
-  assert.equal(sentEmails.filter((m) => String(m.to).includes('legacy-qa@example.com')).length, 0, 'Historical TEST order must never send real email');
-  const outboxRows = (await pool.query('SELECT status FROM order_email_outbox WHERE order_id=$1', [legacyTest.id])).rows;
-  assert.ok(outboxRows.every((r) => r.status === 'skipped'));
-
-  await assert.rejects(
-    () => createWaybill(pool, stageConfig, { orderId: legacyTest.id, carrierId: 'viettel', actor: { username: 'admin' } }),
-    (err) => err.status === 409 && /Đơn TEST/.test(err.message)
-  );
+  assert.ok(sentEmails.some((m) => String(m.to).includes('real-stage@example.com')), 'Real order receipt email must be sent');
 });

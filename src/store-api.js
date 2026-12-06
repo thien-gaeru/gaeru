@@ -2463,7 +2463,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
                 c.phone_invalid_at AS "phoneInvalidAt", c.lock_reason AS "lockReason", c.locked_at AS "lockedAt", c.reg_email_failed_at AS "regEmailFailedAt", c.google_id AS "googleId",
                 COUNT(o.id)::int AS "orderCount", MAX(o.created_at) AS "lastOrderAt"
          FROM customers c
-         LEFT JOIN orders o ON (o.customer_id=c.id OR (o.customer_id IS NULL AND lower(o.email)=lower(c.email))) AND COALESCE(o.is_test, false) = false
+         LEFT JOIN orders o ON (o.customer_id=c.id OR (o.customer_id IS NULL AND lower(o.email)=lower(c.email)))
          WHERE ${where}${statusWhere}${verifiedWhere}
          GROUP BY c.id ORDER BY c.created_at DESC LIMIT $2 OFFSET $3`,
         [query, pageSize, (page - 1) * pageSize]
@@ -2515,7 +2515,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       const orders = await pool.query(
         `SELECT id, order_number AS "orderNumber", status, payment_method AS "paymentMethod",
                 payment_status AS "paymentStatus", total_vnd AS "totalVnd", created_at AS "createdAt"
-         FROM orders WHERE (customer_id=$2 OR (customer_id IS NULL AND lower(email) = lower($1))) AND COALESCE(is_test, false) = false ORDER BY created_at DESC LIMIT 50`, [customer.email,customer.id]
+         FROM orders WHERE (customer_id=$2 OR (customer_id IS NULL AND lower(email) = lower($1))) ORDER BY created_at DESC LIMIT 50`, [customer.email,customer.id]
       );
       res.json({ customer, orders: orders.rows });
     } catch (error) {
@@ -2570,7 +2570,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
         COUNT(*) FILTER (WHERE status NOT IN ('completed', 'cancelled'))::int AS "needsAction",
         COUNT(*) FILTER (WHERE payment_status = 'pending' AND status <> 'cancelled' AND return_completed_at IS NULL)::int AS "paymentPending"
-        FROM orders WHERE COALESCE(is_test, false) = false`),
+        FROM orders`),
       getSettings(pool, ["shipping_rates"]),
       getTrafficSummary(pool),
       pool.query(`SELECT COUNT(*)::int AS unread FROM shopping_chat_threads WHERE status <> 'closed' AND awaiting_admin = true`).catch(() => ({ rows: [{ unread: 0 }] })),
@@ -2882,10 +2882,9 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     if (orderScope !== 'real') {
       return res.status(400).json({ error: "Phạm vi loại đơn hàng không hợp lệ." });
     }
-    const orderScopeSql = 'COALESCE(o.is_test, false) = false';
     const filterValues = [status, search, paymentStatus, paymentMethod];
     const excludeReviews = checkoutAccounts && status !== 'payment_pending' && !search;
-    const where = `${orderScopeSql} AND ${excludeReviews ? "NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=o.id AND r.resolved_at IS NULL) AND " : ""}($1::text = '' OR o.status = $1
+    const where = `${excludeReviews ? "NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=o.id AND r.resolved_at IS NULL) AND " : ""}($1::text = '' OR o.status = $1
       OR ($1='ready_to_ship' AND o.status IN ('confirmed','processing') AND o.return_completed_at IS NULL)
       OR ($1='payment_pending' AND o.payment_status = 'pending' AND o.status <> 'cancelled' AND o.return_completed_at IS NULL)
       OR ($1='cancelled_or_returned' AND (o.status='cancelled' OR EXISTS(SELECT 1 FROM order_after_sales a WHERE a.order_id=o.id AND a.kind='return'))))
@@ -2908,7 +2907,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         o.email, o.phone, o.address, o.city, o.note, o.payment_method AS "paymentMethod",
         o.payment_status AS "paymentStatus", o.status, o.discount_vnd AS "discountVnd",o.voucher_code AS "voucherCode",o.subtotal_vnd AS "subtotalVnd",
         o.shipping_fee_vnd AS "shippingFeeVnd", o.total_vnd AS "totalVnd", o.created_at AS "createdAt",o.management_version AS version,o.return_completed_at AS "returnedAt",
-        COALESCE(o.is_test, false) AS "isTest", o.carrier_shipping_fee_vnd AS "carrierShippingFeeVnd",
+        o.carrier_shipping_fee_vnd AS "carrierShippingFeeVnd",
         COALESCE(o.shipping_subsidy_vnd, 0) AS "shippingSubsidyVnd", COALESCE(o.shipping_quote_snapshot, '{}'::jsonb) AS "shippingQuoteSnapshot",
         CASE WHEN o.return_completed_at IS NOT NULL THEN 'returned' WHEN EXISTS(SELECT 1 FROM order_after_sales a WHERE a.order_id=o.id AND a.kind='return' AND a.status NOT IN ('resolved','rejected')) THEN 'open' ELSE NULL END AS "returnStatus",
         p.provider AS "paymentProvider", p.status AS "paymentAttemptStatus", p.expires_at AS "paymentAttemptExpiresAt",
@@ -3003,7 +3002,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     }
     let overview;
     if (req.query.overview === '1') {
-      const overviewBaseWhere = `${orderScopeSql}${checkoutAccounts ? ' AND NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=o.id AND r.resolved_at IS NULL)' : ''}`;
+      const overviewBaseWhere = checkoutAccounts ? 'NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=o.id AND r.resolved_at IS NULL)' : 'TRUE';
       const counts = await pool.query(`SELECT CASE WHEN o.return_completed_at IS NOT NULL THEN 'returned' ELSE o.status END AS status, COUNT(*)::int AS total FROM orders o WHERE ${overviewBaseWhere} GROUP BY CASE WHEN o.return_completed_at IS NOT NULL THEN 'returned' ELSE o.status END`);
       overview = Object.fromEntries(counts.rows.map(row => [row.status, row.total]));
       const cancelledAndReturns=await pool.query(`SELECT count(*)::int AS total FROM orders o WHERE ${overviewBaseWhere} AND (o.status='cancelled' OR EXISTS(SELECT 1 FROM order_after_sales a WHERE a.order_id=o.id AND a.kind='return'))`);

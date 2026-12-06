@@ -146,8 +146,7 @@ function createInternalAiRouter(pool, config) {
           WHERE status = 'succeeded'
           GROUP BY order_id
         ) mr ON mr.order_id = o.id
-        WHERE COALESCE(o.is_test, false) = false
-          AND o.created_at >= NOW() - INTERVAL '1 day' * $1
+        WHERE o.created_at >= NOW() - INTERVAL '1 day' * $1
       `, [numDays])).rows[0] || orderStats;
     }
 
@@ -187,7 +186,7 @@ function createInternalAiRouter(pool, config) {
     }
     const lim = Math.max(1, Math.min(20, parseInt(limit || 5, 10)));
     const params = [];
-    const where = ['COALESCE(is_test, false) = false'];
+    const where = [];
 
     const escapeLike = (val) => String(val || '').replace(/[\\%_]/g, '\\$&');
     if (keyword) {
@@ -287,8 +286,7 @@ function createInternalAiRouter(pool, config) {
           s.updated_at AS "syncedAt"
         FROM orders o
         LEFT JOIN carrier_shipments s ON s.order_id = o.id AND s.status != 'cancelled'
-        WHERE COALESCE(o.is_test, false) = false
-          AND (o.status IN ('shipped', 'processing', 'confirmed') OR s.tracking_number IS NOT NULL)
+        WHERE (o.status IN ('shipped', 'processing', 'confirmed') OR s.tracking_number IS NOT NULL)
         ORDER BY o.created_at DESC
         LIMIT 5
       `)).rows;

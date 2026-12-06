@@ -384,8 +384,7 @@ async function reconcilePrepaidOrder(poolOrClient,{provider,orderNumber,amountVn
      o.payment_method AS "paymentMethod", o.subtotal_vnd AS "subtotalVnd",
      o.shipping_fee_vnd AS "shippingFeeVnd", o.discount_vnd AS "discountVnd",
      o.total_vnd AS "totalVnd", o.payment_status AS "paymentStatus",
-     o.return_completed_at AS "returnCompletedAt",
-     COALESCE(o.is_test, false) AS "isTest"
+     o.return_completed_at AS "returnCompletedAt"
     FROM payment_attempts p JOIN orders o ON o.id = p.order_id
     WHERE (p.transaction_ref = $1 OR replace(p.transaction_ref, '-', '') = replace($1, '-', '')) AND p.provider = $2
     FOR UPDATE OF p, o`,
@@ -399,16 +398,12 @@ async function reconcilePrepaidOrder(poolOrClient,{provider,orderNumber,amountVn
       payment_method AS "paymentMethod", subtotal_vnd AS "subtotalVnd",
       shipping_fee_vnd AS "shippingFeeVnd", discount_vnd AS "discountVnd",
       total_vnd AS "totalVnd", payment_status AS "paymentStatus",
-      return_completed_at AS "returnCompletedAt",
-      COALESCE(is_test, false) AS "isTest"
+      return_completed_at AS "returnCompletedAt"
      FROM orders WHERE (order_number = $1 OR replace(order_number, '-', '') = replace($1, '-', '')) FOR UPDATE`,
     [orderNumber]
    );
    const order=orderQuery.rows[0];
    if(!order||order.paymentMethod!==provider)return {code:'01',matched:false,message:'Order not found'};
-   if(order.isTest){
-    return {code:'09',matched:false,message:'Đơn TEST không được phép đối soát hoặc ghi nhận thanh toán thật.'};
-   }
    if((Boolean(actor?.role)&&(order.orderStatus==='cancelled'||order.returnCompletedAt))||order.returnCompletedAt){
     return {code:'09',matched:false,message:'Không thể đối soát thủ công cho đơn hàng đã hủy hoặc đã hoàn trả.'};
    }
@@ -426,9 +421,6 @@ async function reconcilePrepaidOrder(poolOrClient,{provider,orderNumber,amountVn
     [order.orderId,provider,orderNumber,order.totalVnd]
    );
    attempt={...order,...insertedAttempt.rows[0]};
-  }
-  if(attempt.isTest){
-   return {code:'09',matched:false,message:'Đơn TEST không được phép đối soát hoặc ghi nhận thanh toán thật.'};
   }
   if((Boolean(actor?.role)&&(attempt.orderStatus==='cancelled'||attempt.returnCompletedAt))||attempt.returnCompletedAt){
    return {code:'09',matched:false,message:'Không thể đối soát thủ công cho đơn hàng đã hủy hoặc đã hoàn trả.'};

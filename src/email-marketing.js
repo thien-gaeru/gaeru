@@ -67,7 +67,7 @@ async function audience(client, sources = ['subscribers']) {
     parts.push("SELECT lower(trim(s.email)) AS email FROM marketing_email_subscriptions s JOIN customers c ON lower(trim(c.email)) = lower(trim(s.email)) WHERE s.status = 'subscribed' AND s.confirmed_at IS NOT NULL AND c.active = true AND c.deleted_at IS NULL");
   }
   if (sources.includes('orders')) {
-    parts.push("SELECT lower(trim(s.email)) AS email FROM marketing_email_subscriptions s JOIN orders o ON lower(trim(o.email)) = lower(trim(s.email)) WHERE s.status = 'subscribed' AND s.confirmed_at IS NOT NULL AND COALESCE(o.is_test, false) = false");
+    parts.push("SELECT lower(trim(s.email)) AS email FROM marketing_email_subscriptions s JOIN orders o ON lower(trim(o.email)) = lower(trim(s.email)) WHERE s.status = 'subscribed' AND s.confirmed_at IS NOT NULL");
   }
   if (sources.includes('suppliers')) {
     parts.push("SELECT lower(trim(s.email)) AS email FROM marketing_email_subscriptions s JOIN suppliers sup ON lower(trim(sup.email)) = lower(trim(s.email)) WHERE s.status = 'subscribed' AND s.confirmed_at IS NOT NULL AND sup.active = true");

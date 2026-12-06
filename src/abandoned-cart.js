@@ -195,7 +195,6 @@ async function markCartRecovered(client, { orderId, email, customerId = null }) 
        AND EXISTS (
          SELECT 1 FROM orders o
          WHERE o.id = $1::uuid
-           AND COALESCE(o.is_test, false) = false
        )`,
     [orderId, normEmail, customerId]
   );
@@ -252,32 +251,20 @@ async function optOutAbandonedCart(pool, recoveryToken) {
 /**
  * List abandoned carts for admin panel with recovery metrics
  */
-async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null, view = 'operational' } = {}) {
+async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null } = {}) {
   const p = parseStrictPositiveInt(page, { defaultValue: 1, min: 1, max: 10000, message: 'Số trang giỏ hàng không hợp lệ.' });
   const offset = (p - 1) * pageSize;
-  const scopeView = view === 'reconciliation' ? 'reconciliation' : 'operational';
-  const legacyTestRecoveredPred = `(ac.status = 'recovered' AND o.is_test IS TRUE)`;
-  const viewPred = scopeView === 'reconciliation' ? legacyTestRecoveredPred : `NOT ${legacyTestRecoveredPred}`;
-  const whereParts = [viewPred];
-  const listParams = [pageSize, offset];
-  const countParams = [];
-  if (status) {
-    whereParts.push(`ac.status = $3`);
-    listParams.push(status);
-    countParams.push(status);
-  }
-  const whereClause = `WHERE ${whereParts.join(' AND ')}`;
-  const countWhereClause = status
-    ? `WHERE ${viewPred} AND ac.status = $1`
-    : `WHERE ${viewPred}`;
+  const whereClause = status ? 'WHERE ac.status = $3' : '';
+  const listParams = status ? [pageSize, offset, status] : [pageSize, offset];
+  const countWhereClause = status ? 'WHERE ac.status = $1' : '';
+  const countParams = status ? [status] : [];
 
   const rows = (await pool.query(
     `SELECT ac.id, ac.customer_id, ac.email, ac.customer_name, ac.phone,
             ac.items, ac.subtotal_vnd, (ac.recovery_consent AND ac.consent_confirmed_at IS NOT NULL) AS recovery_consent, ac.status,
             ac.reminder_count, ac.max_reminders, ac.last_reminded_at,
             ac.next_reminder_at, ac.recovered_at, ac.order_id, ac.version,
-            ac.created_at, ac.updated_at, o.order_number,
-            COALESCE(o.is_test, false) AS order_is_test
+            ac.created_at, ac.updated_at, o.order_number
      FROM abandoned_carts ac
      LEFT JOIN orders o ON o.id = ac.order_id
      ${whereClause}
@@ -289,24 +276,21 @@ async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null
   const filteredTotal = Number((await pool.query(
     `SELECT count(*)::int AS total
      FROM abandoned_carts ac
-     LEFT JOIN orders o ON o.id = ac.order_id
      ${countWhereClause}`,
     countParams
   )).rows[0]?.total || 0);
 
   const summary = (await pool.query(
     `SELECT
-       count(*) FILTER (WHERE NOT ${legacyTestRecoveredPred})::int AS total_count,
+       count(*)::int AS total_count,
        count(*) FILTER (WHERE ac.status = 'abandoned')::int AS abandoned_count,
        count(*) FILTER (WHERE ac.status = 'recovering')::int AS recovering_count,
-       count(*) FILTER (WHERE ac.status = 'recovered' AND COALESCE(o.is_test, false) = false)::int AS recovered_count,
-       count(*) FILTER (WHERE ${legacyTestRecoveredPred})::int AS legacy_test_recovered_count,
+       count(*) FILTER (WHERE ac.status = 'recovered')::int AS recovered_count,
        count(*) FILTER (WHERE ac.status = 'expired')::int AS expired_count,
        count(*) FILTER (WHERE ac.status = 'opted_out')::int AS opted_out_count,
-       COALESCE(sum(ac.subtotal_vnd) FILTER (WHERE ac.status = 'recovered' AND COALESCE(o.is_test, false) = false), 0)::bigint AS recovered_revenue_vnd,
-       COALESCE(sum(ac.subtotal_vnd) FILTER (WHERE NOT ${legacyTestRecoveredPred}), 0)::bigint AS total_potential_revenue_vnd
-     FROM abandoned_carts ac
-     LEFT JOIN orders o ON o.id = ac.order_id`
+       COALESCE(sum(ac.subtotal_vnd) FILTER (WHERE ac.status = 'recovered'), 0)::bigint AS recovered_revenue_vnd,
+       COALESCE(sum(ac.subtotal_vnd), 0)::bigint AS total_potential_revenue_vnd
+     FROM abandoned_carts ac`
   )).rows[0];
 
   const totalAll = Number(summary.total_count || 0);
@@ -315,7 +299,6 @@ async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null
 
   return {
     carts: rows,
-    view: scopeView,
     summary: {
       ...summary,
       recoveryRate
@@ -351,11 +334,10 @@ async function sendRecoveryEmail(pool, config, cart, mailer, stageOverride = nul
     return { success: false, reason: 'Khách hàng đã hủy nhận email.' };
   }
 
-  // Safeguard 2: Check if customer already placed a real (non-TEST) order (by email or customer_id)
+  // Safeguard 2: Check if customer already placed an order (by email or customer_id)
   const ordered = (await pool.query(
     `SELECT id, order_number FROM orders
      WHERE (lower(trim(email)) = $1 OR ($3::uuid IS NOT NULL AND customer_id = $3))
-       AND COALESCE(is_test, false) = false
        AND status <> 'cancelled'
        AND created_at >= $2
      LIMIT 1`,

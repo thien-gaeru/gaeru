@@ -379,17 +379,10 @@ function buildBlockingOrderExistsSql(customerRef = '$1', orderAlias = 'o') {
   return `EXISTS (
     SELECT 1 FROM orders ${orderAlias}
     WHERE ${orderAlias}.customer_id = ${customerRef} AND (
-      (${orderAlias}.is_test IS FALSE AND (
-        ${orderAlias}.status = 'shipped'
-        OR (${orderAlias}.status IN ('pending', 'confirmed', 'processing') AND (
-          ${orderAlias}.payment_status = 'paid'
-          OR EXISTS (SELECT 1 FROM sales_receipts sr WHERE sr.order_id = ${orderAlias}.id)
-        ))
-      ))
-      OR (${orderAlias}.is_test IS TRUE AND (
+      ${orderAlias}.status = 'shipped'
+      OR (${orderAlias}.status IN ('pending', 'confirmed', 'processing') AND (
         ${orderAlias}.payment_status = 'paid'
         OR EXISTS (SELECT 1 FROM sales_receipts sr WHERE sr.order_id = ${orderAlias}.id)
-        OR EXISTS (SELECT 1 FROM order_stock_allocations osa WHERE osa.order_id = ${orderAlias}.id AND osa.released_at IS NULL)
       ))
       OR EXISTS (
         SELECT 1 FROM payment_attempts pa

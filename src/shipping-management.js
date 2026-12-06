@@ -207,7 +207,7 @@ async function getOrderForFulfillment(client, orderId) {
             o.phone, o.email, o.address, o.city, o.note, o.status,
             o.payment_method AS "paymentMethod", o.payment_status AS "paymentStatus",
             o.subtotal_vnd AS "subtotalVnd", o.discount_vnd AS "discountVnd", o.shipping_fee_vnd AS "shippingFeeVnd",
-            o.total_vnd AS "totalVnd", COALESCE(o.is_test, false) AS "isTest",
+            o.total_vnd AS "totalVnd",
             s.carrier_id AS "selectedCarrierId", s.carrier_name AS "selectedCarrierName"
      FROM orders o
      LEFT JOIN order_shipping_selection s ON s.order_id = o.id
@@ -231,9 +231,6 @@ async function createWaybill(pool, config, { orderId, carrierId, autoShip = fals
   const prepared = await withTransaction(pool, async client => {
     const order = await getOrderForFulfillment(client, orderId);
 
-    if (order.isTest) {
-      throw fail('Đơn TEST không được phép tạo vận đơn hãng thật.', 409);
-    }
     if (order.status === 'cancelled') {
       throw fail('Không thể tạo vận đơn cho đơn hàng đã hủy.', 409);
     }
@@ -326,7 +323,6 @@ async function createWaybill(pool, config, { orderId, carrierId, autoShip = fals
     await pool.query("UPDATE carrier_shipment_attempts SET provider_result=$2,updated_at=now() WHERE id=$1 AND status='sending'",[attemptId,JSON.stringify(waybillResult)]);
     return await withTransaction(pool,async client=>{
       const currentOrder=await getOrderForFulfillment(client,orderId);
-      if (currentOrder.isTest) throw fail('Đơn TEST không được phép hoàn tất vận đơn hãng thật.',409);
       if (JSON.stringify(currentOrder)!==JSON.stringify(order)) throw fail('Đơn hàng vừa thay đổi trong khi hãng xử lý. Cần đối soát vận đơn.',409);
       const attempt=(await client.query("SELECT id FROM carrier_shipment_attempts WHERE id=$1 AND status='sending' FOR UPDATE",[attemptId])).rows[0];
       if(!attempt) throw fail('Yêu cầu vận đơn không còn ở trạng thái chờ xác nhận.',409);
