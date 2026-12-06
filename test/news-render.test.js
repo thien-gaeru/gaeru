@@ -52,6 +52,11 @@ test('edited guides render matching, accessible sections on the server and brows
  assert.match(reader.render({...post,slug:'thu-am-podcast-phong-van-hai-nguoi-can-bang-am-luong'},''),/<figcaption>Ảnh sản phẩm: <a href="\/san-pham\/gaeru-m3">GAERU M3<\/a><\/figcaption>/);
  assert.equal(reader.isGuide({...post,slug:'phan-biet-cac-loai-chan-cam-micro-va-cach-chon-khi-mua-hang'}),true);
  assert.match(reader.render({...post,slug:'phan-biet-cac-loai-chan-cam-micro-va-cach-chon-khi-mua-hang'},''),/<figcaption>Ảnh sản phẩm: <a href="\/san-pham\/gaeru-k9">GAERU K9<\/a> · <a href="\/san-pham\/gaeru-m3">GAERU M3<\/a> · <a href="\/san-pham\/gaeru-g1-ultra">GAERU G1 ULTRA<\/a><\/figcaption>/);
+ const figHtml=reader.render({...post,slug:'phan-biet-cac-loai-chan-cam-micro-va-cach-chon-khi-mua-hang',body:'## Minh họa\n\n![4 mặt chân Type-C](/assets/news/guides-20261206/chan-cam-type-c-4-mat.webp)\n\n![Blocked](https://evil.example/x.png)\n\n![Blocked2](/assets/news/../secret.webp)'},'');
+ const figDoc=parseHTML('<html><body>'+figHtml+'</body></html>').document;
+ assert.equal(figDoc.querySelectorAll('.guide-figure img').length,1);
+ assert.equal(figDoc.querySelector('.guide-figure source[type="image/avif"]').getAttribute('srcset'),'/assets/news/guides-20261206/chan-cam-type-c-4-mat.avif');
+ assert.equal(figDoc.querySelector('.guide-figure figcaption').textContent,'4 mặt chân Type-C');
  assert.equal(reader.isGuide({...post,slug:'other-news'}),false);
  assert.equal(reader.isGuide({...post,body:'Chữ thông thường.'}),false);
 });

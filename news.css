@@ -109,6 +109,10 @@
 .guide-copy li::marker{color:#08604d;font-weight:650}
 .guide-copy a{color:#006252;text-decoration:underline;text-underline-offset:.17em}
 .guide-copy a:hover{color:#003b34}
+.guide-figure{margin:1.1em 0 1.55em}
+.guide-figure picture{display:block}
+.guide-figure img{display:block;width:100%;height:auto;aspect-ratio:3/2;object-fit:contain;border-radius:14px;border:1px solid #d4dede;background:#f2f4f5}
+.guide-figure figcaption{margin:8px 0 0;color:#53636a;font-size:.84rem;line-height:1.45}
 .guide-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:.94em;line-height:1.55;margin:1.2em 0 1.45em}
 .guide-table th,.guide-table td{text-align:start;vertical-align:top;border-bottom:1px solid #d4dede;padding:12px;overflow-wrap:anywhere}
 .guide-table thead th{color:#205046;background:#eaf1ef;border-top:1px solid #cfdbd7}

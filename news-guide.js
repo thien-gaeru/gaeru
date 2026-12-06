@@ -36,6 +36,21 @@
     }
   }
 
+  function safeImageSrc(src) {
+    if (typeof src !== 'string' || /[\s\\\u0000-\u001f\u007f]/.test(src) || src.includes('..')) return false;
+    return /^\/assets\/news\/[a-zA-Z0-9._/-]+\.(?:webp|avif|png|jpe?g)$/.test(src) ||
+      /^\/api\/news-images\/[0-9a-f-]{36}(?:\?v=[a-zA-Z0-9-]+)?$/.test(src);
+  }
+
+  function figureMarkup(alt, src) {
+    const cleanAlt = alt.trim();
+    const img = '<img src="' + escape(src) + '" alt="' + escape(cleanAlt) + '" width="1200" height="800" loading="lazy" decoding="async">';
+    const media = /^\/assets\/news\/.+\.webp$/.test(src)
+      ? '<picture><source type="image/avif" srcset="' + escape(src.slice(0, -5) + '.avif') + '">' + img + '</picture>'
+      : img;
+    return '<figure class="guide-figure">' + media + '<figcaption>' + escape(cleanAlt) + '</figcaption></figure>';
+  }
+
   // This small format treats all article text as text, including unrecognised markup.
   function inline(text) {
     return String(text).split(/(\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^\s()]+\))/g).map((part, index) => {
@@ -78,6 +93,10 @@
         return '<h2 id="' + id + '">' + inline(lastHeading) + '</h2>';
       }
       if (lines.length === 1 && lines[0].startsWith('### ')) return '<h3>' + inline(lines[0].slice(4)) + '</h3>';
+      if (lines.length === 1) {
+        const fig = /^!\[([^\]\n]+)\]\(([^\s()]+)\)$/.exec(lines[0]);
+        if (fig && safeImageSrc(fig[2])) return figureMarkup(fig[1], fig[2]);
+      }
       if (lines.every(line => line.startsWith('- '))) {
         return '<ul>' + lines.map(line => '<li>' + inline(line.slice(2)) + '</li>').join('') + '</ul>';
       }
