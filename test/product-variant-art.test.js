@@ -84,3 +84,21 @@ test('each selected option image and combination image is shown once with its ow
  product.optionGroups[0].images={'1 Micro':'javascript:alert(1)'};
  variant.imageUrl='';assert.equal(ctx.variantOptionImageMarkup(product,variant),'');
 });
+
+test('responsive artwork escapes DOM-provided srcsets before they reach card or description HTML',()=>{
+ const key='/assets/products/fixture.webp',payload='/image.webp" onerror="alert(1)" data-injected="yes<svg/onload=alert(2)>',avif='/image.avif" onload="alert(3)';
+ const data={[key]:[{url:payload,avifUrl:avif,width:480,sourceWidth:800}]};
+ const context={window:{document:{getElementById:()=>({textContent:JSON.stringify(data)})}}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../product-art'),'utf8'),context);
+ const browserArt=context.window.GAERUProductArtwork;
+ for(const hero of [false,true,'thumb']){
+  const markup=browserArt.picture('<img '+browserArt.attributes(key,hero)+' src="/fixture.webp">',key,hero),doc=parseHTML(markup).document;
+  assert.equal(doc.querySelectorAll('img').length,1);assert.equal(doc.querySelectorAll('source').length,1);
+  assert.equal(doc.querySelectorAll('[onerror],[onload],[data-injected],svg').length,0);
+  assert.ok(doc.querySelector('img').getAttribute('srcset').includes(payload+'?format=webp'));
+  assert.ok(doc.querySelector('source').getAttribute('srcset').includes(avif));
+ }
+ const normal='/api/catalog-images/00000000-0000-4000-8000-000000000001?v=fixture';
+ const doc=parseHTML('<img '+art.attributes(normal,'thumb')+'>').document;
+ assert.ok(doc.querySelector('img').getAttribute('srcset').includes('?v=fixture&w=160&format=webp'));
+});

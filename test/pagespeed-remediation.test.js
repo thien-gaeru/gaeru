@@ -132,7 +132,8 @@ test('PageSpeed Post-Fix II: footer-chat-link disables color transitions, 160w t
 
   const art = require('../product-art');
   const thumbHtml = art.picture('<img src="/api/catalog-images/11111111-1111-4111-8111-111111111111?v=webp-20261025">', '/api/catalog-images/11111111-1111-4111-8111-111111111111?v=webp-20261025', 'thumb');
-  assert.match(thumbHtml, /\?v=webp-20261025&w=160&format=avif 160w/);
+  assert.match(thumbHtml, /\?v=webp-20261025&amp;w=160&amp;format=avif 160w/);
+  assert.match(parseHTML(thumbHtml).document.querySelector('source').getAttribute('srcset'), /\?v=webp-20261025&w=160&format=avif 160w/);
 
   const newsSrc = fs.readFileSync(path.join(ROOT, 'news.js'), 'utf8');
   assert.match(newsSrc, /lazy:!eager&&i>=3/);
