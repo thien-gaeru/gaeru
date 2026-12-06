@@ -1529,7 +1529,7 @@ async function renderCheckout() {
   const PAYMENT_CARD_META = {
     cod: {
       title: "Thanh toán khi nhận hàng (COD)",
-      sub: "Kiểm tra sản phẩm và thanh toán tiền mặt khi nhận hàng",
+      sub: "Đồng kiểm ngoại quan (không cắm thử) và thanh toán tiền mặt khi nhận hàng — hỗ trợ đổi/trả 7 ngày nếu lỗi hoặc giao sai",
       badge: "",
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7h13v10H2z"/><path d="M15 10h4l3 3v4h-7z"/><circle cx="6.5" cy="18" r="2"/><circle cx="18.5" cy="18" r="2"/></svg>'
     },

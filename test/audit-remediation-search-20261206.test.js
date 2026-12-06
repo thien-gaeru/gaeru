@@ -387,3 +387,55 @@ test('SRCH-03 (DOM): rendered links carry unique compatible SKU, respect OOS/amb
   assert.equal(xssLink.getAttribute('onclick'), null, 'Href attribute must not break out into onclick handler');
   assert.equal(xssLink.getAttribute('href'), '/san-pham/gaeru-xss?sku=' + encodeURIComponent('XSS" onclick="alert(1)'));
 });
+
+test('SRCH-03 (Real 10-SKU K9 UX): K9 Type-C 2 mic / Lightning 2 mic / Type-C + Lightning resolve directly, ambiguous stays Chọn phiên bản, and long description uses short cardSummary', async () => {
+  const fullK9Catalog = [{
+    slug: 'gaeru-k9',
+    name: 'GAERU K9',
+    category: 'audio',
+    cardSummary: 'Micro cài áo không dây ~7g, lọc ồn DSP, tùy chọn bộ 1 hoặc 2 micro.',
+    description: 'Đoạn mô tả cực dài '.repeat(220),
+    variants: [
+      { sku: 'K9IP1M', name: 'Chân Lightning · Bộ 1 Micro', priceVnd: 202300, active: true, stockQuantity: 10, options: { 'Loại Chân Cắm': 'Chân Lightning', 'Lựa chọn': 'Bộ 1 Micro' } },
+      { sku: 'K9IP2M', name: 'Chân Lightning · Bộ 2 Micro', priceVnd: 255000, active: true, stockQuantity: 10, options: { 'Loại Chân Cắm': 'Chân Lightning', 'Lựa chọn': 'Bộ 2 Micro' } },
+      { sku: 'K9TC1M', name: 'Chân Type C · Bộ 1 Micro', priceVnd: 202300, active: true, stockQuantity: 10, options: { 'Loại Chân Cắm': 'Chân Type C', 'Lựa chọn': 'Bộ 1 Micro' } },
+      { sku: 'K9TC2M', name: 'Chân Type C · Bộ 2 Micro', priceVnd: 255000, active: true, stockQuantity: 10, options: { 'Loại Chân Cắm': 'Chân Type C', 'Lựa chọn': 'Bộ 2 Micro' } },
+      { sku: 'K9TC2M-G4', name: 'Chân Type C + Chuyển Lightning · Bộ 2 Micro', priceVnd: 299000, active: true, stockQuantity: 10, options: { 'Loại Chân Cắm': 'Chân Type C + Chuyển Lightning', 'Lựa chọn': 'Bộ 2 Micro' } },
+      { sku: 'K9TC2M-G5', name: 'Chân Type C + Chuyển Micro USB · Bộ 2 Micro', priceVnd: 299000, active: true, stockQuantity: 10, options: { 'Loại Chân Cắm': 'Chân Type C + Chuyển Micro USB', 'Lựa chọn': 'Bộ 2 Micro' } },
+      { sku: 'K9TC2M-G6', name: 'Chân Type C + Chuyển USB · Bộ 2 Micro', priceVnd: 299000, active: true, stockQuantity: 10, options: { 'Loại Chân Cắm': 'Chân Type C + Chuyển USB', 'Lựa chọn': 'Bộ 2 Micro' } }
+    ]
+  }];
+
+  const f = createShellUiFixture(async () => ({ ok: true, json: async () => ({ products: [], articles: [] }) }), fullK9Catalog);
+
+  // 1. "K9 Type-C 2 mic" -> uniquely links to K9TC2M with price & stock status
+  f.type('K9 Type-C 2 mic');
+  await f.tick(100);
+  let link = f.document.querySelector('#search-results a.search-result');
+  assert.equal(link.getAttribute('href'), '/san-pham/gaeru-k9?sku=K9TC2M');
+  assert.match(link.textContent, /K9TC2M/);
+  assert.match(link.textContent, /255\.000/);
+  assert.match(link.textContent, /Còn hàng/);
+
+  // 2. "K9 Lightning 2 mic" -> uniquely links to K9IP2M
+  f.type('K9 Lightning 2 mic');
+  await f.tick(100);
+  link = f.document.querySelector('#search-results a.search-result');
+  assert.equal(link.getAttribute('href'), '/san-pham/gaeru-k9?sku=K9IP2M');
+
+  // 3. "K9 Type-C chuyển Lightning 2 mic" -> uniquely links to adapter combo K9TC2M-G4
+  f.type('K9 Type-C chuyển Lightning 2 mic');
+  await f.tick(100);
+  link = f.document.querySelector('#search-results a.search-result');
+  assert.equal(link.getAttribute('href'), '/san-pham/gaeru-k9?sku=K9TC2M-G4');
+
+  // 4. Ambiguous "K9" (no attributes) -> product-level URL, "Chọn phiên bản", and concise cardSummary (NEVER 3000-char description)
+  f.type('GAERU K9');
+  await f.tick(100);
+  link = f.document.querySelector('#search-results a.search-result');
+  assert.equal(link.getAttribute('href'), '/san-pham/gaeru-k9');
+  const smallText = link.querySelector('small').textContent;
+  assert.match(smallText, /^Chọn phiên bản/);
+  assert.ok(smallText.length < 200, `Expected concise summary (<200 chars), got ${smallText.length}`);
+  assert.doesNotMatch(smallText, /Đoạn mô tả cực dài/);
+});

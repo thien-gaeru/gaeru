@@ -868,6 +868,7 @@ function inspectCatalogSearch(catalog, query) {
 
   const requestedPorts = tokens.filter((token) => shellSearchPortTokens.has(token));
   const hasHardVariantConstraint = requestedPorts.length > 0 || requiredMicCount !== null;
+  const wantsAdapterVariant = /\b(?:chuyen|adapter)\b/.test(needle) || requestedPorts.length > 1;
   const freeConstraintTokens = tokens.filter((t) => {
     if (shellSearchPortTokens.has(t)) return false;
     if (requiredMicCount !== null && (t === "bo" || t === String(requiredMicCount) || t === "micro")) return false;
@@ -904,8 +905,12 @@ function inspectCatalogSearch(catalog, query) {
           .sort((a, b) => compareVariantCompatibility(a, b, requestedPorts[0] || ""));
         if (matchedMetas.length > 0) {
           matches = true;
-          matchedVariantsBySlug.set(product.slug, matchedMetas.map((m) => m.variant));
-          bestVariantBySlug.set(product.slug, matchedMetas[0].variant);
+          const pureNativeExact = !wantsAdapterVariant && requestedPorts.length === 1 && requiredMicCount !== null
+            ? matchedMetas.filter((m) => m.nativePorts.includes(requestedPorts[0]) && m.adapterPorts.length === 0)
+            : [];
+          const resolvedMetas = pureNativeExact.length === 1 ? pureNativeExact : matchedMetas;
+          matchedVariantsBySlug.set(product.slug, resolvedMetas.map((m) => m.variant));
+          bestVariantBySlug.set(product.slug, resolvedMetas[0].variant);
         }
       } else if (!requestedPorts.length && requiredMicCount !== null) {
         // Without variant metadata, never assert port compatibility; only match unambiguous product-level mic kits
@@ -1015,6 +1020,24 @@ function cancelShellSearch() {
   }
 }
 
+function shortSearchSummary(product) {
+  const raw = String(product?.cardSummary || product?.desc || product?.description || '')
+    .replace(/\*\*|__/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return raw.length > 140 ? raw.slice(0, 137).trimEnd() + '…' : raw;
+}
+
+function formatSearchVnd(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  try {
+    return new Intl.NumberFormat('vi-VN').format(n) + ' ₫';
+  } catch (_) {
+    return n + ' ₫';
+  }
+}
+
 function renderSearchResultRows(matches, articles = [], isSemantic = false, inspection = null) {
   let html = '';
   const variantNotesBySlug = inspection?.variantNotesBySlug;
@@ -1039,15 +1062,26 @@ function renderSearchResultRows(matches, articles = [], isSemantic = false, insp
         match.variant.inStock === false ||
         (match.variant.stockQuantity != null && Number(match.variant.stockQuantity) <= 0)
       );
-      const oosLabel = isOos && !/hết hàng/i.test(String(note || '')) ? 'Tạm hết hàng' : '';
+      const stockLabel = match
+        ? (isOos
+            ? (!/hết hàng/i.test(String(note || '')) ? 'Tạm hết hàng' : '')
+            : (match.variant.stockQuantity != null || match.variant.inStock === true ? 'Còn hàng' : ''))
+        : '';
+      const priceLabel = match ? formatSearchVnd(match.variant.effectivePriceVnd ?? match.variant.priceVnd) : '';
+      const hasMultipleVariants = (inspection?.matchedVariantsBySlug?.get?.(product.slug)?.length || 0) > 1
+        || (Array.isArray(product.variants) && product.variants.filter((v) => v.active !== false).length > 1);
+      const fallbackSummary = note || shortSearchSummary(product);
       const subtitle = match
         ? [
             (match.kind === 'exact' ? 'SKU ' : 'Phiên bản phù hợp · ') + match.variant.sku,
             match.variant.name || '',
-            note || '',
-            oosLabel
+            priceLabel,
+            stockLabel,
+            note || ''
           ].filter(Boolean).join(' · ')
-        : (note || product.desc || product.description || '');
+        : (hasMultipleVariants && !/^Chọn phiên bản/i.test(fallbackSummary)
+            ? ['Chọn phiên bản', fallbackSummary].filter(Boolean).join(' · ')
+            : fallbackSummary);
       const href = searchProductHref(product, inspection);
       return (
         '<a class="search-result" href="' + escapeShellHtml(href) + '">' +
@@ -1064,7 +1098,7 @@ function renderSearchResultRows(matches, articles = [], isSemantic = false, insp
       return (
         '<a class="search-result" href="' + escapeShellHtml(href) + '">' +
           (product.imageUrl ? '<img src="' + escapeShellHtml(product.imageUrl) + '" alt="" width="62" height="56" loading="lazy" decoding="async">' : '') +
-          '<span><strong>' + escapeShellHtml(product.name) + '</strong><small>' + escapeShellHtml(product.desc || product.description || '') + '</small></span>' +
+          '<span><strong>' + escapeShellHtml(product.name) + '</strong><small>' + escapeShellHtml(shortSearchSummary(product)) + '</small></span>' +
           '<b aria-hidden="true">›</b>' +
         '</a>'
       );
