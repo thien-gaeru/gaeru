@@ -87,6 +87,7 @@ test('P0-1: HTML web knowledge excludes account/interactive pages, strips CTA ch
   const pages = loadWebPagesIndex();
   assert.ok(pages.length > 0);
   assert.ok(!pages.some(p => p.file === 'account.html'), 'account.html must never be indexed');
+  assert.ok(!pages.some(p => p.file.startsWith('guide-')), 'legacy guide HTML must not override currently rendered product guides');
   for (const p of pages) {
     assert.ok(!p.content.includes('Xem hướng dẫn sản phẩm khác ↗'), `${p.file} leaked CTA button`);
     assert.ok(!p.content.includes('Chọn phiên bản Hướng dẫn sử dụng ↗'), `${p.file} leaked CTA link`);
@@ -112,7 +113,7 @@ test('P0-2: Screenshot bugs fixed (guide on M3, meta-complaints, thanks false-po
   assert.ok(guideM3.answer.includes('GAERU M3'));
   assert.ok(guideM3.answer.includes('/huong-dan/gaeru-m3'));
   assert.ok(!guideM3.answer.includes('Xem hướng dẫn sản phẩm khác ↗'));
-  assert.ok(guideM3.answer.includes('Open Camera') || guideM3.answer.includes('Camera cài sẵn'));
+  assert.match(guideM3.answer, /quyền micro|nguồn micro ngoài/i);
 
   // 2. Generic "hướng dẫn sử dụng" lists clean product guide links without UI chrome
   const guideGen = await generateGaeruAiResponse({ question: 'hướng dẫn sử dụng', catalog: FULL_CATALOG });
@@ -136,22 +137,22 @@ test('P0-2: Screenshot bugs fixed (guide on M3, meta-complaints, thanks false-po
   assert.equal(Boolean(vatRes.isFallback), false);
   assert.match(vatRes.answer, /không hỗ trợ xuất hóa đơn VAT/i);
 
-  // 6. User directive #2 + official GAERU Android insert: K9 explains OTG, Samsung USB Debugging, and third-party camera apps (TikTok/CapCut/Ulike/WutaCam/B612/Open Camera)
+  // 6. Android advice is conditional on the actual device and does not require USB debugging.
   const k9Res = await generateGaeruAiResponse({ question: 'k9', catalog: FULL_CATALOG });
   assert.ok(!k9Res.answer.includes('Plug & Play, không cần app/Bluetooth'));
-  assert.match(k9Res.answer, /OPPO|Realme|Redmi/i);
-  assert.match(k9Res.answer, /Gỡ lỗi USB/i);
-  assert.match(k9Res.answer, /Ulike|WutaCam|B612|Open Camera/i);
+  assert.match(k9Res.answer, /USB audio/i);
+  assert.match(k9Res.answer, /Không cần bật Gỡ lỗi USB/i);
+  assert.match(k9Res.answer, /nhà sản xuất/i);
 
-  // 6b. Official GAERU sheet: Samsung A/M series + non-OTG Android need Gỡ lỗi USB & third-party camera apps
+  // 6b. A Samsung camera problem must lead to permissions/input checks rather than a brand-wide claim.
   const samsungARes = await generateGaeruAiResponse({ question: 'Samsung A55 quay bằng cam thường không nhận mic ngoài', catalog: FULL_CATALOG });
-  assert.match(samsungARes.answer, /Gỡ lỗi USB/i);
-  assert.match(samsungARes.answer, /dòng A|dòng M/i);
-  assert.match(samsungARes.answer, /Ulike|WutaCam|B612/i);
+  assert.match(samsungARes.answer, /Không cần bật Gỡ lỗi USB/i);
+  assert.match(samsungARes.answer, /quyền micro/i);
+  assert.doesNotMatch(samsungARes.answer, /Samsung.*cần.*(?:Gỡ lỗi USB|gỡ lỗi usb)/i);
 
   const guideK9Res = await generateGaeruAiResponse({ question: 'cách dùng k9', catalog: FULL_CATALOG });
-  assert.match(guideK9Res.answer, /Gỡ lỗi USB/i);
-  assert.match(guideK9Res.answer, /Ulike|WutaCam|B612/i);
+  assert.match(guideK9Res.answer, /Không cần bật Gỡ lỗi USB/i);
+  assert.match(guideK9Res.answer, /quyền micro/i);
   assert.ok(guideK9Res.answer.includes('082 919 1080'));
 
   // 7. Hotline & store address never leak account.html password reset form
@@ -230,8 +231,9 @@ test('P0-3: Hardware guides, policy alignment (7-day 1:1, COD inspection, region
   // Quick-reply chip "Hướng dẫn kết nối thiết bị" on M3 & K9 product pages gives full connection guide
   const chipConnectM3 = await generateGaeruAiResponse({ thread: m3Thread, question: 'Hướng dẫn kết nối thiết bị', catalog: FULL_CATALOG });
   assert.ok(chipConnectM3.answer.includes('iOS 18+'));
-  assert.ok(chipConnectM3.answer.includes('Kết nối OTG'));
-  assert.ok(chipConnectM3.answer.includes('Open Camera'));
+  assert.ok(chipConnectM3.answer.includes('OTG'));
+  assert.ok(chipConnectM3.answer.includes('nhà sản xuất'));
+  assert.ok(chipConnectM3.answer.includes('nguồn micro ngoài'));
 
   const chipVersionK9 = await generateGaeruAiResponse({ thread: k9Thread, question: 'Tư vấn chọn phiên bản phù hợp', catalog: FULL_CATALOG });
   assert.ok(chipVersionK9.answer.includes('Bộ 1 Micro'));
@@ -265,7 +267,7 @@ test('P1: Multi-turn follow-up, missing brands (Google/LG/Readme), typo K9, anti
 
   const readmeRes = await generateGaeruAiResponse({ question: 'điện thoại readme có cần tải app không', catalog: FULL_CATALOG });
   assert.ok(readmeRes.answer.includes('Xiaomi / Redmi'));
-  assert.ok(readmeRes.answer.includes('Open Camera'));
+  assert.ok(readmeRes.answer.includes('quyền micro'));
 
   // Typo rescue: "mic ki gia bao nhieu" -> GAERU K9
   const typoK9 = await generateGaeruAiResponse({ question: 'mic ki gia bao nhieu', catalog: FULL_CATALOG });

@@ -26,19 +26,19 @@ const CUSTOMER_SEMANTIC_FAQS = Object.freeze([
     text: 'Điện thoại Android OPPO Realme Redmi Xiaomi Samsung dòng A M vivo cắm mic không thu tiếng trong app máy ảnh cam thường mặc định có cần tải app TikTok CapCut Ulike WutaCam VutaCam B612 Open Camera không',
     answer:
       '**Lưu ý sử dụng micro GAERU trên điện thoại Android:**\n' +
-      '1. **Bật OTG (OPPO, vivo, Realme/Redmi…):** Vào **Cài đặt → ô tìm kiếm → gõ `"OTG"` → chọn `"Kết nối OTG"` → kích hoạt mở lên** (hoặc tìm YouTube *"hướng dẫn mở OTG"*).\n' +
-      '2. **Máy Android không có OTG hoặc Samsung:** Cần kích hoạt **"Gỡ lỗi USB"** trước khi sử dụng (tìm video *"Hướng dẫn mở gỡ lỗi usb"* trên TikTok / YouTube / Google).\n' +
-      '3. **Chọn app Camera quay video (OPPO, Realme/Redmi, Samsung dòng A/M & một số máy Trung Quốc):** App **"Máy ảnh" (cam thường)** mặc định chỉ dùng mic có sẵn của điện thoại, không nhận mic ngoài — bạn hãy quay bằng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*).\n' +
+      '1. Kiểm tra đúng đầu thu và hỗ trợ USB audio. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy.\n' +
+      '2. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Kiểm tra quyền micro của ứng dụng.\n' +
+      '3. Chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng.\n' +
       '- Chưa rõ bước nào hãy gọi trực tiếp **082 919 1080** để shop hướng dẫn ngay nhé!'
   },
   {
     key: 'faq_android_otg_usb_debug',
-    text: 'Cách mở bật kích hoạt OTG trên OPPO vivo Realme Redmi máy Android không có OTG hoặc Samsung bật gỡ lỗi USB trước khi sử dụng tìm video hướng dẫn mở gỡ lỗi usb',
+    text: 'Kiểm tra OTG USB audio Android OPPO vivo Realme Redmi Samsung không nhận micro gỡ lỗi USB quyền micro ứng dụng',
     answer:
-      '**Hướng dẫn nhanh bật OTG & Gỡ lỗi USB trên Android:**\n' +
-      '- **OPPO, vivo, Realme/Redmi… (có OTG):** Vào **Cài đặt điện thoại → ô tìm kiếm → gõ `"OTG"` → chọn `"Kết nối OTG"` → kích hoạt mở lên** (hoặc tìm YouTube *"hướng dẫn mở OTG"*).\n' +
-      '- **Máy Android không có OTG hoặc Samsung:** Cần kích hoạt **"Gỡ lỗi USB"** trong *Tùy chọn nhà phát triển* trước khi sử dụng (xem video hướng dẫn trên TikTok / YouTube / Google với từ khóa *"Hướng dẫn mở gỡ lỗi usb"*, và đảm bảo mục *Tắt định tuyến âm thanh USB* đang TẮT).\n' +
-      '- **Chú ý:** Với **OPPO, Realme/Redmi, Samsung dòng A/M** & máy Trung Quốc, hãy quay bằng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*) thay cho app Máy ảnh (cam thường). Cần hỗ trợ trực tiếp gọi **082 919 1080**!'
+      '**Kiểm tra micro USB trên Android:**\n' +
+      '- Chỉ bật **OTG** nếu nhà sản xuất hướng dẫn cho đúng mẫu máy.\n' +
+      '- **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Kiểm tra đúng đầu thu, cổng cắm, hỗ trợ USB audio và quyền micro.\n' +
+      '- Chọn nguồn micro ngoài nếu có, ghi thử và nghe lại trước khi sử dụng. Cần hỗ trợ trực tiếp gọi **082 919 1080**.'
   },
   {
     key: 'faq_cod_inspect',

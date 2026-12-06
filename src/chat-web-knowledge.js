@@ -158,7 +158,8 @@ function extractPageKnowledge(fileName, html) {
 
 function selectKnowledgeHtmlFiles(entries) {
   return (entries || [])
-    .filter(f => typeof f === 'string' && f.endsWith('.html') && !EXCLUDED_HTML.has(f))
+    // Product guides are rendered by product-guides.js; legacy HTML is not the current source.
+    .filter(f => typeof f === 'string' && f.endsWith('.html') && !f.startsWith('guide-') && !EXCLUDED_HTML.has(f))
     .slice(0, MAX_WEB_KNOWLEDGE_FILES);
 }
 

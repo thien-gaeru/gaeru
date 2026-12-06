@@ -42,3 +42,15 @@ test('guide listing uses current catalog and missing models return a navigation 
   assert.ok(new URL(followed.url).pathname==='/huong-dan');
  }
 });
+
+test('Android microphone guidance checks the actual device without prescribing developer USB debugging',async t=>{
+ const {base}=await fixture(t);
+ for(const slug of ['gaeru-k9','gaeru-m3']){
+  const doc=parseHTML(await(await fetch(base+'/huong-dan/'+slug)).text()).document;
+  const text=doc.querySelector('main').textContent;
+  assert.match(text,/Không cần bật Gỡ lỗi USB/);
+  assert.match(text,/nhà sản xuất/);
+  assert.match(text,/quyền micro/);
+  assert.doesNotMatch(text,/Samsung cần|Samsung: bật|kích hoạt "Gỡ lỗi USB"|chỉ dùng mic máy/);
+ }
+});

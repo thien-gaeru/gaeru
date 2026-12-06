@@ -36,9 +36,9 @@ const TECH_ECOSYSTEM_KNOWLEDGE = [
       ...DESKTOP_PC_TRIGGERS
     ],
     facts: [
-      'Samsung Galaxy (S20–S26 Ultra, Z Fold 5–7, Z Flip 5–7, A15–A56, Galaxy Tab S6–S11 / A7–A9+), Google Pixel, HONOR, Xiaomi/Redmi/POCO, Huawei, Nothing, ASUS ROG, Sony Xperia: Dùng cổng USB Type-C. Lưu ý: máy Android không có mục OTG hoặc Samsung cần kích hoạt Gỡ lỗi USB (USB Debugging) trước khi sử dụng; đặc biệt trên OPPO, Realme/Redmi, Samsung dòng A/M và một số máy Trung Quốc, app Máy ảnh (cam thường) chỉ dùng mic điện thoại nên cần quay qua TikTok, CapCut, Ulike, WutaCam (VutaCam), B612 hoặc Open Camera (Micro ngoài).',
-      'OPPO, Realme, OnePlus, vivo/iQOO, Tecno, Infinix: Dùng USB Type-C, cần vào Cài đặt → ô tìm kiếm gõ "OTG" → chọn "Kết nối OTG" → kích hoạt mở lên (hoặc tìm YouTube "hướng dẫn mở OTG"), và quay bằng app camera ngoài như TikTok, CapCut, Ulike, WutaCam (VutaCam), B612 hoặc Open Camera vì app Máy ảnh (cam thường) chỉ dùng micro tích hợp.',
-      'Nếu Android không có OTG hoặc máy Samsung / chưa nhận mic USB: Kích hoạt Gỡ lỗi USB trong Tùy chọn nhà phát triển (tìm video "Hướng dẫn mở gỡ lỗi usb" trên TikTok / YouTube / Google) và đảm bảo công tắc Tắt định tuyến âm thanh USB đang TẮT; chưa làm được gọi trực tiếp hotline 082 919 1080 để shop hướng dẫn.',
+      'Chọn đầu thu theo cổng thực tế và kiểm tra hỗ trợ USB audio trên đúng mẫu điện thoại, máy tính bảng hoặc máy tính. Khả năng nhận micro ngoài phụ thuộc thiết bị, hệ điều hành và ứng dụng.',
+      'Trên Android, chỉ bật OTG nếu nhà sản xuất hướng dẫn cho đúng mẫu máy. Không suy ra khả năng nhận micro chỉ từ thương hiệu hoặc hình dạng cổng.',
+      'Nếu chưa nhận mic USB: kiểm tra đúng đầu thu, cổng cắm, quyền micro và nguồn âm thanh của ứng dụng; ghi thử rồi nghe lại. Không cần bật Gỡ lỗi USB để dùng micro thông thường. Liên hệ hotline 082 919 1080 kèm mẫu máy, hệ điều hành và ứng dụng để được kiểm tra cụ thể.',
       'Laptop Windows phổ thông/cũ, MacBook Air/Pro trước 2017, Surface Pro 4–6 và PC để bàn (USB-A): Chọn phân loại Type-C + chuyển USB để cắm cổng USB chữ nhật rồi chọn Wireless Microphone trong Sound Input. Máy Android cũ (J7, OPPO A3s, Redmi 9A, vivo Y11) dùng phân loại + chuyển Micro USB.'
     ]
   },
@@ -46,8 +46,8 @@ const TECH_ECOSYSTEM_KNOWLEDGE = [
     category: 'camera_apps_livestream',
     triggers: ['camera', 'quay video', 'tiktok', 'capcut', 'livestream', 'facebook', 'youtube', 'zoom', 'quay phim', 'app', 'ung dung'],
     facts: [
-      'Tương thích 100% với các ứng dụng phổ biến: TikTok, CapCut, Facebook Live, YouTube, Shopee Live, Instagram Reels, Zoom, Google Meet.',
-      'Nếu camera mặc định của một số máy Android chưa thu tiếng từ mic rời: Bạn có thể bật Micro ngoài trong cài đặt camera (Samsung Pro Video / Pixel Camera), quay trực tiếp trong app TikTok/CapCut hoặc tải ứng dụng miễn phí "Open Camera" chọn nguồn âm thanh "Microphone ngoài nếu có".'
+      'Với TikTok, CapCut và các ứng dụng quay hoặc livestream, kiểm tra khả năng nhận micro ngoài của đúng phiên bản ứng dụng và thiết bị. Không cam kết mọi ứng dụng đều nhận mic trong mọi cấu hình.',
+      'Nếu camera chưa nhận micro rời: kiểm tra quyền micro và chọn nguồn micro ngoài nếu ứng dụng có tùy chọn. Có thể thử ứng dụng hỗ trợ micro ngoài từ kho chính thức, ghi thử và nghe lại trước khi dùng; không khẳng định một hãng máy luôn cần ứng dụng thay thế.',
     ]
   },
   {

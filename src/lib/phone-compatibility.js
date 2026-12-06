@@ -7,7 +7,7 @@
  * - Máy tính bảng (iPad, Samsung Galaxy Tab, Xiaomi/Redmi/POCO Pad, OPPO/OnePlus Pad, vivo Pad, Huawei MatePad, HONOR Pad, Lenovo Tab, Surface Pro/Go, Fire/Masstel)
  * - Laptop (MacBook Air/Pro Intel & M1–M5, Dell, HP, ASUS, Lenovo, Acer, MSI, LG Gram, Surface Laptop, Huawei MateBook)
  * - PC / Máy tính để bàn & All-in-One (Windows Case/Mainboard, iMac Intel & M1–M4, Mac mini, Mac Studio)
- * - Hướng dẫn OTG theo từng hãng, Gỡ lỗi USB từng hãng, và chọn Mic gắn ngoài iOS 18+ vs iOS dưới 18.
+ * - OTG theo hướng dẫn nhà sản xuất, kiểm tra USB audio và chọn Mic gắn ngoài iOS 18+ vs iOS dưới 18.
  */
 
 const {
@@ -83,7 +83,7 @@ const BRAND_PROFILES = Object.freeze([
     ],
     latestSummary: 'Galaxy S25 / S26 series, Z Fold 7 / Z Flip 7, Galaxy A56 / A36 / A26 / A16–A17',
     portNote: 'Tất cả dòng Galaxy hiện đại từ S8, A/M series (từ 2020–2026) đến Z Fold 7 / Flip 7 đều dùng cổng **USB Type-C** (chỉ các dòng cũ như J7 Prime, J7 Pro, A10s, A03 Core dùng **Micro-USB**).',
-    osTip: '**Lưu ý quan trọng trên Samsung:** Cần kích hoạt **"Gỡ lỗi USB" (USB Debugging)** trước khi sử dụng (*Cài đặt → Thông tin điện thoại → Thông tin phần mềm → chạm 7 lần Số hiệu bản tạo → Cài đặt cho người phát triển → bật Gỡ lỗi USB*, hoặc tìm video *"Hướng dẫn mở gỡ lỗi usb"* trên TikTok/YouTube/Google). Đặc biệt trên **Samsung dòng A, dòng M**, app **"Máy ảnh" (cam thường)** mặc định chỉ dùng mic điện thoại — bạn hãy quay bằng các app camera như **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (trên dòng S/Fold có thể chọn *Video Chuyên Nghiệp → Mic: USB*).'
+    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
   },
   {
     id: 'oppo',
@@ -100,7 +100,7 @@ const BRAND_PROFILES = Object.freeze([
     legacyMicroUsbModels: ['oppo a3s', 'a3s', 'oppo a5s', 'a5s', 'a1k', 'oppo a12', 'oppo a15', 'a15s', 'a16k', 'oppo f7', 'oppo f9', 'oppo f11'],
     latestSummary: 'OPPO Find X9 / X10, Find N5, Reno13 / Reno14 / Reno15 / Reno16, OPPO A5 / A6 Pro / A60',
     portNote: 'Các dòng OPPO mới (Reno, Find X/N, A3/A5/A60 trở lên) dùng cổng **USB Type-C** (chỉ các máy cũ như A3s, A5s, A12, A15, F7/F9/F11 dùng **Micro-USB**).',
-    osTip: '**Lưu ý quan trọng trên OPPO (ColorOS):** Vào **Cài đặt → ô tìm kiếm gõ `"OTG"` → chọn `"Kết nối OTG"` → bật lên** (hoặc tìm YouTube *"hướng dẫn mở OTG"*; OTG tự tắt sau 10 phút nếu không dùng). App **"Máy ảnh" (cam thường)** trên OPPO chỉ dùng mic điện thoại, bạn hãy quay bằng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*).'
+    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
   },
   {
     id: 'realme',
@@ -116,7 +116,7 @@ const BRAND_PROFILES = Object.freeze([
     legacyMicroUsbModels: ['realme c11', 'realme c12', 'realme c15', 'realme c20', 'realme c21', 'c21y', 'c25s', 'realme c30', 'c30s', 'realme c31', 'realme c33'],
     latestSummary: 'Realme GT 7 / GT 8, Realme 14 / 15 / 16 Pro, Realme C65 / C75 / Note 60–70',
     portNote: 'Các dòng Realme hiện đại dùng cổng **USB Type-C** (một số dòng phổ thông đời cũ như C11, C21Y, C30s, C33 dùng **Micro-USB**).',
-    osTip: '**Lưu ý trên Realme UI:** Vào **Cài đặt → ô tìm kiếm gõ `"OTG"` → bật `"Kết nối OTG"`** trước khi cắm đầu thu. App **"Máy ảnh" (cam thường)** chỉ thu bằng mic có sẵn của điện thoại, nên bạn hãy dùng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*) để nhận micro rời.'
+    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
   },
   {
     id: 'oneplus',
@@ -127,7 +127,7 @@ const BRAND_PROFILES = Object.freeze([
     legacyMicroUsbModels: [],
     latestSummary: 'OnePlus 13 / 15, OnePlus Open, Nord 4 / 5, Ace 5',
     portNote: 'Toàn bộ dòng OnePlus đời mới đều sử dụng cổng **USB Type-C**.',
-    osTip: 'Cắm trực tiếp đầu thu Type-C; nếu đầu thu chưa sáng đèn trên OxygenOS, vào **Cài đặt → gõ `"OTG"` → bật Kết nối OTG**. Nếu app Máy ảnh mặc định vẫn thu mic máy, quay qua **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*).'
+    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
   },
   {
     id: 'vivo',
@@ -145,7 +145,7 @@ const BRAND_PROFILES = Object.freeze([
     legacyMicroUsbModels: ['vivo y11', 'vivo y12', 'y12s', 'vivo y15', 'y15s', 'vivo y17', 'vivo y19', 'vivo y20', 'y20s', 'vivo y91'],
     latestSummary: 'vivo X200 / X300 Ultra, V40 / V50 / V60, Y19s / Y28 / Y29 / Y31d, iQOO 13 / 15 / Neo 10',
     portNote: 'Các dòng vivo V/X/T, Y mới (Y18/Y19s/Y28/Y29/Y31d) và iQOO dùng **USB Type-C** (các mẫu vivo cũ như Y11, Y12, Y15, Y20 dùng **Micro-USB**).',
-    osTip: '**Lưu ý trên vivo (Funtouch OS / OriginOS):** Vào **Cài đặt → gõ `"OTG"` → bật Kết nối OTG** (hoặc *Bluetooth & thiết bị → OTG*; tự tắt sau 5 phút nếu không cắm). Nếu app Máy ảnh gốc chỉ thu mic điện thoại, hãy quay bằng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*).'
+    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
   },
   {
     id: 'xiaomi',
@@ -162,7 +162,7 @@ const BRAND_PROFILES = Object.freeze([
     legacyMicroUsbModels: ['redmi 9a', 'redmi 9c', 'redmi 10a', 'redmi a1', 'redmi a2', 'redmi s2', 'redmi note 5', 'redmi note 6'],
     latestSummary: 'Xiaomi 15 / 17 / 18 series, 14T / 15T, Redmi Note 13–15, Redmi 13–15 / A3–A5, POCO X7 / F7 / F8',
     portNote: 'Các dòng Xiaomi, Redmi (từ Note 7, Redmi 9, A3/A5, 13–15 trở lên) và POCO đều dùng **USB Type-C** (chỉ dòng giá rẻ cũ như Redmi 9A, 9C, 10A, A1, A2 dùng **Micro-USB**).',
-    osTip: '**Lưu ý trên Xiaomi / Redmi (HyperOS / MIUI):** Nếu máy có mục OTG hãy bật trong *Cài đặt → gõ `"OTG"`*; nếu máy không có OTG hãy bật **Gỡ lỗi USB** trong *Tùy chọn nhà phát triển* (tắt mục *Tắt định tuyến âm thanh USB*). App **"Máy ảnh" (cam thường)** trên nhiều máy Redmi/Xiaomi chỉ dùng mic của máy — bạn hãy quay bằng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*).'
+    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
   },
   {
     id: 'honor',
@@ -489,9 +489,9 @@ function buildPhoneDirectorySummary() {
     '- **Laptop & PC (Máy tính để bàn):** **MacBook (2016+ & M1–M5), iMac M1–M4, Mac mini M4** dùng **USB Type-C** trực tiếp; **Laptop Windows phổ thông/cũ, MacBook trước 2017 & PC để bàn** dùng cổng chữ nhật **USB-A** → chọn phân loại **Type C + chuyển USB**.',
     '- **Điện thoại Android phổ thông đời cũ (Micro-USB):** Samsung J7 Prime / A10s, OPPO A3s / A12 / A15, Redmi 9A / 9C / 10A, vivo Y11 / Y12 / Y20 → chọn bản **Type C + chuyển Micro USB**.',
     '- **Lưu ý hệ điều hành & ứng dụng quay:**\n' +
-    '  1. Máy **OPPO, vivo, Realme/Redmi, OnePlus, Tecno, Infinix:** vào *Cài đặt → ô tìm kiếm gõ `"OTG"` → bật Kết nối OTG* (hoặc tìm YouTube *"hướng dẫn mở OTG"*).\n' +
-    '  2. Máy Android **không có mục OTG hoặc Samsung:** cần bật **"Gỡ lỗi USB"** trong *Tùy chọn nhà phát triển* trước khi sử dụng (tìm *"Hướng dẫn mở gỡ lỗi usb"* trên TikTok/YouTube/Google).\n' +
-    '  3. Máy **OPPO, Realme/Redmi, Samsung dòng A/M** và một số máy Trung Quốc: app **"Máy ảnh" (cam thường)** chỉ thu bằng mic có sẵn của máy → hãy quay qua **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*). Trên **iOS 18+** chọn **mic gắn ngoài** trong Trung tâm điều khiển (**iOS dưới 18** tự nhận).'
+        '  1. Kiểm tra hỗ trợ USB audio; chỉ bật OTG theo hướng dẫn của nhà sản xuất cho đúng mẫu máy.\n' +
+        '  2. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Kiểm tra cổng cắm và quyền micro của ứng dụng.\n' +
+        '  3. Chọn nguồn micro ngoài nếu ứng dụng có tùy chọn, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng. Cần hỗ trợ gọi **082 919 1080**.'
   ].join('\n');
 }
 
@@ -587,9 +587,9 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
       portsFound.add(PORT_TYPES.TYPE_C);
       sections.push(
         '- **Android:** Các dòng hiện đại dùng cổng **USB Type-C**.\n' +
-        '  1. **OPPO, vivo, Realme/Redmi, OnePlus, Tecno, Infinix:** vào *Cài đặt → ô tìm kiếm gõ `"OTG"` → bật Kết nối OTG* (hoặc tìm YouTube *"hướng dẫn mở OTG"*).\n' +
-        '  2. **Máy Android không có OTG hoặc Samsung:** cần kích hoạt **"Gỡ lỗi USB"** trước khi sử dụng (tìm *"Hướng dẫn mở gỡ lỗi usb"* trên TikTok/YouTube/Google).\n' +
-        '  3. **Chú ý app quay (OPPO, Realme/Redmi, Samsung dòng A/M & một số máy Trung Quốc):** App **"Máy ảnh" (cam thường)** chỉ thu bằng mic điện thoại — hãy dùng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*). Cần hướng dẫn trực tiếp gọi **082 919 1080** nhé!'
+        '  1. Kiểm tra hỗ trợ USB audio; chỉ bật OTG theo hướng dẫn của nhà sản xuất cho đúng mẫu máy.\n' +
+        '  2. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Kiểm tra cổng cắm và quyền micro của ứng dụng.\n' +
+        '  3. Chọn nguồn micro ngoài nếu ứng dụng có tùy chọn, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng. Cần hỗ trợ gọi **082 919 1080**.'
       );
     }
   }
@@ -606,11 +606,11 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
     sections.push(buildOtgGuide(qNorm, matchedBrandIds));
   }
 
-  // Chèn hướng dẫn Gỡ lỗi USB từng hãng (hoặc nhắc ngắn khi troubleshooting Android chưa nhận mic)
+  // Giải thích không cần USB debugging, hoặc nhắc kiểm tra cổng/quyền micro khi chưa nhận
   if (asksUsbDebugging) {
     sections.push(buildUsbDebuggingGuide(qNorm, brandMatches.map(m => m.profile.id)));
   } else if (asksOtgTopic && !appleInfo.matched && (brandMatches.length > 0 || asksGenericAndroid)) {
-    sections.push('- **Nếu đã bật OTG & cắm sát chân nhưng Android vẫn chưa nhận:** Mở *Tùy chọn nhà phát triển* (chạm 7 lần *Số bản dựng / Phiên bản OS*) → bật **Gỡ lỗi USB** và kiểm tra công tắc **Tắt định tuyến âm thanh USB** phải đang **TẮT**, sau đó quay thử qua **CapCut / TikTok / Open Camera** (*Micro ngoài*).');
+    sections.push('- **Nếu Android vẫn chưa nhận mic:** Kiểm tra cổng cắm, quyền micro và nguồn micro ngoài của ứng dụng. Không cần bật Gỡ lỗi USB để dùng micro thông thường. Liên hệ **082 919 1080** kèm mẫu máy, hệ điều hành và ứng dụng để kiểm tra cụ thể.');
   }
 
   // Cảnh báo nếu khách nhắc tới cổng 3.5mm trên điện thoại / laptop
@@ -641,7 +641,7 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
   const asksAppCompat = hasAnyBoundaryTerm(qNorm, ['tiktok', 'capcut', 'ulike', 'vutacam', 'wutacam', 'b612', 'facebook', 'youtube', 'zoom', 'shopee', 'obs', 'app', 'open camera', 'cam thuong', 'may anh mac dinh']) ||
     (hasAnyBoundaryTerm(qNorm, ['livestream']) && hasAnyBoundaryTerm(qNorm, ['dung duoc', 'tuong thich', 'ho tro', 'ket noi']) && !hasAnyBoundaryTerm(qNorm, ['thiet bi']));
   if (asksAppCompat && sections.length === 0) {
-    sections.push('- Thiết bị GAERU tương thích tốt với các ứng dụng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612, Open Camera (*Micro ngoài*), Facebook Live, YouTube, Shopee Live, Zoom, OBS Studio** (không cần ghép Bluetooth). *Lưu ý:* Trên **OPPO, Realme/Redmi, Samsung dòng A/M** và một số máy Trung Quốc, app **"Máy ảnh" (cam thường)** mặc định chỉ thu mic máy nên hãy dùng các app camera trên (cần hỗ trợ gọi **082 919 1080**).');
+    sections.push('- **Kiểm tra ứng dụng ghi âm hoặc livestream:** Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại trước khi sử dụng. Không cam kết mọi ứng dụng nhận mic trên mọi mẫu máy; có thể thử ứng dụng hỗ trợ micro ngoài từ kho chính thức. Cần hỗ trợ gọi **082 919 1080**.');
   }
 
   if (sections.length === 0 && hasAnyBoundaryTerm(qNorm, ['huong dan ket noi', 'ket noi thiet bi', 'cach ket noi', 'cach cam', 'su dung mic'])) {
@@ -655,10 +655,10 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
     sections.push(
       `**Hướng dẫn kết nối nhanh thiết bị GAERU${prodTag} theo từng dòng máy:**\n` +
       '- **iPhone / iPad:** iPhone 14 trở xuống dùng **Lightning**, iPhone 15–18 / iPad cổng vuông dùng **Type-C**. Trên **iOS 18+**, mở *Trung tâm điều khiển → Micrô → Đầu vào* chọn mic gắn ngoài; **iOS dưới 18** cắm là nhận tự động.\n' +
-      '- **Android (OTG & Gỡ lỗi USB):** Cổng **Type-C** (hoặc **Micro-USB** máy cũ).\n' +
-      '  • **OPPO, vivo, Realme/Redmi, OnePlus, Tecno, Infinix:** vào *Cài đặt → ô tìm kiếm gõ `"OTG"` → bật Kết nối OTG* (hoặc tìm YouTube *"hướng dẫn mở OTG"*).\n' +
-      '  • **Máy Android không có OTG hoặc Samsung:** kích hoạt **"Gỡ lỗi USB"** trước khi sử dụng (tìm *"Hướng dẫn mở gỡ lỗi usb"* trên TikTok/YouTube/Google và đảm bảo *Tắt định tuyến âm thanh USB* đang TẮT).\n' +
-      '  • **Chú ý app quay (OPPO, Realme/Redmi, Samsung dòng A/M & một số máy Trung Quốc):** App **"Máy ảnh" (cam thường)** mặc định chỉ dùng mic điện thoại → hãy quay qua **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*).\n' +
+      '- **Android:** Kiểm tra cổng thực tế và hỗ trợ USB audio.\n' +
+      '  • Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy.\n' +
+      '  • **Không cần bật Gỡ lỗi USB** để dùng micro thông thường; cấp quyền micro cho ứng dụng.\n' +
+      '  • Chọn nguồn micro ngoài nếu có, ghi thử và nghe lại; khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng.\n' +
       '- **Laptop / PC & Máy ảnh:** Laptop/PC dùng cổng **Type-C** hoặc **Type C + chuyển USB (USB-A)**; máy ảnh / GoPro ngõ `3.5mm TRS` dùng **GAERU G1 ULTRA**.\n' +
       'Bạn đang dùng máy nào để mình gửi đúng hướng dẫn chi tiết (hoặc gọi trực tiếp **082 919 1080** nếu cần shop hướng dẫn từng bước)?'
     );

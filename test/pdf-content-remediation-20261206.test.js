@@ -1,0 +1,75 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {PGlite} = require('@electric-sql/pglite');
+const snapshot = require('./fixtures/pdf-content-20261206.json');
+const migration = fs.readFileSync(path.join(__dirname,'../db/pdf-content-remediation-20261206.sql'),'utf8');
+
+test('verified published content is corrected once without replacing authored or unrelated content', async t => {
+  const db = await PGlite.create();
+  t.after(() => db.close());
+  await db.exec(`
+    CREATE TABLE news_posts(id serial PRIMARY KEY,slug text UNIQUE,title text,excerpt text,body text,status text,version integer DEFAULT 1,updated_at timestamptz DEFAULT '2026-11-05');
+    CREATE TABLE products(slug text PRIMARY KEY,card_summary text,description text,edit_version integer DEFAULT 1,updated_at timestamptz DEFAULT '2026-11-05');
+    CREATE TABLE observed_updates(table_name text,slug text);
+    CREATE FUNCTION observe_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO observed_updates VALUES(TG_TABLE_NAME,NEW.slug); RETURN NEW; END $$;
+    CREATE TRIGGER observe_news AFTER UPDATE ON news_posts FOR EACH ROW EXECUTE FUNCTION observe_update();
+    CREATE TRIGGER observe_products AFTER UPDATE ON products FOR EACH ROW EXECUTE FUNCTION observe_update();
+  `);
+  const authorNote = '\n\nGhi chú riêng của biên tập viên: giữ nguyên đoạn bổ sung này.';
+  for (const p of snapshot.news) await db.query('INSERT INTO news_posts(slug,title,excerpt,body,status) VALUES($1,$2,$3,$4,\'published\')',[p.slug,p.title,p.excerpt,p.body+authorNote]);
+  for (const p of snapshot.products) await db.query('INSERT INTO products(slug,card_summary,description) VALUES($1,$2,$3)',[p.slug,p.cardSummary,p.description]);
+  const unrelated = snapshot.news[0];
+  await db.query('INSERT INTO news_posts(slug,title,excerpt,body,status) VALUES($1,$2,$3,$4,\'published\')',['unrelated-author-article',unrelated.title,unrelated.excerpt,unrelated.body]);
+  const untouchedBefore = (await db.query("SELECT * FROM news_posts WHERE slug IN ('unrelated-author-article','tap-am-la-gi-phan-biet-tieng-on-moi-truong-khi-thu-am') ORDER BY slug")).rows;
+  await db.exec(migration);
+  const posts = (await db.query('SELECT * FROM news_posts ORDER BY slug')).rows;
+  const bySlug = Object.fromEntries(posts.map(p => [p.slug,p]));
+  const noise = bySlug['micro-loc-duoc-bao-nhieu-phan-tram-tap-am-thuc-te'];
+  assert.doesNotMatch(noise.title+' '+noise.excerpt+' '+noise.body,/85%|92%|ngưỡng vàng|Bảo toàn 100%|đo đạc chính xác trong phòng thí nghiệm/);
+  assert.match(noise.body,/chưa có báo cáo đo kiểm kèm phương pháp/);
+  const three = bySlug['cam-nang-3-lop-chong-on-thu-am-hoan-hao'];
+  assert.doesNotMatch(three.body,/70%|15% - 22%|DSP 32-bit|giữ nguyên 100%/);
+  const gimbal = bySlug['ky-nang-su-dung-gimbal-chong-rung-quay-video-muot-ma'];
+  assert.match(gimbal.body,/không phải hướng dẫn áp dụng chung cho GAERU P01 hay P185/);
+  assert.match(gimbal.body,/Không xem hai sản phẩm này là gimbal chống rung khi đi bộ hoặc chạy/);
+  assert.doesNotMatch(gimbal.body,/như GAERU P01 hay gậy gimbal P185|Dòng gimbal GAERU P01/);
+  const redirects = [
+    ['ky-nang-su-dung-micro-cai-ao-khong-day-quay-video','gaeru-k9-chon-dung-ket-noi','gaeru-k9-chon-cong-ket-noi-va-bo-mic'],
+    ['ky-nang-su-dung-gimbal-chong-rung-quay-video-muot-ma','gaeru-p01-chon-dung-khung-hinh','gaeru-p01-quay-mot-minh-giu-khung-hinh'],
+    ['ky-nang-setup-anh-sang-quay-video-livestream-chuyen-nghiep','bi-quyet-livestream-tiktok-nghin-mat-xem','ky-thuat-livestream-tiktok-shop-am-thanh-nguon-dien'],
+    ['ky-nang-thu-am-micro-phong-thu-podcast-chong-tap-am','gaeru-m3-khong-gian-thu-am','gaeru-m3-bo-thu-am-gon-cho-vlog']
+  ];
+  for (const [slug,oldTarget,newTarget] of redirects) {
+    assert.ok(!bySlug[slug].body.includes('/tin-tuc/'+oldTarget));
+    assert.ok(bySlug[slug].body.includes('/tin-tuc/'+newTarget));
+  }
+  for (const p of snapshot.news) assert.ok(bySlug[p.slug].body.endsWith(authorNote));
+  const untouchedAfter = (await db.query("SELECT * FROM news_posts WHERE slug IN ('unrelated-author-article','tap-am-la-gi-phan-biet-tieng-on-moi-truong-khi-thu-am') ORDER BY slug")).rows;
+  assert.deepEqual(untouchedAfter,untouchedBefore);
+  const products = (await db.query('SELECT * FROM products ORDER BY slug')).rows;
+  assert.match(products.find(p=>p.slug==='gaeru-m3').card_summary,/luân phiên hai bộ phát và kết hợp hộp sạc/);
+  assert.match(products.find(p=>p.slug==='dau-chuyen-doi-micro-gaeru').description,/không thuộc chương trình bảo hành 12 tháng/);
+  assert.equal((await db.query('SELECT * FROM observed_updates')).rows.length,8);
+  assert.ok(posts.filter(p=>p.version===2).length===6);
+  await db.exec('TRUNCATE observed_updates');
+  await db.exec(migration);
+  assert.equal((await db.query('SELECT * FROM observed_updates')).rows.length,0);
+  assert.deepEqual((await db.query('SELECT * FROM news_posts ORDER BY slug')).rows,posts);
+  assert.deepEqual((await db.query('SELECT * FROM products ORDER BY slug')).rows,products);
+});
+
+test('unpublished articles and independently edited product claims remain untouched', async t => {
+  const db = await PGlite.create();
+  t.after(() => db.close());
+  await db.exec(`CREATE TABLE news_posts(id serial PRIMARY KEY,slug text,title text,excerpt text,body text,status text,version integer DEFAULT 1,updated_at timestamptz DEFAULT '2026-11-05'); CREATE TABLE products(slug text,card_summary text,description text,edit_version integer DEFAULT 1,updated_at timestamptz DEFAULT '2026-11-05');`);
+  const p = snapshot.news[0];
+  await db.query("INSERT INTO news_posts(slug,title,excerpt,body,status) VALUES($1,$2,$3,$4,'draft')",[p.slug,p.title,p.excerpt,p.body]);
+  await db.query('INSERT INTO products(slug,card_summary,description) VALUES($1,$2,$3)',['gaeru-m3','Tóm tắt do biên tập viên đã xác minh riêng','Nội dung riêng']);
+  const before = await db.query('SELECT * FROM news_posts');
+  await db.exec(migration);
+  assert.deepEqual((await db.query('SELECT * FROM news_posts')).rows,before.rows);
+  assert.equal((await db.query('SELECT edit_version FROM products')).rows[0].edit_version,1);
+});

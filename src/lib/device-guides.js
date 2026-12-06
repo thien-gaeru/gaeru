@@ -6,7 +6,7 @@
  * 2. Laptop (MacBook Air/Pro Intel & Apple Silicon M1–M5, Dell, HP, ASUS, Lenovo, Acer, MSI, LG Gram, Huawei MateBook, Surface Laptop).
  * 3. PC / Máy tính để bàn & All-in-One (Windows Desktop/Mainboard/Case, iMac Intel & M1–M4, Mac mini, Mac Studio).
  * 4. Hướng dẫn bật Kết nối OTG chi tiết cho từng hãng Android cần bật OTG.
- * 5. Hướng dẫn bật Tùy chọn nhà phát triển → Gỡ lỗi USB + tắt định tuyến âm thanh USB từng hãng Android.
+ * 5. Kiểm tra USB audio, quyền micro và ứng dụng mà không yêu cầu bật USB debugging.
  * 6. Hướng dẫn chọn Mic gắn ngoài trên iOS mới (iOS 18+) và phân biệt rõ iOS dưới 18 không cần chọn thủ công.
  */
 
@@ -287,84 +287,38 @@ function buildOtgGuide(space, matchedBrandIds = []) {
 
   if (targetedIds.length > 0 && !asksAllOtg) {
     const out = [
-      '**Hướng dẫn bật OTG để kết nối micro:**',
-      '- **Cách mở nhanh trên hầu hết máy (OPPO, vivo, Realme/Redmi…):** Vào **Cài đặt điện thoại → Ô tìm kiếm → gõ `"OTG"` → chọn `"Kết nối OTG"` → Kích hoạt mở lên** (hoặc tìm YouTube từ khóa *"hướng dẫn mở OTG"*).'
+      '**Kiểm tra OTG theo hướng dẫn của nhà sản xuất cho đúng mẫu máy:**',
+      '- Nếu nhà sản xuất yêu cầu bật OTG, tìm mục **OTG** trong Cài đặt và làm theo tài liệu của đúng mẫu máy. Vị trí và tên mục có thể thay đổi theo phiên bản hệ điều hành.'
     ];
     for (const id of targetedIds) {
       out.push(`- **${OTG_BRAND_STEPS[id].title}:** ${OTG_BRAND_STEPS[id].step}`);
     }
-    out.push('- **Lưu ý app quay (OPPO, Realme/Redmi, Samsung dòng A/M & một số máy Trung Quốc):** App **"Máy ảnh" (cam thường)** mặc định chỉ dùng mic điện thoại, không nhận mic ngoài — hãy quay bằng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Nguồn âm: Micro ngoài*). Chưa hiểu bước nào, gọi trực tiếp **082 919 1080** để shop hướng dẫn ngay nhé!');
+    out.push('- **Kiểm tra ứng dụng:** Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng. Cần hỗ trợ gọi **082 919 1080**.');
     return out.join('\n');
   }
 
   return [
-    '**Hướng dẫn mở OTG & thiết lập Android để nhận micro GAERU:**',
-    '- **Cách mở OTG nhanh (OPPO, vivo, Realme/Redmi…):** Vào **Cài đặt điện thoại → Ô tìm kiếm → gõ `"OTG"` → chọn `"Kết nối OTG"` → Kích hoạt mở OTG lên** (hoặc tìm YouTube từ khóa *"hướng dẫn mở OTG"*).',
+    '**Kiểm tra OTG và thiết lập Android để nhận micro GAERU:**',
+    '- Chỉ bật OTG nếu nhà sản xuất hướng dẫn cho đúng mẫu máy; tìm mục **OTG** trong Cài đặt. Không suy ra yêu cầu này chỉ từ thương hiệu.',
     `- **${OTG_BRAND_STEPS.oppo.title}:** ${OTG_BRAND_STEPS.oppo.step}`,
     `- **${OTG_BRAND_STEPS.realme.title}:** ${OTG_BRAND_STEPS.realme.step}`,
     `- **${OTG_BRAND_STEPS.oneplus.title}:** ${OTG_BRAND_STEPS.oneplus.step}`,
     `- **${OTG_BRAND_STEPS.vivo.title}:** ${OTG_BRAND_STEPS.vivo.step}`,
     `- **${OTG_BRAND_STEPS.tecno.title} / Infinix:** ${OTG_BRAND_STEPS.tecno.step}`,
-    '- **Máy Android KHÔNG có mục OTG hoặc máy Samsung:** Cần kích hoạt **"Gỡ lỗi USB" (USB Debugging)** trong *Tùy chọn nhà phát triển* trước khi sử dụng (xem video hướng dẫn trên TikTok / YouTube / Google với từ khóa *"Hướng dẫn mở gỡ lỗi usb"*).',
-    '- **Lưu ý app quay (OPPO, Realme/Redmi, Samsung dòng A/M & một số máy Trung Quốc):** App **"Máy ảnh" (cam thường)** mặc định chỉ dùng mic có sẵn của máy — hãy quay qua **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*). Cần hướng dẫn trực tiếp hãy gọi **082 919 1080**!'
+    '- **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Nếu máy không có mục OTG, kiểm tra tài liệu thiết bị thay vì mở cài đặt nhà phát triển.',
+    '- **Kiểm tra ứng dụng:** Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng. Cần hỗ trợ gọi **082 919 1080**.'
   ].join('\n');
 }
 
-const USB_DEBUG_BRAND_STEPS = Object.freeze({
-  xiaomi: {
-    title: 'Xiaomi / Redmi / POCO (MIUI & HyperOS)',
-    step: '**Bước 1:** Vào *Cài đặt → Giới thiệu điện thoại* → chạm **7 lần liên tiếp** vào **Phiên bản MIUI / Phiên bản HyperOS (OS version)**.\n  **Bước 2:** Quay lại *Cài đặt → Cài đặt bổ sung (Additional settings) → Tùy chọn nhà phát triển (Developer options)* → gạt bật **Gỡ lỗi USB (USB debugging)** (chờ hết đếm ngược xác nhận nếu máy hỏi).'
-  },
-  samsung: {
-    title: 'Samsung Galaxy (One UI)',
-    step: '*Cài đặt → Thông tin điện thoại → Thông tin phần mềm* → chạm **7 lần** vào **Số hiệu bản tạo (Build number)** → quay lại *Cài đặt → Cài đặt cho người phát triển (Developer options)* → bật **Gỡ lỗi USB (USB debugging)**.'
-  },
-  oppo_realme: {
-    title: 'OPPO / Realme / OnePlus (ColorOS / Realme UI / OxygenOS)',
-    step: '*Cài đặt → Giới thiệu về thiết bị → Phiên bản (Version)* → chạm **7 lần** vào **Số bản dựng / Số phiên bản (Build number)** → quay lại *Cài đặt hệ thống / Cài đặt bổ sung → Tùy chọn nhà phát triển* → bật **Gỡ lỗi USB** (đồng thời nhớ bật **Kết nối OTG**).'
-  },
-  vivo: {
-    title: 'vivo / iQOO (Funtouch OS / OriginOS)',
-    step: '*Cài đặt → Giới thiệu về điện thoại → Thông tin phần mềm* → chạm **7 lần** vào **Số bản dựng / Phiên bản phần mềm** → quay lại *Cài đặt → Hệ thống → Tùy chọn nhà phát triển* → bật **Gỡ lỗi USB** (cùng với bật **OTG** ở *Bluetooth và thiết bị*).'
-  },
-  general_android: {
-    title: 'HONOR / Huawei / Tecno / Infinix / Google Pixel / Sony / Motorola / Nothing',
-    step: '*Cài đặt → Giới thiệu điện thoại (About phone)* → chạm **7 lần** vào **Số hiệu bản tạo / Số bản dựng (Build number)** → vào *Hệ thống (System) → Tùy chọn nhà phát triển* → bật **Gỡ lỗi USB (USB debugging)**.'
-  }
-});
-
-/**
- * Hướng dẫn mở Gỡ lỗi USB (USB Debugging) theo từng hãng Android.
- */
-function buildUsbDebuggingGuide(space, matchedBrandIds = []) {
-  const targeted = [];
-  if (matchedBrandIds.includes('xiaomi')) targeted.push(USB_DEBUG_BRAND_STEPS.xiaomi);
-  if (matchedBrandIds.includes('samsung')) targeted.push(USB_DEBUG_BRAND_STEPS.samsung);
-  if (matchedBrandIds.some(id => ['oppo', 'realme', 'oneplus'].includes(id))) targeted.push(USB_DEBUG_BRAND_STEPS.oppo_realme);
-  if (matchedBrandIds.includes('vivo')) targeted.push(USB_DEBUG_BRAND_STEPS.vivo);
-  if (matchedBrandIds.some(id => ['honor', 'huawei', 'tecno', 'infinix', 'pixel', 'sony', 'motorola_nokia', 'nothing', 'nubia', 'asus'].includes(id))) {
-    targeted.push(USB_DEBUG_BRAND_STEPS.general_android);
-  }
-
-  const lines = [];
-  if (targeted.length > 0) {
-    lines.push('**Hướng dẫn bật Gỡ lỗi USB (USB Debugging) để kết nối mic ổn định:**');
-    for (const item of targeted) {
-      lines.push(`- **${item.title}:** ${item.step}`);
-    }
-  } else {
-    lines.push('**Hướng dẫn mở Gỡ lỗi USB (USB Debugging) cho từng hãng Android (một số máy Android/nội địa cần bước này khi chưa nhận tín hiệu âm thanh USB từ đầu thu):**');
-    lines.push(`- **${USB_DEBUG_BRAND_STEPS.xiaomi.title}:** ${USB_DEBUG_BRAND_STEPS.xiaomi.step}`);
-    lines.push(`- **${USB_DEBUG_BRAND_STEPS.samsung.title}:** ${USB_DEBUG_BRAND_STEPS.samsung.step}`);
-    lines.push(`- **${USB_DEBUG_BRAND_STEPS.oppo_realme.title}:** ${USB_DEBUG_BRAND_STEPS.oppo_realme.step}`);
-    lines.push(`- **${USB_DEBUG_BRAND_STEPS.vivo.title}:** ${USB_DEBUG_BRAND_STEPS.vivo.step}`);
-    lines.push(`- **${USB_DEBUG_BRAND_STEPS.general_android.title}:** ${USB_DEBUG_BRAND_STEPS.general_android.step}`);
-  }
-
-  lines.push('- **Kiểm tra quan trọng ngay trong Tùy chọn nhà phát triển:** Tìm mục **Tắt định tuyến âm thanh USB (Disable USB audio routing)** và đảm bảo công tắc này **ĐANG TẮT (OFF)** — nếu lỡ gạt bật sẽ bị mất tiếng mic rời. Nếu có *Cấu hình USB mặc định*, chọn *Truyền tệp / MIDI*.');
-  lines.push('- **Mẹo xem video hướng dẫn nhanh:** Tìm từ khóa **`"Hướng dẫn mở gỡ lỗi usb"`** trên **TikTok, YouTube hoặc Google**. Với **OPPO, Realme/Redmi, Samsung dòng A/M** và một số máy Trung Quốc, sau khi bật xong hãy quay bằng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*) thay cho app "Máy ảnh" (cam thường). Chưa làm được gọi trực tiếp **082 919 1080** để shop hướng dẫn nhé!');
-  lines.push('- *(Lưu ý: **iPhone / iPad / MacBook** không dùng chế độ Gỡ lỗi USB.)*');
-  return lines.join('\n');
+/** Keep the existing entry point while correcting the old USB-debugging advice. */
+function buildUsbDebuggingGuide(_space, _matchedBrandIds = []) {
+  return [
+    '**Kiểm tra micro USB trên Android:**',
+    '- **Không cần bật Gỡ lỗi USB** để dùng micro thông thường; không mở Tùy chọn nhà phát triển chỉ để kết nối micro.',
+    '- Kiểm tra đúng đầu thu, cổng cắm và hỗ trợ USB audio của mẫu máy. Chỉ bật OTG nếu nhà sản xuất hướng dẫn cho đúng mẫu máy.',
+    '- Cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng.',
+    '- Nếu vẫn chưa nhận, gửi mẫu máy, phiên bản hệ điều hành và ứng dụng cho GAERU qua **082 919 1080** để được kiểm tra cụ thể.'
+  ].join('\n');
 }
 
 /**

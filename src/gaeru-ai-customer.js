@@ -62,24 +62,24 @@ const PRODUCT_SPECS = Object.freeze({
   'gaeru-k9': {
     name: 'GAERU K9',
     kind: 'mic',
-    role: 'Micro thu âm cài áo không dây nhỏ gọn (~7g), **không cần ghép Bluetooth hay cài app điều khiển riêng của micro** *(xem lưu ý bật OTG / Gỡ lỗi USB & chọn app quay trên một số dòng Android bên dưới)*.',
+    role: 'Micro thu âm cài áo không dây nhỏ gọn (~7g), **không cần ghép Bluetooth hay cài app điều khiển riêng của micro** *(xem lưu ý kiểm tra USB audio, OTG theo hướng dẫn nhà sản xuất và ứng dụng bên dưới)*.',
     audio: 'Thu đa hướng 360°, tần số 2.4GHz độ trễ < 15ms, chip DSP lọc ồn + bông lọc gió.',
     battery: 'Pin micro dùng liên tục khoảng **2,5 giờ**, sạc qua cổng Type-C (củ sạc **5V/1A**; sạc đầy tham khảo khoảng **1–1,5 giờ**).',
     range: 'Phạm vi thu ổn định lên đến **20 mét** (môi trường mở, tầm nhìn thẳng).',
     variantsGuide: 'Có phân loại bộ **1 Micro** / **2 Micro**, chân cắm **Lightning**, **Type-C**, hoặc **Type-C kèm đầu chuyển (Lightning / Micro-USB / USB-A)**.',
-    compatibility: 'Tương thích **iPhone 15–18 / iPad / Android / MacBook Type-C** (bản **Type-C**), **iPhone 14 trở xuống & iPad Lightning** (bản **Lightning**), máy Android cũ (bản **+ chuyển Micro-USB**) và **Laptop/PC Windows** (bản **+ chuyển USB-A**). *Lưu ý Android:* Máy **OPPO, vivo, Realme/Redmi…** vào *Cài đặt → gõ `"OTG"` → bật Kết nối OTG*; máy Android không có OTG hoặc **Samsung** bật **Gỡ lỗi USB**; trên **OPPO, Realme/Redmi, Samsung dòng A/M** & một số máy Trung Quốc, app **"Máy ảnh" (cam thường)** chỉ dùng mic máy nên hãy quay bằng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*).',
+    compatibility: 'Tương thích **iPhone 15–18 / iPad / Android / MacBook Type-C** (bản **Type-C**), **iPhone 14 trở xuống & iPad Lightning** (bản **Lightning**), máy Android cũ (bản **+ chuyển Micro-USB**) và **Laptop/PC Windows** (bản **+ chuyển USB-A**). *Lưu ý Android:* Kiểm tra hỗ trợ **USB audio**, cổng và đầu thu thực tế. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy. Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.',
     fit: 'quay TikTok/Vlog cơ bản, livestream bán hàng, dạy học online, phỏng vấn 2 người tiết kiệm chi phí',
     defaultPrice: 'Từ 289.000 ₫'
   },
   'gaeru-m3': {
     name: 'GAERU M3',
     kind: 'mic',
-    role: 'Bộ micro thu âm cài áo không dây (2 mic + 1 đầu thu Type-C + hộp sạc hiển thị % pin), **không cần ghép Bluetooth** *(xem lưu ý bật OTG / Gỡ lỗi USB & app quay trên một số dòng Android bên dưới)*.',
+    role: 'Bộ micro thu âm cài áo không dây (2 mic + 1 đầu thu Type-C + hộp sạc hiển thị % pin), **không cần ghép Bluetooth** *(xem lưu ý kiểm tra USB audio, OTG theo hướng dẫn nhà sản xuất và ứng dụng bên dưới)*.',
     audio: 'Thu đa hướng 360°, chất lượng **24-bit / 48kHz**, SNR 100 dB, Max SPL 120 dB, giảm ồn AI thông minh + tự động cân bằng âm lượng.',
     battery: 'Một bộ phát dùng tới **3,5 giờ** liên tục; tổng thời lượng tới **24 giờ** khi luân phiên 2 mic cùng hộp sạc **500 mAh** (sạc hộp bằng nguồn chuẩn **5V/1A – 5V/2A**, đầy tham khảo khoảng **1,5–2 giờ** tùy củ sạc; tránh sạc siêu nhanh công suất quá cao).',
     range: 'Khoảng cách truyền lên đến **20 mét** trong môi trường mở không vật cản.',
     variantsGuide: 'Bộ **2 Micro + hộp sạc**, đầu thu **Type-C** kèm tùy chọn **đầu chuyển Lightning**, **chuyển Micro-USB** hoặc **chuyển USB-A**.',
-    compatibility: 'Tương thích trực tiếp thiết bị cổng **Type-C** (**iPhone 15–18, Android mới, iPad / Tablet Type-C, MacBook / Laptop USB-C**); có sẵn phân loại kèm **đầu chuyển Lightning** (iPhone 14 trở xuống), **Micro-USB** (máy cũ) và **chuyển USB (USB-A)** cho **PC / Laptop Windows**. *Lưu ý Android:* Máy **OPPO, vivo, Realme/Redmi…** bật **Kết nối OTG**; máy Android không có OTG hoặc **Samsung** bật **Gỡ lỗi USB**; trên **OPPO, Realme/Redmi, Samsung dòng A/M** & một số máy Trung Quốc, app **"Máy ảnh" (cam thường)** chỉ dùng mic điện thoại nên hãy quay qua **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*).',
+    compatibility: 'Tương thích trực tiếp thiết bị cổng **Type-C** (**iPhone 15–18, Android mới, iPad / Tablet Type-C, MacBook / Laptop USB-C**); có sẵn phân loại kèm **đầu chuyển Lightning** (iPhone 14 trở xuống), **Micro-USB** (máy cũ) và **chuyển USB (USB-A)** cho **PC / Laptop Windows**. *Lưu ý Android:* Kiểm tra hỗ trợ **USB audio**, cổng và đầu thu thực tế. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy. Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.',
     fit: 'vlog, livestream nhiều giờ, phỏng vấn 2 người cần pin lâu và kiểm soát % pin',
     defaultPrice: '1.200.000 ₫'
   },
@@ -612,7 +612,7 @@ function buildProductGuideAnswer({ slug, displayName, space }) {
       ['gaeru-k9', 'gaeru-m3', 'gaeru-g1-ultra'].includes(slug)) {
     return (
       `**Ý nghĩa đèn báo trên ${displayName}:**\n` +
-      '- **Đèn nhấp nháy luân phiên (đỏ/xanh) hoặc nháy chậm:** Micro đang **chờ ghép nối với đầu thu RX** — hãy cắm sát đầu thu vào điện thoại (tháo ốp dày; với OPPO/Realme/Vivo/Tecno/Infinix nhớ bật **Kết nối OTG** trong Cài đặt).\n' +
+      '- **Đèn nhấp nháy luân phiên (đỏ/xanh) hoặc nháy chậm:** Micro đang **chờ ghép nối với đầu thu RX** — kiểm tra pin và cắm sát đầu thu vào thiết bị tương thích (tháo ốp dày nếu vướng; chỉ bật OTG theo hướng dẫn của nhà sản xuất cho đúng mẫu máy).\n' +
       '- **Đèn sáng đứng ổn định:** Micro và đầu thu đã kết nối thành công, sẵn sàng thu âm.\n' +
       '- **Đèn nháy đỏ liên tục / tắt nhanh:** Micro đang **pin yếu** — hãy sạc lại bằng nguồn **5V/1A – 5V/2A** (với hộp sạc **M3 / G1 ULTRA**, lau khô sạch chân tiếp xúc đồng trước khi đặt vào hộp).\n' +
       `- 📖 [Xem hướng dẫn xử lý lỗi ${displayName}](${guideLink})`
@@ -637,9 +637,9 @@ function buildProductGuideAnswer({ slug, displayName, space }) {
     const stepLines = guide.steps.slice(0, 5).map(([title, text], idx) => `${idx + 1}. **${title}:** ${text}`);
     const androidNote = ['gaeru-k9', 'gaeru-m3', 'gaeru-g1-ultra'].includes(slug)
       ? '\n**Lưu ý sử dụng quan trọng trên điện thoại Android:**\n' +
-        '- **Bật OTG (OPPO, vivo, Realme/Redmi…):** Vào *Cài đặt → ô tìm kiếm → gõ `"OTG"` → chọn `"Kết nối OTG"` → kích hoạt mở lên* (hoặc tìm YouTube *"hướng dẫn mở OTG"*).\n' +
-        '- **Máy Android không có OTG hoặc Samsung:** Cần kích hoạt **"Gỡ lỗi USB"** trước khi sử dụng (tìm video *"Hướng dẫn mở gỡ lỗi usb"* trên TikTok / YouTube / Google).\n' +
-        '- **Chọn app Camera quay video (OPPO, Realme/Redmi, Samsung dòng A/M & một số máy Trung Quốc):** App **"Máy ảnh" (cam thường)** chỉ dùng mic của điện thoại → hãy quay bằng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*).\n' +
+        '- **Kiểm tra thiết bị:** Chọn đúng đầu thu và kiểm tra hỗ trợ USB audio. Chỉ bật **OTG** nếu nhà sản xuất hướng dẫn cho đúng mẫu máy.\n' +
+        '- **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Nếu chưa nhận mic, kiểm tra cổng cắm, quyền micro và nguồn âm thanh trong ứng dụng.\n' +
+        '- **Kiểm tra ứng dụng:** Chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc mẫu máy, hệ điều hành và phiên bản ứng dụng.\n' +
         '- **Cần hướng dẫn trực tiếp:** Chưa rõ bước nào hãy gọi ngay **082 919 1080** để shop hướng dẫn trực tiếp nhé!'
       : '';
     return `**Hướng dẫn sử dụng nhanh ${displayName}:**\n${stepLines.join('\n')}${androidNote}\n- 📖 [Xem đầy đủ hướng dẫn & xử lý lỗi ${displayName}](${guideLink})`;
@@ -962,7 +962,7 @@ function buildProductSpecificAnswer({ prodEntry, question, space, detailed, hist
     if (pinRange) lines.push(`- **Pin & phạm vi:** ${pinRange}`);
     if (spec?.compatibility && !asksCompat) {
       if (spec?.kind === 'mic' && slug !== 'gaeru-g1-ultra') {
-        lines.push('- **Tương thích & lưu ý Android:** Hỗ trợ **Type-C / Lightning / USB-A / Micro-USB** theo phân loại. Máy **OPPO, vivo, Realme/Redmi…** bật **Kết nối OTG**; máy **Samsung** / Android không có OTG bật **Gỡ lỗi USB**; trên **OPPO, Realme/Redmi, Samsung dòng A/M** hãy quay bằng **TikTok, CapCut, Ulike, WutaCam (VutaCam), B612** hoặc **Open Camera** (*Micro ngoài*).');
+        lines.push('- **Tương thích & lưu ý Android:** Chọn đúng cổng và đầu thu theo phân loại; kiểm tra hỗ trợ USB audio. Chỉ bật OTG theo hướng dẫn của nhà sản xuất, cấp quyền micro, chọn nguồn micro ngoài nếu có và ghi thử. Không cần bật Gỡ lỗi USB để dùng micro thông thường.');
       } else {
         lines.push(`- **Tương thích:** ${spec.compatibility}`);
       }
@@ -1013,7 +1013,7 @@ function buildComparisonAnswer(matchedItems, questionNorm, catalog = []) {
     const spec = PRODUCT_SPECS[key];
     if (!spec && !prod) continue;
     const priceStr = getPriceSummaryFromProduct(prod, spec);
-    if (key === 'gaeru-k9') rows.push(`- **GAERU K9 (${priceStr}):** Nhỏ gọn nhất, không hộp sạc, không cần Bluetooth (một số máy Android cần bật OTG / quay qua app tải từ kho ứng dụng), pin **2,5h/mic**, cự ly 20m — hợp quay vlog ngắn, dạy học, tối ưu chi phí.`);
+    if (key === 'gaeru-k9') rows.push(`- **GAERU K9 (${priceStr}):** Nhỏ gọn nhất, không hộp sạc, không cần Bluetooth (kiểm tra USB audio, OTG theo hướng dẫn nhà sản xuất và ứng dụng nhận mic ngoài), pin **2,5h/mic**, cự ly 20m — hợp quay vlog ngắn, dạy học, tối ưu chi phí.`);
     else if (key === 'gaeru-m3') rows.push(`- **GAERU M3 (${priceStr}):** Kèm **hộp sạc hiển thị % pin** (tổng tới 24h), 24-bit/48kHz, giảm ồn AI, đầu thu Type-C — hợp quay/live nhiều giờ cần pin bền.`);
     else if (key === 'gaeru-g1-ultra') rows.push(`- **GAERU G1 ULTRA (${priceStr}):** Micro đa thiết bị chuyên nghiệp (điện thoại + máy ảnh 3.5mm + PC), có tai nghe kiểm âm & nhạc nền Bluetooth.`);
     else if (key === 'gaeru-p01') rows.push(`- **GAERU P01 (${priceStr}):** Gimbal AI **tự động xoay 360° quay theo người** (pin ~6–8h), hợp tự quay/livestream rảnh tay.`);
@@ -1387,7 +1387,7 @@ function buildCapabilityHelpAnswer(primaryProd) {
   return (
     'Mình là **GAERU AI** — trợ lý tư vấn & CSKH của GAERU. Mình có thể hỗ trợ ngay cho bạn:\n' +
     '- **Tư vấn & so sánh thiết bị:** Micro thu âm (**K9, M3, G1 ULTRA**), Gimbal AI (**P01**), Gậy tripod (**P185**).\n' +
-    '- **Kiểm tra tương thích & hướng dẫn dùng:** Chọn đúng chân cắm (**Type-C / Lightning / USB-A / Micro-USB**), bật **OTG / Gỡ lỗi USB**, app quay Android & xử lý lỗi thu âm.\n' +
+    '- **Kiểm tra tương thích & hướng dẫn dùng:** Chọn đúng chân cắm (**Type-C / Lightning / USB-A / Micro-USB**), kiểm tra USB audio, OTG theo hướng dẫn nhà sản xuất, quyền micro và nguồn âm thanh của ứng dụng.\n' +
     '- **Đặt mua nhanh & ưu đãi:** Báo giá, kiểm tra tồn kho, gửi **nút Mua ngay** đúng phân loại, Freeship, voucher & **GAERU Xu**.\n' +
     '- **Đơn hàng & hậu mãi:** Tra cứu đơn (**GR-...**), đổi mới 1:1 trong 7 ngày, bảo hành 12 tháng hoặc kết nối **nhân viên tư vấn**.' +
     tail

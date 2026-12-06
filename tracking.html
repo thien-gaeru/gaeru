@@ -30,7 +30,7 @@
         <header class="tracking-intro">
           <p class="eyebrow">Dịch vụ khách hàng</p>
           <h1>Theo dõi đơn hàng.</h1>
-          <p>Nhập mã đơn hàng và số điện thoại hoặc email đã dùng khi đặt hàng để tra cứu tiến độ xử lý và hành trình giao hàng.</p>
+          <p>Nhập mã đơn hàng và số điện thoại hoặc email đã dùng khi đặt hàng để tra cứu tiến độ xử lý và hành trình giao hàng. Cần đổi, trả hàng? Xem <a href="#rma-section">hướng dẫn gửi yêu cầu và tra cứu hồ sơ</a>.</p>
         </header>
 
         <section class="tracking-card" aria-label="Biểu mẫu tra cứu đơn hàng">
@@ -39,9 +39,10 @@
             <div class="form-row">
               <label for="orderNumber">Mã đơn hàng</label>
               <div class="tracking-input-wrap">
-                <input type="text" id="orderNumber" name="orderNumber" placeholder="Nhập hoặc dán mã đơn (VD: GAE-261125...)" required autocomplete="off" autocorrect="off" autocapitalize="characters">
+                <input type="text" id="orderNumber" name="orderNumber" placeholder="VD: GR-20261206-AB12CD34EF" required autocomplete="off" autocorrect="off" autocapitalize="characters" aria-describedby="order-number-help">
                 <button type="button" class="tracking-inline-btn" data-tracking-paste="orderNumber">Dán</button>
               </div>
+              <p id="order-number-help">Nhập nguyên mã trong email xác nhận đơn hàng. Mã cũ bắt đầu bằng GAE- vẫn được hỗ trợ.</p>
             </div>
 
             <div class="form-row">
@@ -65,6 +66,7 @@
 
         <div id="tracking-error" class="tracking-error-alert" role="alert" hidden></div>
         <div id="tracking-result" aria-live="polite"></div>
+        <noscript><p>Để gửi yêu cầu đổi, trả hàng, vào <a href="/tai-khoan#orders">Tài khoản → Đơn hàng</a> hoặc gọi <a href="tel:0829191080">082 919 1080</a>. Bật JavaScript để tra cứu đơn hàng và hồ sơ RMA tại trang này.</p></noscript>
       </div>
     </main>
     <div id="site-footer"></div>

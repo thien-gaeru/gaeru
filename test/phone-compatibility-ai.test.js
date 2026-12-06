@@ -150,7 +150,7 @@ test('GAERU AI accurately recommends connector ports across Tablets, Laptops and
   }
 });
 
-test('GAERU AI provides detailed per-brand OTG and USB Debugging guides', async () => {
+test('GAERU AI qualifies OTG by manufacturer guidance and corrects microphone USB-debugging advice', async () => {
   const otgAll = await generateGaeruAiResponse({ question: 'Hướng dẫn mở OTG cho từng loại máy khi kết nối mic GAERU', catalog: CATALOG });
   assert.ok(otgAll.answer.includes('OPPO'));
   assert.ok(otgAll.answer.includes('Realme'));
@@ -164,16 +164,14 @@ test('GAERU AI provides detailed per-brand OTG and USB Debugging guides', async 
   assert.ok(otgVivo.answer.includes('OTG'));
 
   const usbAll = await generateGaeruAiResponse({ question: 'Hướng dẫn mở gỡ lỗi USB cho từng loại máy Android để kết nối mic', catalog: CATALOG });
-  assert.ok(usbAll.answer.includes('HyperOS'));
-  assert.ok(usbAll.answer.includes('Samsung'));
-  assert.ok(usbAll.answer.includes('OPPO'));
-  assert.ok(usbAll.answer.includes('vivo'));
-  assert.ok(usbAll.answer.includes('Tắt định tuyến âm thanh USB'));
-  assert.ok(usbAll.answer.includes('iPhone / iPad'));
+  assert.ok(usbAll.answer.includes('Không cần bật Gỡ lỗi USB'));
+  assert.ok(usbAll.answer.includes('quyền micro'));
+  assert.ok(usbAll.answer.includes('nhà sản xuất'));
+  assert.doesNotMatch(usbAll.answer,/7 lần|bật \*\*Gỡ lỗi USB/);
 
   const usbXiaomi = await generateGaeruAiResponse({ question: 'Xiaomi Redmi Note 14 bật gỡ lỗi usb chỗ nào?', catalog: CATALOG });
-  assert.ok(usbXiaomi.answer.includes('Phiên bản MIUI / Phiên bản HyperOS'));
-  assert.ok(usbXiaomi.answer.includes('Gỡ lỗi USB'));
+  assert.ok(usbXiaomi.answer.includes('Không cần bật Gỡ lỗi USB'));
+  assert.ok(usbXiaomi.answer.includes('ghi thử'));
 });
 
 test('GAERU AI distinguishes iOS 18+ manual external mic selection from iOS under 18 automatic plug-and-play', async () => {
@@ -605,7 +603,8 @@ test('GAERU AI resolves global quick-reply chips, Vietnamese chat shorthands, an
 
   const chipConnect = await generateGaeruAiResponse({ question: 'Hướng dẫn kết nối thiết bị', catalog: CATALOG });
   assert.ok(chipConnect.answer.includes('iOS 18+'));
-  assert.ok(chipConnect.answer.includes('Kết nối OTG'));
+  assert.ok(chipConnect.answer.includes('OTG'));
+  assert.ok(chipConnect.answer.includes('nhà sản xuất'));
   assert.ok(chipConnect.answer.includes('GAERU G1 ULTRA'));
 
   const shorthandCompat = await generateGaeruAiResponse({ question: 'ip15 cắm M3 đc k?', catalog: CATALOG });

@@ -779,3 +779,4 @@
     width: 100%;
   }
 }
+[data-rma-new-request] a { color: #005bb5; text-decoration: underline; text-underline-offset: .15em; }

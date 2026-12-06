@@ -14,7 +14,7 @@ let esbuild = null;
 try { esbuild = require('esbuild'); } catch {}
 
 const COMPRESS_THRESHOLD = 1024;
-const SKIP_CACHE_FILES = new Set(['account.js', 'checkout-flow.js', 'payment-result.js', 'account-security.js', 'account-deletion.js']);
+const SKIP_CACHE_FILES = new Set(['account.js', 'payment-result.js', 'account-security.js', 'account-deletion.js']);
 const TEXT_ASSET_MIME = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8'

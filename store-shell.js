@@ -560,22 +560,57 @@ function normalizeShellSearchText(value) {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/gi, "d")
     .toLowerCase()
-    .replace(/\bmicro(?:phone)?\b/g, "mic")
-    .replace(/\s+/g, " ")
+    .replace(/\bmicro[\s-]*usb\b/g, "microusb")
+    .replace(/\b(?:usb|type)[\s-]*c\b/g, "usbc")
+    .replace(/\busb[\s-]*a\b/g, "usba")
+    .replace(/\b(?:mic|microphone)\b/g, "micro")
+    .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
+
+// Search aliases describe published connector labels, not device compatibility.
+// In particular a remote's charging port is not a microphone receiver port.
+const shellSearchPortTokens = new Set(["usbc", "usba", "microusb", "lightning"]);
+function shellSearchSku(value) { return normalizeShellSearchText(value).replace(/\s/g, ""); }
+function searchCatalogProducts(catalog, query) {
+  const needle = normalizeShellSearchText(query);
+  if (!needle) return catalog;
+  const tokens = needle.split(" ");
+  const skuNeedle = shellSearchSku(query);
+  return catalog.map((product, order) => {
+    const variants = (product.variants || []).filter((variant) => variant.active !== false);
+    const skuValues = [product.sku, ...variants.map((variant) => variant.sku)];
+    // The lightweight index exposes all SKUs in tags; older cached indexes
+    // remain searchable until refreshed with variant metadata.
+    const tags = Array.isArray(product.tags) ? product.tags : [];
+    const exactSku = [...skuValues, ...tags].some((value) => value && shellSearchSku(value) === skuNeedle);
+    const variantText = variants.map((variant) => [variant.name, variant.sku, ...Object.values(variant.options || {})].join(" ")).join(" ");
+    const hay = normalizeShellSearchText([product.name, product.cardTitle, product.slug, product.sku, product.description, product.desc, product.cardSummary, product.category, product.descriptor, ...tags, SHELL_SEARCH_CATEGORY_ALIASES[product.category] || "", variantText].join(" "));
+    const portText = normalizeShellSearchText(variants.map((variant) => {
+      const options = Object.entries(variant.options || {});
+      const connectorOptions = options.filter(([key]) => /\b(?:cong|chan|phan loai)\b/.test(normalizeShellSearchText(key))).map(([, value]) => value);
+      const audioName = product.category === "audio" && !/\b(?:sac|remote)\b/.test(normalizeShellSearchText(variant.name)) ? variant.name : "";
+      return [audioName, ...connectorOptions].join(" ");
+    }).join(" "));
+    const matches = exactSku || tokens.every((token) => (shellSearchPortTokens.has(token) ? portText : hay).includes(token));
+    const title = normalizeShellSearchText(product.name);
+    return { product, order, matches, score: exactSku ? 1000 : title === needle ? 200 : title.startsWith(needle) ? 100 : 0 };
+  }).filter((entry) => entry.matches).sort((a, b) => b.score - a.score || a.order - b.order).map((entry) => entry.product);
+}
+window.GAERUCatalogSearch = Object.freeze({
+  normalize: normalizeShellSearchText,
+  search: searchCatalogProducts,
+  hasPortQuery: (query) => normalizeShellSearchText(query).split(" ").some((token) => shellSearchPortTokens.has(token)),
+  hasExactSku: (catalog, query) => catalog.some((product) => [product.sku, ...(product.variants || []).filter((variant) => variant.active !== false).map((variant) => variant.sku)].some((sku) => sku && shellSearchSku(sku) === shellSearchSku(query)))
+});
 
 function filterSearchProducts(query) {
   const needle = normalizeShellSearchText(query);
   if (!needle) return [];
+  const catalog = window.GAERUStore?.products;
+  if (Array.isArray(catalog) && catalog.length) return searchCatalogProducts(catalog, query);
   if (edgeSearchIndex && Array.isArray(edgeSearchIndex)) {
-    const tokens = needle.split(" ").filter(Boolean);
-    return edgeSearchIndex.filter((p) => {
-      const tags = Array.isArray(p.tags) ? p.tags.join(" ") : "";
-      const aliases = SHELL_SEARCH_CATEGORY_ALIASES[p.category] || "";
-      const hay = normalizeShellSearchText([p.name, p.slug, p.sku, p.desc, p.category, tags, aliases].join(" "));
-      return tokens.every((tok) => hay.includes(tok));
-    });
+    return searchCatalogProducts(edgeSearchIndex, query);
   }
   return window.GAERUStore?.searchProducts(query) ?? [];
 }
@@ -637,7 +672,10 @@ searchInput?.addEventListener("input", () => {
     }
 
     // Tier 3.1: Semantic storefront search rescue for natural-language queries or sparse lexical hits
-    if (query.length >= 4 && matches.length < 2) {
+    const loadedCatalog = window.GAERUStore?.products;
+    const searchCatalog = loadedCatalog?.length ? loadedCatalog : edgeSearchIndex || [];
+    const structuredQuery = window.GAERUCatalogSearch.hasPortQuery(query) || window.GAERUCatalogSearch.hasExactSku(searchCatalog, query);
+    if (query.length >= 4 && matches.length < 2 && !structuredQuery) {
       semanticSearchTimer = window.setTimeout(() => {
         if (searchInput.value.trim() !== query) return;
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
