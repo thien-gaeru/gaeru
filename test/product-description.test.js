@@ -104,6 +104,8 @@ test('client description renderers wrap assets and catalog images in <picture> w
       { type: 'image', url: '/assets/products/g1-ultra-clean.webp', alt: 'G1' }
     ]
   });
-  assert.match(customHtml, new RegExp(`<picture><source type="image/avif" srcset="/api/catalog-images/${catId}\\?v=v2&format=avif&w=480 480w`));
+  assert.match(customHtml, new RegExp(`<picture><source type="image/avif" srcset="/api/catalog-images/${catId}\\?v=v2&amp;format=avif&amp;w=480 480w`));
+  const doc = require('linkedom').parseHTML(customHtml).document;
+  assert.match(doc.querySelector('source').getAttribute('srcset'), new RegExp(`/api/catalog-images/${catId}\\?v=v2&format=avif&w=480 480w`));
   assert.match(customHtml, /<picture><source type="image\/avif" srcset="\/assets\/products\/g1-ultra-clean\.avif">/);
 });
