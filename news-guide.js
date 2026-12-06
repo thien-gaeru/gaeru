@@ -14,7 +14,8 @@
     ['thu-am-podcast-phong-van-hai-nguoi-can-bang-am-luong', {topic:'Kỹ thuật thu âm', models:['m3']}],
     ['setup-goc-quay-livestream-tai-nha-duoi-1-trieu', {topic:'Livestream', models:['p185']}],
     ['thu-am-ngoai-troi-khong-bi-gio-giat-deadcat-loc-ai', {topic:'Kỹ thuật thu âm', models:['m3']}],
-    ['dien-thoai-khong-nhan-micro-thu-am-cach-khac-phuc', {topic:'Hỗ trợ kết nối', models:['k9']}]
+    ['dien-thoai-khong-nhan-micro-thu-am-cach-khac-phuc', {topic:'Hỗ trợ kết nối', models:['k9']}],
+    ['phan-biet-cac-loai-chan-cam-micro-va-cach-chon-khi-mua-hang', {topic:'Hướng dẫn chọn mua', models:['k9','m3','g1-ultra']}]
   ]);
   const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => entities[char]);

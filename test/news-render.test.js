@@ -50,6 +50,8 @@ test('edited guides render matching, accessible sections on the server and brows
  // A change to a different post or an old-format revision retains the plain-text renderer.
  const reader=require('../news-guide');
  assert.match(reader.render({...post,slug:'thu-am-podcast-phong-van-hai-nguoi-can-bang-am-luong'},''),/<figcaption>Ảnh sản phẩm: <a href="\/san-pham\/gaeru-m3">GAERU M3<\/a><\/figcaption>/);
+ assert.equal(reader.isGuide({...post,slug:'phan-biet-cac-loai-chan-cam-micro-va-cach-chon-khi-mua-hang'}),true);
+ assert.match(reader.render({...post,slug:'phan-biet-cac-loai-chan-cam-micro-va-cach-chon-khi-mua-hang'},''),/<figcaption>Ảnh sản phẩm: <a href="\/san-pham\/gaeru-k9">GAERU K9<\/a> · <a href="\/san-pham\/gaeru-m3">GAERU M3<\/a> · <a href="\/san-pham\/gaeru-g1-ultra">GAERU G1 ULTRA<\/a><\/figcaption>/);
  assert.equal(reader.isGuide({...post,slug:'other-news'}),false);
  assert.equal(reader.isGuide({...post,body:'Chữ thông thường.'}),false);
 });
