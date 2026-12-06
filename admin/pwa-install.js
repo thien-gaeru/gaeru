@@ -49,18 +49,18 @@
     let platformHtml = '';
     if (isStandalone) {
       platformHtml = '<div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:14px;color:#065f46;margin:14px 0;font-size:14px;display:flex;align-items:center;gap:10px">' +
-        '<span style="font-size:22px">✅</span><div><strong>Ứng dụng đã được cài đặt!</strong><br>Bạn đang sử dụng GAERU CEO ở chế độ ứng dụng độc lập trên thiết bị này.</div>' +
+        '<span style="display:inline-flex;align-items:center;color:#059669" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span><div><strong>Ứng dụng đã được cài đặt!</strong><br>Bạn đang sử dụng GAERU CEO ở chế độ ứng dụng độc lập trên thiết bị này.</div>' +
       '</div>';
     } else if (deferredPrompt) {
       platformHtml = '<div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;padding:16px;margin:14px 0;text-align:center">' +
         '<p style="margin:0 0 12px;font-size:14px;color:#1e40af"><strong>Thiết bị hỗ trợ cài đặt trực tiếp 1 chạm!</strong><br>Bấm nút bên dưới để thêm GAERU CEO vào màn hình chính điện thoại hoặc máy tính.</p>' +
         '<button type="button" class="primary-button" data-pwa-trigger-install style="background:#0055b8;color:#fff;padding:10px 24px;font-size:14px;border-radius:999px;font-weight:600;display:inline-flex;align-items:center;gap:8px">' +
-          '📲 Cài đặt ngay lên thiết bị' +
+          '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg> Cài đặt ngay lên thiết bị' +
         '</button>' +
       '</div>';
     } else if (isIOS) {
       platformHtml = '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:14px 0;font-size:13px;line-height:1.6">' +
-        '<strong style="display:block;color:#0f172a;font-size:14px;margin-bottom:8px">🍎 Hướng dẫn cài đặt trên iPhone / iPad (iOS):</strong>' +
+        '<strong style="display:block;color:#0f172a;font-size:14px;margin-bottom:8px">Hướng dẫn cài đặt trên iPhone / iPad (iOS):</strong>' +
         '<ol style="margin:0;padding-left:20px;color:#334155">' +
           '<li>Mở trang quản trị này trong trình duyệt <strong>Safari</strong>.</li>' +
           '<li>Bấm nút <strong>Chia sẻ (Share)</strong> <span style="font-size:16px">⎋</span> ở thanh công cụ dưới đáy màn hình.</li>' +
@@ -89,7 +89,7 @@
       '<div style="max-height:calc(85vh - 120px);overflow-y:auto;padding-right:4px">' +
         platformHtml +
         '<div style="border-top:1px solid #e2e8f0;padding-top:14px;margin-top:14px">' +
-          '<div style="font-size:13px;font-weight:600;color:#0f172a;margin-bottom:8px">📱 Quét mã QR bằng Camera điện thoại để mở &amp; cài đặt:</div>' +
+          '<div style="font-size:13px;font-weight:600;color:#0f172a;margin-bottom:8px;display:flex;align-items:center;gap:6px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg> Quét mã QR bằng Camera điện thoại để mở &amp; cài đặt:</div>' +
           '<div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">' +
             '<div style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:8px;display:inline-block">' +
               '<img src="' + qrUrl + '" alt="QR Code mở GAERU CEO" width="140" height="140" style="display:block;border-radius:6px">' +
@@ -162,10 +162,10 @@
     const buttons = document.querySelectorAll('[data-pwa-install-action]');
     buttons.forEach(btn => {
       if (isStandalone) {
-        btn.innerHTML = '<span aria-hidden="true">📱</span> <span>App đã cài</span>';
+        btn.innerHTML = '<svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg><span>App đã cài</span>';
         btn.title = 'Đang chạy ở chế độ App độc lập';
       } else {
-        btn.innerHTML = '<span aria-hidden="true">📲</span> <span>Cài đặt App</span>';
+        btn.innerHTML = '<svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg><span>Cài đặt App</span>';
         btn.title = 'Cài đặt app GAERU CEO cho Android & iOS';
       }
     });

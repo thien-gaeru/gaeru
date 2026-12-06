@@ -14,7 +14,7 @@
 #orders-view .order-table-row{cursor:default}
 #orders-view .order-table-row:hover{background:#fbfcfd}
 #orders-view .order-select-cell{display:flex;align-items:center;justify-content:center;margin:0;padding:0;min-width:0}
-#orders-view .order-select-cell input{width:18px;height:18px;min-height:18px;margin:0;accent-color:#087e8b;cursor:pointer}
+#orders-view .order-select-cell input{width:24px;height:24px;min-width:24px;min-height:24px;margin:0;accent-color:#087e8b;cursor:pointer}
 #orders-view .order-action-cell{justify-self:end;display:flex;flex-direction:column;align-items:flex-end;gap:5px;min-width:0;max-width:100%}
 #orders-view .order-action-cell button{white-space:nowrap}
 #orders-view .order-action-cell small{white-space:normal;text-align:right;max-width:150px;overflow-wrap:anywhere;line-height:1.35}
@@ -68,7 +68,7 @@
 #order-restoration-dialog form{display:grid;gap:16px;padding:20px 24px}
 #order-restoration-dialog label{display:grid;gap:8px}
 #order-restoration-dialog label:has(input[type=checkbox]){display:flex;align-items:flex-start;gap:10px}
-#order-restoration-dialog input[type=checkbox]{flex:none;width:20px;height:20px;margin:2px 0}
+#order-restoration-dialog input[type=checkbox]{flex:none;width:24px;height:24px;min-width:24px;min-height:24px;margin:0}
 #order-restoration-dialog textarea{width:100%;min-height:90px;resize:vertical}
 @media(max-width:1100px){#orders-view .order-tabs{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:480px){#orders-view .order-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}#order-restoration-dialog form{padding:16px}}

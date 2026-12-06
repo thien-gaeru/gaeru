@@ -141,12 +141,12 @@
             </p>
           </div>
           <div style="display:flex; align-items:center; gap:16px;">
-            <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; user-select:none;">
-              <input type="checkbox" id="barcode-sound-toggle" checked style="accent-color:#16a34a; width:16px; height:16px;">
-              <span>🔊 Âm thanh phản hồi (Beep)</span>
+            <label style="display:inline-flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; user-select:none;">
+              <input type="checkbox" id="barcode-sound-toggle" checked style="accent-color:#16a34a; width:24px; height:24px; min-width:24px; min-height:24px;">
+              <span style="display:inline-flex; align-items:center; gap:5px;"><svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg> Âm thanh phản hồi (Beep)</span>
             </label>
-            <button type="button" class="secondary-button" id="barcode-refresh-metrics" style="padding:6px 12px; font-size:13px;">
-              🔄 Làm mới số liệu
+            <button type="button" class="secondary-button" id="barcode-refresh-metrics" style="padding:6px 12px; font-size:13px; display:inline-flex; align-items:center; gap:6px;">
+              <svg class="admin-inline-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg> Làm mới số liệu
             </button>
           </div>
         </div>
@@ -177,23 +177,23 @@
 
         <!-- Navigation Tabs -->
         <div class="barcode-tabs" role="tablist" style="display:flex; gap:8px; border-bottom:2px solid var(--border-color, #e5e7eb); margin-bottom:20px; overflow-x:auto;">
-          <button type="button" role="tab" aria-selected="true" class="barcode-tab-btn is-active" data-tab="lookup" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid #2563eb; color:#2563eb; cursor:pointer;">
-            🔍 Tra Cứu (Lookup)
+          <button type="button" role="tab" aria-selected="true" class="barcode-tab-btn is-active" data-tab="lookup" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid #2563eb; color:#2563eb; cursor:pointer; display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">
+            <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg> Tra Cứu (Lookup)
           </button>
-          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="packing" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer;">
-            📦 Đóng Gói & Xuất Kho
+          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="packing" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer; display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">
+            <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg> Đóng Gói &amp; Xuất Kho
           </button>
-          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="inbound" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer;">
-            📥 Nhập Kho Nhanh
+          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="inbound" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer; display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">
+            <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Nhập Kho Nhanh
           </button>
-          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="cycle_count" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer;">
-            📊 Kiểm Kê Tồn Kho
+          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="cycle_count" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer; display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">
+            <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg> Kiểm Kê Tồn Kho
           </button>
-          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="print" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer;">
-            🏷️ In Tem Mã Vạch (Code 128)
+          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="print" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer; display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">
+            <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg> In Tem Mã Vạch (Code 128)
           </button>
-          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="history" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer;">
-            🕒 Lịch Sử Quét
+          <button type="button" role="tab" aria-selected="false" class="barcode-tab-btn" data-tab="history" style="padding:10px 18px; font-weight:600; font-size:14px; border:none; background:transparent; border-bottom:3px solid transparent; color:var(--text-muted, #4b5563); cursor:pointer; display:inline-flex; align-items:center; gap:6px; white-space:nowrap;">
+            <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg> Lịch Sử Quét
           </button>
         </div>
 
@@ -201,7 +201,7 @@
         <div style="background:var(--card-bg, #ffffff); border:2px solid #3b82f6; border-radius:10px; padding:16px 20px; margin-bottom:20px; box-shadow:0 4px 12px rgba(59,130,246,0.08);">
           <form id="barcode-global-scan-form" style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
             <div style="flex:1; min-width:0; flex-basis:220px; position:relative;">
-              <span style="position:absolute; left:12px; top:50%; transform:translateY(-50%); font-size:18px;" aria-hidden="true">🎯</span>
+              <span style="position:absolute; left:12px; top:50%; transform:translateY(-50%); display:inline-flex; color:#2563eb;" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg></span>
               <input type="text" id="barcode-master-input" aria-label="Quét mã vạch hoặc nhập SKU, mã đơn, vận đơn" autofocus autocomplete="off" placeholder="Quét mã vạch hoặc gõ SKU / Mã đơn / Vận đơn rồi nhấn Enter..." style="width:100%; box-sizing:border-box; padding:12px 14px 12px 40px; font-size:16px; font-weight:600; font-family:ui-monospace, monospace; border:1px solid #d1d5db; border-radius:6px; outline:none;">
             </div>
             <button type="submit" class="primary-button" style="padding:12px 24px; font-size:15px; font-weight:700; background:#2563eb; color:#fff; border:none; border-radius:6px; cursor:pointer;">
@@ -251,7 +251,7 @@
                   <div style="font-size:13px; color:var(--text-muted, #4b5563);">Đơn hàng sẵn sàng xuất kho và bàn giao hãng vận chuyển.</div>
                 </div>
                 <button type="button" id="btn-dispatch-order" class="primary-button" style="background:#16a34a; font-size:15px; padding:10px 24px; font-weight:700;">
-                  🚀 Xác Nhận Xuất Kho (Dispatch)
+                  Xác Nhận Xuất Kho (Dispatch)
                 </button>
               </div>
             </div>
@@ -284,8 +284,8 @@
                 <label style="display:block; font-size:13px; font-weight:600; margin-bottom:6px;">Lý do / Ghi chú nhập:</label>
                 <input type="text" id="inbound-reason-input" value="Nhập kho nhanh qua máy quét mã vạch" style="width:100%; box-sizing:border-box; padding:10px 12px; font-size:14px; border:1px solid #d1d5db; border-radius:6px;">
               </div>
-              <button type="submit" class="primary-button" style="width:100%; padding:12px; font-size:15px; font-weight:700; background:#ea580c;">
-                📥 Xác Nhận Nhập Kho
+              <button type="submit" class="primary-button" style="width:100%; padding:12px; font-size:15px; font-weight:700; background:#ea580c; gap:6px;">
+                <svg class="admin-inline-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Xác Nhận Nhập Kho
               </button>
             </form>
             <div id="inbound-result" style="margin-top:16px;"></div>
@@ -318,8 +318,8 @@
                 <label style="display:block; font-size:13px; font-weight:600; margin-bottom:6px;">Lý do kiểm kê:</label>
                 <input type="text" id="count-reason-input" value="Kiểm kê định kỳ qua máy quét mã vạch" style="width:100%; box-sizing:border-box; padding:10px 12px; font-size:14px; border:1px solid #d1d5db; border-radius:6px;">
               </div>
-              <button type="submit" class="primary-button" style="width:100%; padding:12px; font-size:15px; font-weight:700; background:#0891b2;">
-                📊 Cập Nhật Cân Đối Tồn Kho
+              <button type="submit" class="primary-button" style="width:100%; padding:12px; font-size:15px; font-weight:700; background:#0891b2; gap:6px;">
+                <svg class="admin-inline-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg> Cập Nhật Cân Đối Tồn Kho
               </button>
             </form>
             <div id="count-result" style="margin-top:16px;"></div>
@@ -338,8 +338,8 @@
               <button type="button" id="btn-generate-barcode" class="primary-button" style="padding:10px 20px;">
                 Tạo Tem Mã Vạch
               </button>
-              <button type="button" id="btn-print-barcode" class="secondary-button" style="padding:10px 20px;" disabled>
-                🖨️ In Tem Này
+              <button type="button" id="btn-print-barcode" class="secondary-button" style="padding:10px 20px; gap:6px;" disabled>
+                <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg> In Tem Này
               </button>
             </div>
             <div id="print-preview-container" style="background:#f9fafb; border:2px dashed #d1d5db; border-radius:8px; padding:30px; text-align:center; min-height:160px; display:flex; flex-direction:column; align-items:center; justify-content:center;">
@@ -598,8 +598,8 @@
           <div style="text-align:right;">
             <div style="font-size:13px; color:#4b5563; font-weight:600;">TỔNG TỒN KHẢ DỤNG</div>
             <div style="font-size:28px; font-weight:800; color:#14783b;">${v.stockQuantity}</div>
-            <button type="button" class="secondary-button" id="btn-quick-print-sku" style="margin-top:8px; padding:6px 12px; font-size:12px;">
-              🏷️ In tem SKU này
+            <button type="button" class="secondary-button" id="btn-quick-print-sku" style="margin-top:8px; padding:6px 12px; font-size:12px; gap:5px;">
+              <svg class="admin-inline-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg> In tem SKU này
             </button>
           </div>
         </div>
@@ -623,11 +623,11 @@
           ${window.GAERUAdmin?.can?.("inventory.approve") ? `
           <div style="background:#f9fafb; border:1px solid #e5e7eb; border-radius:6px; padding:12px; display:flex; flex-direction:column; justify-content:center; gap:10px;">
             <h4 style="margin:0; font-size:14px; font-weight:700;">Hành Động Nhanh Với SKU Này</h4>
-            <button type="button" class="secondary-button" id="btn-jump-inbound" style="text-align:left; padding:8px 12px; font-weight:600;">
-              📥 Đi tới Nhập kho cho SKU [${escape(v.sku)}]
+            <button type="button" class="secondary-button" id="btn-jump-inbound" style="text-align:left; justify-content:flex-start; gap:6px; padding:8px 12px; font-weight:600;">
+              <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Đi tới Nhập kho cho SKU [${escape(v.sku)}]
             </button>
-            <button type="button" class="secondary-button" id="btn-jump-count" style="text-align:left; padding:8px 12px; font-weight:600;">
-              📊 Đi tới Kiểm kê tồn kho SKU [${escape(v.sku)}]
+            <button type="button" class="secondary-button" id="btn-jump-count" style="text-align:left; justify-content:flex-start; gap:6px; padding:8px 12px; font-weight:600;">
+              <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg> Đi tới Kiểm kê tồn kho SKU [${escape(v.sku)}]
             </button>
           </div>` : ""}
         </div>
@@ -753,7 +753,7 @@
     }
 
     badge.innerHTML = state.verificationStatus === "dispatched"
-      ? `<span style="background:#f3e8ff; color:#7e22ce; font-weight:700; font-size:13px; padding:4px 10px; border-radius:6px;">🚀 ĐÃ XUẤT KHO</span>`
+      ? `<span style="background:#f3e8ff; color:#7e22ce; font-weight:700; font-size:13px; padding:4px 10px; border-radius:6px;">ĐÃ XUẤT KHO</span>`
       : isAllScanned
       ? `<span style="background:#dcfce7; color:#15803d; font-weight:700; font-size:13px; padding:4px 10px; border-radius:6px;">✅ ĐÃ KIỂM ĐỦ MÓN</span>`
       : `<span style="background:#fef3c7; color:#b45309; font-weight:700; font-size:13px; padding:4px 10px; border-radius:6px;">⏳ ĐANG ĐÓNG GÓI</span>`;
@@ -762,7 +762,7 @@
     if (dispatchBtn) {
       dispatchBtn.style.display = state.verificationStatus === "dispatched" ? "none" : "";
       dispatchBtn.disabled = !isAllScanned || state.verificationStatus === "dispatched";
-      dispatchBtn.textContent = "🚀 Xác Nhận Xuất Kho (Dispatch)";
+      dispatchBtn.textContent = "Xác Nhận Xuất Kho (Dispatch)";
     }
 
     const rows = state.currentChecklist.map((it, idx) => {
@@ -838,7 +838,7 @@
 
         if (res.isComplete) {
           if (state.soundEnabled) playBeep("complete");
-          feedback.innerHTML = `<span style="color:#14783b; font-size:15px; font-weight:800;">🎉 ĐÃ QUÉT ĐỦ TOÀN BỘ MÓN HÀNG TRONG ĐƠN #${escape(res.orderNumber)}! Sẵn sàng xuất kho.</span>`;
+          feedback.innerHTML = `<span style="color:#14783b; font-size:15px; font-weight:800;">✓ ĐÃ QUÉT ĐỦ TOÀN BỘ MÓN HÀNG TRONG ĐƠN #${escape(res.orderNumber)}! Sẵn sàng xuất kho.</span>`;
         } else {
           if (state.soundEnabled) playBeep("success");
           feedback.innerHTML = `<span style="color:#14783b;">✅ Đã quét khớp món: <strong>${escape(res.matchedItem.sku)}</strong> (${res.matchedItem.scannedQuantity}/${res.matchedItem.requiredQuantity})</span>`;
@@ -888,7 +888,7 @@
       window.GAERUAdmin?.showGlobal?.(err.message, true);
       if (setBusy) setBusy(btn, false);
       btn.disabled = false;
-      btn.textContent = "🚀 Xác Nhận Xuất Kho (Dispatch)";
+      btn.textContent = "Xác Nhận Xuất Kho (Dispatch)";
     }
   }
 

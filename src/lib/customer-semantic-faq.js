@@ -117,7 +117,7 @@ const CUSTOMER_SEMANTIC_FAQS = Object.freeze([
     text: 'Hướng dẫn cách sử dụng bật chế độ tự động xoay theo dõi khuôn mặt gimbal AI GAERU P01 không xoay bị nghiêng mất cân bằng',
     productScope: ['gaeru-p01'],
     answer:
-      '**Hướng dẫn sử dụng Gimbal AI GAERU P01 (xoay 360° theo người):**\n' +
+      '**Hướng dẫn sử dụng GAERU P01 (thiết bị theo dõi chủ thể AI xoay 360° đặt cố định — không phải gimbal chống rung khi di chuyển):**\n' +
       '1. **Đặt vững:** Đặt bản để bàn trên mặt phẳng chắc chắn (hoặc siết chặt ren 1/4" với chân đứng 2m1), kẹp điện thoại cân tâm không đè nút nguồn/âm lượng.\n' +
       '2. **Bật theo dõi AI:** Bật nguồn trực tiếp trên thân P01 — cảm biến quang học tự bám theo khuôn mặt/dáng người **không cần cài app hay ghép Bluetooth**, dùng được ngay với Camera gốc, TikTok, Facebook, CapCut, Zoom.\n' +
       '3. **Mẹo theo dõi mượt:** Đứng ở nơi đủ sáng, tránh vật che cảm biến và di chuyển vừa phải để trục xoay bám chính xác nhất.'

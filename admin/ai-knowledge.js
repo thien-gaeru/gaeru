@@ -20,7 +20,7 @@ async function loadLearnedSection(box, a) {
       <div style="margin-bottom: 18px;">
         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
           <div>
-            <h4 style="margin: 0 0 4px 0; font-size: 1.1rem; color: #0f172a;">🧠 Tri thức Tự học từ Cuộc trò chuyện (Autonomous Learning)</h4>
+            <h4 style="margin: 0 0 4px 0; font-size: 1.1rem; color: #0f172a; display: flex; align-items: center; gap: 8px;"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a4 4 0 0 0-4 4v1a3 3 0 0 0-3 3 3 3 0 0 0 1 2.24A3.5 3.5 0 0 0 8 18h1v2a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-2h1a3.5 3.5 0 0 0 2-5.76A3 3 0 0 0 19 10a3 3 0 0 0-3-3V6a4 4 0 0 0-4-4z"/></svg> Tri thức Tự học từ Cuộc trò chuyện (Autonomous Learning)</h4>
             <p style="margin: 0; font-size: 0.85rem; color: #64748b;">
               GAERU AI tự động đúc kết kinh nghiệm từ giải đáp của nhân viên và phản hồi khách hàng để ngày càng thông minh hơn.
             </p>

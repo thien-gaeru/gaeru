@@ -2374,10 +2374,23 @@ body:has(#marketing-view [data-marketing-editor]:not(:empty)) {
 }
 #order-bulk-dialog label:has(input[type=checkbox]) input[type=checkbox] {
   flex: none;
-  width: 18px;
-  height: 18px;
-  min-height: 18px;
-  margin: 2px 0 0;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  margin: 0;
+}
+.admin-shell input[type="checkbox"]:not(.operation-switch input):not(.home-banner-toggle-switch input) {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  flex-shrink: 0;
+}
+.admin-inline-svg {
+  display: inline-block;
+  vertical-align: -0.18em;
+  flex-shrink: 0;
 }
 .danger-button:disabled {
   opacity: 0.45;

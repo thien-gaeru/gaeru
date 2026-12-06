@@ -3,13 +3,13 @@
   const box=document.createElement('details');box.className='configuration-panel';box.dataset.homeBanner='';
 
   box.innerHTML=`<summary>
-  <span>🖼️ Banner Trang Chủ (Hero Banner)</span>
+  <span style="display:inline-flex;align-items:center;gap:6px"><svg class="admin-inline-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg> Banner Trang Chủ (Hero Banner)</span>
   <small data-home-banner-summary-status class="status-pill status-draft">Đang tắt</small>
 </summary>
 <div class="home-banner-panel-inner">
   <form data-home-banner-form class="home-banner-form">
     <div class="home-banner-intro-card">
-      <div class="home-banner-intro-icon">📢</div>
+      <div class="home-banner-intro-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v2a1 1 0 0 0 1 1h2l4 5V5L6 10H4a1 1 0 0 0-1 1z"/><path d="M15 8a5 5 0 0 1 0 8"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg></div>
       <div class="home-banner-intro-text">
         <strong>Vị trí hiển thị nổi bật trên Trang Chủ</strong>
         <p>Banner xuất hiện ngay dưới thông báo đầu trang. Hình ảnh giữ đúng tỷ lệ gốc và được tự động phục vụ chuẩn WebP tối ưu hóa retina. Hỗ trợ ảnh riêng biệt chuyên dụng cho màn hình điện thoại di động.</p>
@@ -32,7 +32,7 @@
       <div class="home-banner-upload-card" data-card="desktop">
         <div class="home-banner-card-header">
           <div class="home-banner-card-title-group">
-            <span class="home-banner-device-icon">🖥️</span>
+            <span class="home-banner-device-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></span>
             <div>
               <strong class="home-banner-card-title">Ảnh Máy Tính</strong>
               <span class="home-banner-badge badge-required">Bắt buộc khi bật</span>
@@ -49,7 +49,7 @@
             </div>
           </div>
           <div class="home-banner-placeholder" data-placeholder="desktop">
-            <div class="home-banner-placeholder-icon">☁️</div>
+            <div class="home-banner-placeholder-icon" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></div>
             <p class="home-banner-placeholder-text">Kéo thả ảnh vào đây</p>
             <span class="home-banner-placeholder-types">PNG, JPG, WebP, AVIF tối đa 8MB</span>
           </div>
@@ -57,7 +57,7 @@
 
         <div class="home-banner-card-actions">
           <label class="home-banner-upload-btn secondary-button">
-            <span>📁 Chọn ảnh máy tính</span>
+            <span style="display:inline-flex;align-items:center;gap:6px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> Chọn ảnh máy tính</span>
             <input type="file" accept="image/png,image/jpeg,image/webp" data-home-banner-upload="desktop" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0,0,0,0)">
           </label>
         </div>
@@ -67,7 +67,7 @@
       <div class="home-banner-upload-card" data-card="mobile">
         <div class="home-banner-card-header">
           <div class="home-banner-card-title-group">
-            <span class="home-banner-device-icon">📱</span>
+            <span class="home-banner-device-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></span>
             <div>
               <strong class="home-banner-card-title">Ảnh Điện Thoại</strong>
               <span class="home-banner-badge badge-optional">Không bắt buộc</span>
@@ -84,7 +84,7 @@
             </div>
           </div>
           <div class="home-banner-placeholder" data-placeholder="mobile">
-            <div class="home-banner-placeholder-icon">📱</div>
+            <div class="home-banner-placeholder-icon" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></div>
             <p class="home-banner-placeholder-text">Đang dùng chung ảnh máy tính</p>
             <span class="home-banner-placeholder-types">Tùy chọn tải ảnh riêng cho di động</span>
           </div>
@@ -92,7 +92,7 @@
 
         <div class="home-banner-card-actions">
           <label class="home-banner-upload-btn secondary-button">
-            <span>📁 Chọn ảnh điện thoại</span>
+            <span style="display:inline-flex;align-items:center;gap:6px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg> Chọn ảnh điện thoại</span>
             <input type="file" accept="image/png,image/jpeg,image/webp" data-home-banner-upload="mobile" style="position:absolute;width:1px;height:1px;opacity:0;overflow:hidden;clip:rect(0,0,0,0)">
           </label>
           <button type="button" class="home-banner-clear-mobile-btn secondary-button" data-home-banner-clear-mobile hidden>
@@ -127,16 +127,16 @@
     <div class="home-banner-preview-simulator">
       <div class="home-banner-simulator-header">
         <div class="home-banner-simulator-title">
-          <span>👁️ Xem trước giao diện thực tế trên Trang chủ</span>
+          <span style="display:inline-flex;align-items:center;gap:6px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg> Xem trước giao diện thực tế trên Trang chủ</span>
         </div>
         <div class="home-banner-simulator-tabs" role="tablist">
-          <button type="button" class="home-banner-sim-tab is-active" data-sim-tab="desktop">🖥️ Máy tính</button>
-          <button type="button" class="home-banner-sim-tab" data-sim-tab="mobile">📱 Điện thoại</button>
+          <button type="button" class="home-banner-sim-tab is-active" data-sim-tab="desktop"><svg class="admin-inline-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg> Máy tính</button>
+          <button type="button" class="home-banner-sim-tab" data-sim-tab="mobile"><svg class="admin-inline-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg> Điện thoại</button>
         </div>
       </div>
       <div class="home-banner-simulator-canvas" data-sim-canvas="desktop">
         <div class="home-banner-mock-announcement">
-          <span>🎉 GAERU - Âm thanh chuyên nghiệp • Bảo hành 12 tháng chính hãng</span>
+          <span>GAERU — Âm thanh chuyên nghiệp · Bảo hành 12 tháng chính hãng</span>
         </div>
         <div class="home-banner-mock-banner" data-sim-banner-container>
           <div class="home-banner-mock-empty" data-sim-empty>Chưa có ảnh banner</div>

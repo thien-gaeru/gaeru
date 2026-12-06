@@ -114,7 +114,7 @@
             </div>
           </nav>
           <div class="sidebar-bottom">
-            <button class="secondary-button" type="button" data-pwa-install-action style="width:100%;justify-content:center;font-size:12px;font-weight:600;min-height:36px;border-radius:999px;margin-bottom:6px"><span aria-hidden="true">📲</span> <span>Cài đặt App</span></button>
+            <button class="secondary-button" type="button" data-pwa-install-action style="width:100%;justify-content:center;gap:6px;font-size:12px;font-weight:600;min-height:36px;border-radius:999px;margin-bottom:6px"><svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg><span>Cài đặt App</span></button>
             <a href="/">Mở cửa hàng ↗</a>
             <button class="plain-button" id="logout-button" type="button">Đăng xuất</button>
           </div>
@@ -258,7 +258,7 @@
               <div class="health-grid">
                 <article class="health-item-card">
                   <div class="health-item-top">
-                    <span class="health-item-icon">🗄️</span>
+                    <span class="health-item-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></span>
                     <span class="health-pill tag-healthy" id="health-db-status">Bình thường</span>
                   </div>
                   <strong class="health-item-title">Máy chủ &amp; Cơ sở dữ liệu</strong>
@@ -268,7 +268,7 @@
 
                 <article class="health-item-card">
                   <div class="health-item-top">
-                    <span class="health-item-icon">🛡️</span>
+                    <span class="health-item-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
                     <span class="health-pill tag-healthy" id="health-ddos-status">Đang bảo vệ</span>
                   </div>
                   <strong class="health-item-title">Lá chắn chống DDoS</strong>
@@ -288,7 +288,7 @@
 
                 <article class="health-item-card">
                   <div class="health-item-top">
-                    <span class="health-item-icon">🔒</span>
+                    <span class="health-item-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
                     <span class="health-pill tag-healthy" id="health-waf-status">Đang bảo vệ</span>
                   </div>
                   <strong class="health-item-title">Tường lửa WAF &amp; Mã hóa TLS</strong>
@@ -392,33 +392,33 @@
           <section class="view-panel" id="logistics-view" hidden>
             <div class="logistics-subtab-nav" style="display:flex;gap:8px;margin-bottom:20px;border-bottom:2px solid #e2e8f0;padding-bottom:12px;flex-wrap:wrap;">
               <button type="button" class="secondary-button logistics-subtab-btn is-active" data-logistics-tab="rates" style="font-weight:600;display:inline-flex;align-items:center;gap:6px;min-height:42px;padding:10px 18px;border-radius:999px;background:#0f172a;color:#fff;border-color:#0f172a;">
-                <span aria-hidden="true">📍</span> Phí giao hàng &amp; COD
+                <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg> Phí giao hàng &amp; COD
               </button>
               <button type="button" class="secondary-button logistics-subtab-btn" data-logistics-tab="shipping" style="font-weight:600;display:inline-flex;align-items:center;gap:6px;min-height:42px;padding:10px 18px;border-radius:999px;">
-                <span aria-hidden="true">🚚</span> Đơn vị vận chuyển (Viettel, SPX)
+                <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg> Đơn vị vận chuyển (Viettel, SPX)
               </button>
               <button type="button" class="secondary-button logistics-subtab-btn" data-logistics-tab="payments" style="font-weight:600;display:inline-flex;align-items:center;gap:6px;min-height:42px;padding:10px 18px;border-radius:999px;">
-                <span aria-hidden="true">💳</span> Cổng thanh toán (VietQR, MoMo)
+                <svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg> Cổng thanh toán (VietQR, MoMo)
               </button>
             </div>
 
             <!-- Tab 1: Phí giao hàng & COD toàn quốc -->
             <div class="logistics-tab-content" id="logistics-tab-rates">
               <div class="sync-hub-summary-card" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;margin:0 0 16px;">
-                <strong style="display:block;margin-bottom:8px;font-size:13px;color:#1e293b;">⚡ Tổng quan trạng thái Vận chuyển &amp; Thanh toán</strong>
+                <strong style="display:flex;align-items:center;gap:6px;margin-bottom:8px;font-size:13px;color:#1e293b;"><svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Tổng quan trạng thái Vận chuyển &amp; Thanh toán</strong>
                 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;font-size:13px;">
                   <div style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
-                    <span style="color:#475569;font-size:12px;display:block;">💳 Phương thức thanh toán:</span>
+                    <span style="color:#475569;font-size:12px;display:flex;align-items:center;gap:5px;"><svg class="admin-inline-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg> Phương thức thanh toán:</span>
                     <strong id="sync-summary-payment-status">Đang tải…</strong>
                     <div style="margin-top:6px;"><button type="button" class="plain-button" data-logistics-tab="payments" style="color:#035e8c;font-size:12px;font-weight:600;">Xem &amp; Bật/Tắt kênh thanh toán ↗</button></div>
                   </div>
                   <div style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
-                    <span style="color:#475569;font-size:12px;display:block;">🚚 Đơn vị vận chuyển (Hãng):</span>
+                    <span style="color:#475569;font-size:12px;display:flex;align-items:center;gap:5px;"><svg class="admin-inline-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg> Đơn vị vận chuyển (Hãng):</span>
                     <strong id="sync-summary-carrier-status">Đang tải…</strong>
                     <div style="margin-top:6px;"><button type="button" class="plain-button" data-logistics-tab="shipping" style="color:#035e8c;font-size:12px;font-weight:600;">Xem &amp; Bật/Tắt hãng vận chuyển ↗</button></div>
                   </div>
                   <div style="background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;">
-                    <span style="color:#475569;font-size:12px;display:block;">📍 Chính sách phí giao hàng:</span>
+                    <span style="color:#475569;font-size:12px;display:flex;align-items:center;gap:5px;"><svg class="admin-inline-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg> Chính sách phí giao hàng:</span>
                     <strong id="sync-summary-rates-status">Đang tải…</strong>
                     <div style="margin-top:6px;"><small style="color:#046c4e;">Áp dụng cho mọi đơn đặt hàng trên website</small></div>
                   </div>
@@ -463,7 +463,7 @@
 <div class="orders-utility-strip">
   <div class="orders-utility-left">
     <button type="button" class="secondary-button orders-pill-toggle" id="after-sales-toggle" aria-expanded="false" aria-controls="after-sales-panel">Hồ sơ hủy &amp; hoàn trả</button>
-    <button type="button" class="secondary-button orders-pill-toggle" id="cod-return-toggle" aria-expanded="false" aria-controls="cod-return-panel">📦 Kiểm nhận hàng hoàn COD <span id="cod-return-badge" style="background:#e53e3e;color:#fff;border-radius:10px;padding:2px 7px;font-size:0.75em;display:none;">0</span></button>
+    <button type="button" class="secondary-button orders-pill-toggle" id="cod-return-toggle" aria-expanded="false" aria-controls="cod-return-panel" style="gap:6px;"><svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg> Kiểm nhận hàng hoàn COD <span id="cod-return-badge" style="background:#e53e3e;color:#fff;border-radius:10px;padding:2px 7px;font-size:0.75em;display:none;">0</span></button>
   </div>
   <details class="orders-export-menu">
     <summary class="secondary-button orders-pill-toggle">Xuất dữ liệu ▾</summary>

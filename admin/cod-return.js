@@ -20,7 +20,7 @@
       toggleBtn.setAttribute('aria-expanded', 'false');
       toggleBtn.setAttribute('aria-controls', 'cod-return-panel');
       toggleBtn.style.margin = '4px 0 4px 8px';
-      toggleBtn.innerHTML = '📦 Kiểm nhận hàng hoàn COD <span id="cod-return-badge" style="background:#e53e3e;color:#fff;border-radius:10px;padding:2px 7px;font-size:0.75em;display:none;">0</span>';
+      toggleBtn.innerHTML = '<svg class="admin-inline-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg> Kiểm nhận hàng hoàn COD <span id="cod-return-badge" style="background:#e53e3e;color:#fff;border-radius:10px;padding:2px 7px;font-size:0.75em;display:none;">0</span>';
 
       if (afterSalesBtn && afterSalesBtn.parentNode) {
         afterSalesBtn.after(toggleBtn);
@@ -273,9 +273,9 @@
             <label style="font-weight:600;font-size:0.9em;">
               Tình trạng bưu kiện thực tế khi nhận từ bưu tá:
               <select name="packageCondition" required style="width:100%;margin-top:4px;padding:6px;border-radius:4px;border:1px solid #cbd5e0;">
-                <option value="intact">🟢 Nguyên vẹn / Nguyên seal 100% (Cho phép hoàn tồn kho để bán lại)</option>
-                <option value="damaged">🟠 Hư hỏng vỏ hộp / Vỡ thiết bị do vận chuyển (Cách ly, không nhập bán)</option>
-                <option value="lost_or_tampered">🔴 Mất hàng / Kiện hàng bị rách hoặc tráo ruột (Lập biên bản đền bù 100%)</option>
+                <option value="intact">[Tốt] Nguyên vẹn / Nguyên seal 100% (Cho phép hoàn tồn kho để bán lại)</option>
+                <option value="damaged">[Hư hỏng] Hư hỏng vỏ hộp / Vỡ thiết bị do vận chuyển (Cách ly, không nhập bán)</option>
+                <option value="lost_or_tampered">[Mất/Tráo] Mất hàng / Kiện hàng bị rách hoặc tráo ruột (Lập biên bản đền bù 100%)</option>
               </select>
             </label>
 
@@ -400,7 +400,7 @@
             <span>Vận đơn: <code>${esc(item.trackingNumber)}</code> (${esc(item.carrierId).toUpperCase()})</span>
           </div>
           <p style="margin:4px 0;font-size:0.9em;">
-            Tình trạng: <strong>${item.packageCondition === 'intact' ? '🟢 Nguyên seal 100%' : (item.packageCondition === 'damaged' ? '🟠 Hư hỏng do vận chuyển' : '🔴 Mất hàng / Tráo ruột')}</strong>
+            Tình trạng: <strong>${item.packageCondition === 'intact' ? 'Nguyên seal 100%' : (item.packageCondition === 'damaged' ? 'Hư hỏng do vận chuyển' : 'Mất hàng / Tráo ruột')}</strong>
             · Tồn kho: <span style="font-weight:600;color:${item.restocked ? '#2f855a' : '#c53030'};">${item.restocked ? 'Đã hoàn kho' : 'Không nhập bán'}</span>
             · Người kiểm: <strong>${esc(item.inspector)}</strong> (${new Date(item.createdAt).toLocaleString('vi-VN')})
           </p>

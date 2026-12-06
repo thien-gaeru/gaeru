@@ -34,56 +34,56 @@
               '</div>'+
               '<div class="chat-folder-group">'+
                 '<button type="button" class="chat-folder-item" data-chat-filter="unassigned" aria-pressed="false" title="Chưa chỉ định" aria-label="Chưa chỉ định">'+
-                  '<span class="chat-folder-icon" aria-hidden="true">🕒</span>'+
+                  '<span class="chat-folder-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></span>'+
                   '<span class="chat-folder-label">Chưa chỉ định</span>'+
                 '</button>'+
               '</div>'+
               '<hr class="chat-folder-divider">'+
               '<div class="chat-folder-group">'+
                 '<button type="button" class="chat-folder-item is-card" data-chat-filter="assigned" aria-pressed="false" title="Đã chỉ định" aria-label="Đã chỉ định">'+
-                  '<span class="chat-folder-icon chat-icon-teal" aria-hidden="true">👥</span>'+
+                  '<span class="chat-folder-icon chat-icon-teal" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>'+
                   '<span class="chat-folder-label">Đã chỉ định</span>'+
                   '<span class="chat-folder-badge" data-chat-count="assigned">0</span>'+
                 '</button>'+
                 '<button type="button" class="chat-folder-item is-sub is-card is-active" data-chat-filter="open" aria-pressed="true" title="Tất cả" aria-label="Tất cả">'+
-                  '<span class="chat-folder-icon" aria-hidden="true">📥</span>'+
+                  '<span class="chat-folder-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></span>'+
                   '<span class="chat-folder-label">Tất cả</span>'+
                   '<span class="chat-folder-badge" data-chat-count="open">0</span>'+
                 '</button>'+
                 '<button type="button" class="chat-folder-item is-sub" data-chat-filter="urgent" aria-pressed="false" title="Cấp bách" aria-label="Cấp bách">'+
-                  '<span class="chat-folder-icon" aria-hidden="true">🚨</span>'+
+                  '<span class="chat-folder-icon" aria-hidden="true" style="color:#dc2626"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>'+
                   '<span class="chat-folder-label">Cấp bách</span>'+
                   '<span class="chat-folder-badge" data-chat-count="urgent">0</span>'+
                 '</button>'+
                 '<button type="button" class="chat-folder-item is-sub" data-chat-filter="overdue" aria-pressed="false" title="Quá hạn" aria-label="Quá hạn">'+
-                  '<span class="chat-folder-icon" aria-hidden="true">⏰</span>'+
+                  '<span class="chat-folder-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><polyline points="12 9 12 13 15 15"/><line x1="5" y1="3" x2="2" y2="6"/><line x1="22" y1="6" x2="19" y2="3"/></svg></span>'+
                   '<span class="chat-folder-label">Quá hạn</span>'+
                   '<span class="chat-folder-badge" data-chat-count="overdue">0</span>'+
                 '</button>'+
                 '<button type="button" class="chat-folder-item is-sub" data-chat-filter="due_soon" aria-pressed="false" title="Sắp hết hạn" aria-label="Sắp hết hạn">'+
-                  '<span class="chat-folder-icon" aria-hidden="true">⏳</span>'+
+                  '<span class="chat-folder-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/></svg></span>'+
                   '<span class="chat-folder-label">Sắp hết hạn</span>'+
                   '<span class="chat-folder-badge" data-chat-count="due_soon">0</span>'+
                 '</button>'+
                 '<button type="button" class="chat-folder-item is-sub" data-chat-filter="unanswered" aria-pressed="false" title="Chưa trả lời" aria-label="Chưa trả lời">'+
-                  '<span class="chat-folder-icon" aria-hidden="true">💬</span>'+
+                  '<span class="chat-folder-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>'+
                   '<span class="chat-folder-label">Chưa trả lời</span>'+
                   '<span class="chat-folder-badge" data-chat-count="unanswered">0</span>'+
                 '</button>'+
                 '<button type="button" class="chat-folder-item is-sub" data-chat-filter="unread" aria-pressed="false" title="Chưa đọc" aria-label="Chưa đọc">'+
-                  '<span class="chat-folder-icon" aria-hidden="true">🔵</span>'+
+                  '<span class="chat-folder-icon" aria-hidden="true" style="color:#0060c7"><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor"><circle cx="6" cy="6" r="5"/></svg></span>'+
                   '<span class="chat-folder-label">Chưa đọc</span>'+
                   '<span class="chat-folder-badge" data-chat-count="unread">0</span>'+
                 '</button>'+
                 '<button type="button" class="chat-folder-item is-sub" data-chat-filter="starred" aria-pressed="false" title="Đã gắn sao" aria-label="Đã gắn sao">'+
-                  '<span class="chat-folder-icon" aria-hidden="true">⭐</span>'+
+                  '<span class="chat-folder-icon" aria-hidden="true" style="color:#b45309"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></span>'+
                   '<span class="chat-folder-label">Đã gắn sao</span>'+
                 '</button>'+
               '</div>'+
               '<hr class="chat-folder-divider">'+
               '<div class="chat-folder-group">'+
                 '<button type="button" class="chat-folder-item" data-chat-filter="closed" aria-pressed="false" title="Đã đóng" aria-label="Đã đóng">'+
-                  '<span class="chat-folder-icon" aria-hidden="true">✔️</span>'+
+                  '<span class="chat-folder-icon" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>'+
                   '<span class="chat-folder-label">Đã đóng</span>'+
                   '<span class="chat-folder-badge" data-chat-count="closed" style="display:none">0</span>'+
                 '</button>'+
@@ -110,7 +110,7 @@
               '</div>'+
               '<div data-admin-chat-controls></div>'+
               '<div data-admin-chat-thread>'+
-                '<div class="admin-chat-empty-selection"><div class="admin-chat-empty-icon">💬</div><h3>Hộp thư hỗ trợ trực tuyến</h3><p>Chọn một hội thoại trong danh sách để đọc và phản hồi.</p></div>'+
+                '<div class="admin-chat-empty-selection"><div class="admin-chat-empty-icon" aria-hidden="true"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div><h3>Hộp thư hỗ trợ trực tuyến</h3><p>Chọn một hội thoại trong danh sách để đọc và phản hồi.</p></div>'+
               '</div>'+
             '</section>'+
           '</div><p role="status" data-admin-chat-status></p>';
@@ -207,7 +207,7 @@
         const chatWrap=root.querySelector('.admin-shopping-chat');
         if(chatWrap)chatWrap.classList.remove('has-selected-thread');
         const threadView=root.querySelector('[data-admin-chat-thread]');
-        if(threadView)threadView.innerHTML='<div class="admin-chat-empty-selection"><div class="admin-chat-empty-icon">💬</div><h3>Hộp thư hỗ trợ trực tuyến</h3><p>Chọn một hội thoại trong danh sách để đọc và phản hồi.</p></div>';
+        if(threadView)threadView.innerHTML='<div class="admin-chat-empty-selection"><div class="admin-chat-empty-icon" aria-hidden="true"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div><h3>Hộp thư hỗ trợ trực tuyến</h3><p>Chọn một hội thoại trong danh sách để đọc và phản hồi.</p></div>';
         const controls=root.querySelector('[data-admin-chat-controls]');
         if(controls)controls.innerHTML='';
         await load();

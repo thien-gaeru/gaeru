@@ -98,7 +98,7 @@ const PRODUCT_SPECS = Object.freeze({
   'gaeru-p01': {
     name: 'GAERU P01',
     kind: 'gimbal',
-    role: '**Gimbal AI tự động quay theo người xoay 360°** (nhận diện khuôn mặt & dáng người, tự xoay theo khi di chuyển, không cần cài app).',
+    role: '**Thiết bị theo dõi chủ thể AI (Gimbal AI để bàn/gắn chân cố định) xoay 360°** (nhận diện khuôn mặt & dáng người khi đặt trên bề mặt cố định, không cần cài app; tính năng xoay theo chủ thể không thay thế gimbal chống rung nhiều trục khi đi bộ hoặc chạy).',
     audio: 'Thiết bị chuyên quay hình theo dõi khung hình (không phải micro thu âm).',
     battery: 'Thời lượng pin sử dụng khoảng **6–8 giờ** tùy chế độ xoay; sạc qua cổng nguồn tiêu chuẩn trên máy.',
     range: 'Cảm biến AI nhận diện chủ thể trực tiếp trong vùng quay, xoay 360° ngang/dọc linh hoạt.',

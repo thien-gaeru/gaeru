@@ -392,7 +392,18 @@
       <p id="rma-lookup-help">Chỉ dùng biểu mẫu bên dưới khi GAERU đã cấp mã hồ sơ RMA và khóa bảo mật. Mã RMA khác mã đơn hàng GR-/GAE-. Nếu chưa có hồ sơ, làm theo mục gửi yêu cầu mới ở trên; không gửi thiết bị trước khi nhận hướng dẫn.</p>
       <form data-rma-lookup method="post" autocomplete="off" aria-labelledby="rma-lookup-heading" aria-describedby="rma-lookup-help"><div class="rma-form-grid"><label>Mã hồ sơ RMA<div class="tracking-input-wrap"><input name="rma" required maxlength="50" autocomplete="off" placeholder="VD: RMA-261206-AB12"><button type="button" class="tracking-inline-btn" data-tracking-paste="rma">Dán</button></div></label><label>Khóa bảo mật RMA<div class="tracking-input-wrap"><input id="rma-lookup-token" name="token" type="password" required maxlength="128" autocomplete="off" placeholder="Nhập khóa bảo mật GAERU đã cấp"><button type="button" class="tracking-inline-btn" data-rma-toggle-token aria-controls="rma-lookup-token" aria-pressed="false">Hiện</button></div></label></div><button class="button button-blue" type="submit">Xem hồ sơ đổi trả</button></form><p data-rma-status role="status" aria-live="polite" aria-atomic="true" tabindex="-1" style="font-size:13.5px;margin:12px 0 0;color:#515154;"></p><div data-rma-details></div>`;
     root.append(box);
-    if(window.location.hash==='#rma-section')box.querySelector('#rma-heading').focus();
+    const focusRmaHeading=()=>{const h=box.querySelector('#rma-heading');if(h&&typeof h.focus==='function')h.focus();};
+    if(window.location.hash==='#rma-section'){
+      focusRmaHeading();
+      if(typeof window.addEventListener==='function'){
+        const refocusIfUnfocused=()=>{if(window.location.hash==='#rma-section'&&(!document.activeElement||document.activeElement===document.body||document.activeElement===document.documentElement))focusRmaHeading();};
+        if(typeof window.requestAnimationFrame==='function')window.requestAnimationFrame(refocusIfUnfocused);
+        window.addEventListener('load',()=>{if(typeof window.requestAnimationFrame==='function')window.requestAnimationFrame(refocusIfUnfocused);else refocusIfUnfocused();},{once:true});
+      }
+    }
+    if(typeof window.addEventListener==='function'){
+      window.addEventListener('hashchange',()=>{if(window.location.hash==='#rma-section'){if(typeof window.requestAnimationFrame==='function')window.requestAnimationFrame(focusRmaHeading);else focusRmaHeading();}});
+    }
     bindPasteButtons(box);
     const toggleTokenBtn=box.querySelector('[data-rma-toggle-token]');
     if(toggleTokenBtn){toggleTokenBtn.addEventListener('click',function(){const tk=box.querySelector('input[name="token"]');if(!tk)return;const show=tk.type==='password';tk.type=show?'text':'password';toggleTokenBtn.textContent=show?'Ẩn':'Hiện';toggleTokenBtn.setAttribute('aria-pressed',String(show));});}

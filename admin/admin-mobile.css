@@ -39,7 +39,7 @@
  .admin-shell fieldset{display:block;width:100%;box-sizing:border-box}.admin-shell fieldset>legend{display:block;float:none;width:100%;max-width:100%;white-space:normal;box-sizing:border-box}.admin-shell input:not([type=checkbox]):not([type=radio]):not([type=hidden]),.admin-shell select,.admin-shell textarea{font-size:16px;min-height:46px;max-width:100%;box-sizing:border-box}.admin-shell input[type=date]{display:block;width:100%;min-width:100%;min-height:46px;height:46px;-webkit-appearance:none;appearance:none;text-align:left}.admin-shell input[type=date]::-webkit-date-and-time-value{text-align:left;min-height:1.4em}
  .admin-shell button,.admin-shell .primary-button,.admin-shell .secondary-button,.admin-shell .row-button{min-height:44px;line-height:1.4}
  .admin-shell label:has(input[type=checkbox]):not(.home-banner-toggle-switch),.admin-shell label:has(input[type=radio]){min-height:44px;line-height:1.5}
- .admin-shell input[type=checkbox]:not(.operation-switch input):not(.home-banner-toggle-switch input),.admin-shell input[type=radio]{width:20px;height:20px;min-height:20px;flex-shrink:0}
+ .admin-shell input[type=checkbox]:not(.operation-switch input):not(.home-banner-toggle-switch input),.admin-shell input[type=radio]{width:24px;height:24px;min-width:24px;min-height:24px;flex-shrink:0}
  .admin-shell .filter-bar,.admin-shell .enterprise-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:15px;gap:12px;min-width:0}
  .admin-shell .enterprise-filters>.enterprise-search{grid-column:1/-1}
  .admin-shell .filter-bar>*,.admin-shell .enterprise-filters>*{min-width:0}
