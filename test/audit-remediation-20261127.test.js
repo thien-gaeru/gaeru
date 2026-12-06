@@ -43,7 +43,7 @@ test('Gói 1 + Gói 2 Backend & DB regressions (C-01, C-04, C-06, C-07, C-08, C-
 
   await migrateDatabase(pool);
 
-  // [C-01] GAERU Xu expired points must NOT resurrect with fresh +12m expiry
+  // [C-01] Policy 1(B): Expired redeemed GAERU Xu is restored with 30-day grace (NOT +12m resurrection and NOT lost to 0)
   {
     const custId = crypto.randomUUID();
     const orderId = crypto.randomUUID();
@@ -70,14 +70,23 @@ test('Gói 1 + Gói 2 Backend & DB regressions (C-01, C-04, C-06, C-07, C-08, C-
 
     const preview = await previewEarnClawback(pool, { customerId: custId, orderId });
     assert.equal(preview.shortfallPoints, 0);
+    assert.equal(preview.pendingRedeemRefund, 100000);
+    assert.equal(preview.redeemRefundPastExpiry, true);
 
     const res = await withTransaction(pool, (c) => refundPoints(c, { customerId: custId, orderId, reason: 'Hủy đơn' }));
-    assert.equal(res.refundedRedeem, 0);
-    const after = (await pool.query('SELECT points_balance, expires_at FROM customer_loyalty WHERE customer_id=$1', [custId])).rows[0];
-    assert.equal(Number(after.points_balance), 0);
-    assert.equal(after.expires_at, null);
+    assert.equal(res.refundedRedeem, 100000);
+    assert.equal(res.graceExtended30Days, true);
+    // Replaying refundPoints must be strictly idempotent (zero duplicate credit)
+    const replay = await withTransaction(pool, (c) => refundPoints(c, { customerId: custId, orderId, reason: 'Hủy đơn lặp' }));
+    assert.equal(replay.refundedRedeem, 0);
 
-    // Also verify previewEarnClawback excludes expired pendingRedeemRefund from effectiveBalance
+    const after = (await pool.query('SELECT points_balance, expires_at FROM customer_loyalty WHERE customer_id=$1', [custId])).rows[0];
+    assert.equal(Number(after.points_balance), 100000);
+    assert.ok(after.expires_at, 'Restored expired Xu must receive 30-day grace expiry');
+    const daysLeft = (new Date(after.expires_at).getTime() - Date.now()) / (24 * 3600 * 1000);
+    assert.ok(daysLeft > 28 && daysLeft <= 31, `Expected ~30-day grace window, got ${daysLeft.toFixed(2)} days`);
+
+    // Also verify previewEarnClawback counts restored redeemed Xu (with 30-day grace) toward covering earn reversal
     const custId2 = crypto.randomUUID();
     const orderId2 = crypto.randomUUID();
     await pool.query(
@@ -102,8 +111,8 @@ test('Gói 1 + Gói 2 Backend & DB regressions (C-01, C-04, C-06, C-07, C-08, C-
       [custId2, orderId2]
     );
     const preview2 = await previewEarnClawback(pool, { customerId: custId2, orderId: orderId2 });
-    assert.equal(preview2.pendingRedeemRefund, 0);
-    assert.equal(preview2.shortfallPoints, 5000);
+    assert.equal(preview2.pendingRedeemRefund, 100000);
+    assert.equal(preview2.shortfallPoints, 0);
   }
 
   // [C-04] Editing shippingFeeVnd on bank_transfer syncs pending payment_attempts.amount_vnd

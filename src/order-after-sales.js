@@ -54,16 +54,17 @@ function isOrderDelivered(order, shipment = null) {
 
 /**
  * Determine delivery/completion timestamp of an order.
- * Anchored strictly to immutable delivered_at timestamps when present (never reset by mutable updated_at).
+ * Anchored strictly to immutable order.delivered_at or carrier delivery evidence.
+ * Returns null if no confirmed delivery timestamp exists (never shifted by mutable order.updated_at).
  */
 function getOrderDeliveredAt(order, shipment = null) {
-  if (shipment?.delivered_at || order.delivered_at) {
-    return new Date(shipment?.delivered_at || order.delivered_at);
+  if (order.delivered_at || shipment?.delivered_at) {
+    return new Date(order.delivered_at || shipment.delivered_at);
   }
   if (shipment?.status === 'delivered' && shipment?.last_synced_at) {
     return new Date(shipment.last_synced_at);
   }
-  return new Date(order.updated_at || order.created_at);
+  return null;
 }
 
 /**
@@ -121,6 +122,16 @@ function checkReturnEligibility(order, activeCase = null, completedCase = null, 
 
   // 7-day policy window verification
   const deliveredAt = getOrderDeliveredAt(order, shipment);
+  if (!deliveredAt) {
+    return {
+      eligible: false,
+      daysRemaining: 0,
+      policyWindowDays: RETURN_POLICY_DAYS,
+      code: 'DELIVERY_DATE_UNVERIFIED',
+      reason: 'Đơn hàng chưa có mốc ngày giao xác nhận từ đơn vị vận chuyển. Vui lòng liên hệ GAERU Care+ để nhân viên đối chiếu và hỗ trợ đổi/trả.',
+      careUrl: '/care#care-request'
+    };
+  }
   const diffMs = Date.now() - deliveredAt.getTime();
   if (!Number.isFinite(diffMs) || diffMs < 0) {
     return {
@@ -217,10 +228,10 @@ async function createCustomerReturnRequest(client, {
   audit = appendAudit
 }) {
   const order = (await client.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
-  if (!order) throw fail('Không tìm thấy đơn hàng.', 404);
+  if (!order || order.is_test !== false) throw fail('Không tìm thấy đơn hàng.', 404);
 
-  if (customerId && (order.customer_id !== customerId || order.is_test === true)) {
-    // 404 instead of 403: do not reveal that another customer's order exists or expose TEST orders to customer portal
+  if (customerId && order.customer_id !== customerId) {
+    // 404 instead of 403: do not reveal that another customer's order exists
     throw fail('Không tìm thấy đơn hàng.', 404);
   }
 
@@ -330,9 +341,7 @@ function afterSalesRouter(pool) {
       }
 
       const result = await pool.query(
-        `SELECT a.*, o.order_number, o.customer_id, o.customer_name, o.phone, o.email, o.status AS order_status, o.payment_status,
-          GREATEST(0, (CASE WHEN o.payment_status='paid' THEN COALESCE(o.total_vnd, 0) ELSE COALESCE((SELECT SUM(r.amount_vnd) FROM sales_receipts r WHERE r.order_id=o.id),0) END) - COALESCE((SELECT SUM(COALESCE(mr.amount_vnd, 0) + COALESCE(mr.loyalty_clawback_vnd, 0)) FROM momo_refunds mr WHERE mr.order_id=o.id AND mr.status='succeeded'),0)) AS refundable_amount_vnd,
-          (SELECT COALESCE(SUM(mr.amount_vnd),0) FROM momo_refunds mr WHERE mr.order_id=o.id AND mr.status IN ${unsettledMomoStates}) AS momo_pending_refund_vnd
+        `SELECT a.*, o.order_number, o.customer_id, o.customer_name, o.phone, o.email, o.status AS order_status, o.payment_status, o.total_vnd
          FROM order_after_sales a
          JOIN orders o ON o.id = a.order_id
          WHERE ($1::text = '' OR a.status = $1)
@@ -347,21 +356,47 @@ function afterSalesRouter(pool) {
         : null;
       for (const item of result.rows) {
         item.exchange_issue = issuesMap ? (issuesMap.get(item.id) || null) : await rmaExchange.readIssue(pool, item.id);
-        const gross = item.refundable_amount_vnd === null || item.refundable_amount_vnd === undefined ? null : Number(item.refundable_amount_vnd);
-        if (item.status !== 'resolved' && Number(item.momo_pending_refund_vnd) > 0) {
+        const ledger = await getOrderRefundLedger(pool, {
+          id: item.order_id,
+          payment_status: item.payment_status,
+          total_vnd: item.total_vnd
+        }, { lock: false });
+        item.momo_pending_refund_vnd = String(ledger.unsettledMomoVnd);
+        item.base_collected_vnd = ledger.baseCollectedVnd;
+        item.already_refunded_vnd = ledger.succeededMomoVnd + ledger.momoClawbackVnd + ledger.manualSettledVnd;
+        if (item.status !== 'resolved' && ledger.unsettledMomoVnd > 0) {
+          item.gross_refundable_amount_vnd = null;
           item.refundable_amount_vnd = null;
+          item.loyalty_clawback_preview_vnd = 0;
+          item.loyalty_redeem_refund_preview = 0;
+          item.loyalty_earn_revoke_preview = 0;
+          item.loyalty_debt_preview = 0;
           continue;
         }
+        const gross = ledger.grossRefundableVnd;
         item.gross_refundable_amount_vnd = gross;
-        if (item.kind === 'return' && item.return_type !== 'exchange' && !['resolved', 'rejected'].includes(item.status) && item.customer_id && Number.isSafeInteger(gross) && gross > 0) {
-          const preview = await previewEarnClawback(pool, { customerId: item.customer_id, orderId: item.order_id, lock: false });
-          const clawback = Math.min(gross, preview.shortfallPoints || 0);
-          item.loyalty_clawback_preview_vnd = clawback;
-          item.refundable_amount_vnd = String(Math.max(0, gross - clawback));
+        item.loyalty_clawback_preview_vnd = Number(item.loyalty_clawback_vnd || 0);
+        if (item.kind === 'return' && item.return_type !== 'exchange' && !['resolved', 'rejected'].includes(item.status)) {
+          item.loyalty_clawback_preview_vnd = 0;
+          item.refundable_amount_vnd = String(gross);
+          if (item.customer_id) {
+            const preview = await previewEarnClawback(pool, { customerId: item.customer_id, orderId: item.order_id, lock: false });
+            item.loyalty_redeem_refund_preview = Number(preview.pendingRedeemRefund || 0);
+            item.loyalty_earn_revoke_preview = Number(preview.earnToRevoke || 0);
+            item.loyalty_debt_preview = Number(preview.shortfallPoints || 0);
+          } else {
+            item.loyalty_redeem_refund_preview = 0;
+            item.loyalty_earn_revoke_preview = 0;
+            item.loyalty_debt_preview = 0;
+          }
         } else {
-          item.loyalty_clawback_preview_vnd = Number(item.loyalty_clawback_vnd || 0);
+          item.loyalty_redeem_refund_preview = 0;
+          item.loyalty_earn_revoke_preview = 0;
+          item.loyalty_debt_preview = 0;
           if (item.status === 'resolved' && item.refund_amount_vnd !== null && item.refund_amount_vnd !== undefined) {
             item.refundable_amount_vnd = String(item.refund_amount_vnd);
+          } else {
+            item.refundable_amount_vnd = String(gross);
           }
         }
       }
@@ -547,29 +582,22 @@ function afterSalesRouter(pool) {
           if ((order.payment_status === 'paid' && order.total_vnd === null) || !Number.isSafeInteger(baseCollected) || baseCollected < 0 || baseCollected > 2000000000 || received > baseCollected) throw fail('Số tiền cần hoàn chưa hợp lệ. Cần đối soát thanh toán trước.');
           grossRefundable = refundable;
 
-          const { previewEarnClawback, refundPoints } = require('./loyalty-api');
-          const clawbackPreview = order.customer_id
-            ? await previewEarnClawback(c, { customerId: order.customer_id, orderId: row.order_id, lock: true })
-            : { shortfallPoints: 0 };
-          cashClawbackVnd = Math.min(grossRefundable, Math.max(0, Number(clawbackPreview?.shortfallPoints || 0)));
-          const netRefundable = Math.max(0, grossRefundable - cashClawbackVnd);
+          const { refundPoints } = require('./loyalty-api');
+          // Policy 3(A): Refund 100% of remaining real collected cash; any spent earned Xu shortfall
+          // is tracked cleanly in customer_loyalty.clawback_debt_points without deducting cash.
+          cashClawbackVnd = 0;
+          const netRefundable = grossRefundable;
 
           if (netRefundable > 0) {
             if (!req.admin?.permissions?.includes('payments.write')) throw fail('Cần quyền ghi nhận thanh toán để đối soát chứng từ hoàn tiền.', 403);
             if (!data.manualRefund) throw fail('Cần xác nhận đã hoàn tiền thủ công và nhập số tiền, phương thức, mã chứng từ đối soát trước khi đóng hồ sơ. Hệ thống không tự chuyển tiền.');
             if (data.manualRefund.amountVnd !== netRefundable) {
               throw fail(
-                cashClawbackVnd > 0
-                  ? `Số tiền hoàn phải khớp số tiền thực hoàn sau khi khấu trừ ${new Intl.NumberFormat('vi-VN').format(cashClawbackVnd)} ₫ GAERU Xu đã tiêu (${new Intl.NumberFormat('vi-VN').format(netRefundable)} ₫). Tải lại hồ sơ nếu số dư Xu vừa thay đổi.`
-                  : 'Số tiền hoàn phải khớp toàn bộ số tiền đã thu của đơn hàng.'
+                `Số tiền hoàn phải khớp số dư còn phải hoàn thực tế (${new Intl.NumberFormat('vi-VN').format(netRefundable)} ₫). Tải lại danh sách hồ sơ nếu đơn vừa có giao dịch hoàn mới.`
               );
             }
           } else if (data.manualRefund) {
-            throw fail(
-              cashClawbackVnd > 0
-                ? 'Đơn đã khấu trừ hết vào GAERU Xu đã tiêu (số tiền thực hoàn bằng 0 ₫); không tạo chứng từ đã hoàn tiền.'
-                : 'Đơn chưa ghi nhận tiền; không tạo chứng từ đã hoàn tiền.'
-            );
+            throw fail('Đơn đã hoàn đủ hoặc chưa ghi nhận tiền thực thu; không tạo chứng từ đã hoàn tiền mới.');
           }
 
           refundAmount = netRefundable;
@@ -580,7 +608,7 @@ function afterSalesRouter(pool) {
               orderId: row.order_id,
               reason: 'Hoàn trả đơn hàng #' + order.order_number,
               actor: req.admin,
-              cashRecoveredEarnVnd: cashClawbackVnd
+              cashRecoveredEarnVnd: 0
             });
           }
         }

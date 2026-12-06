@@ -309,7 +309,7 @@ test('Wave 4.3: Replacement waybills suffix carrierOrderNumber after cancel and 
 
 test('Wave 4.4: After-exchange return eligibility and finance retained clawback revenue reconcile cleanly', async (t) => {
   const afterExchange = checkReturnEligibility(
-    { status: 'completed', updated_at: new Date().toISOString(), return_completed_at: null },
+    { status: 'completed', delivered_at: new Date().toISOString(), updated_at: new Date().toISOString(), return_completed_at: null },
     null,
     { id: 'case-ex-1', return_type: 'exchange' },
     null
@@ -317,7 +317,7 @@ test('Wave 4.4: After-exchange return eligibility and finance retained clawback 
   assert.equal(afterExchange.eligible, true);
 
   const afterRefund = checkReturnEligibility(
-    { status: 'completed', updated_at: new Date().toISOString(), return_completed_at: null },
+    { status: 'completed', delivered_at: new Date().toISOString(), updated_at: new Date().toISOString(), return_completed_at: null },
     null,
     { id: 'case-ref-1', return_type: 'refund' },
     null

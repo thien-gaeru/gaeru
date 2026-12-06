@@ -111,7 +111,7 @@ async function setupEnv(t) {
   return { pool, customerId: cust.id, createOrder, createReceivedReturnCase, api };
 }
 
-test('Scenario 1: Fully spent earned Xu is deducted from refund cash so customer cannot double-dip', async (t) => {
+test('Scenario 1: Policy 3(A) — Fully spent earned Xu refunds 100% real cash and records shortfall in clawback_debt_points', async (t) => {
   const f = await setupEnv(t);
   const order1 = await f.createOrder({ totalVnd: 1000000 });
   const order2 = await f.createOrder({ totalVnd: 490000, subtotalVnd: 500000, discountVnd: 10000 });
@@ -128,37 +128,39 @@ test('Scenario 1: Fully spent earned Xu is deducted from refund cash so customer
   assert.equal(list.status, 200);
   const entry = list.data.cases.find(c => c.id === retCase.id);
   assert.equal(entry.gross_refundable_amount_vnd, 1000000);
-  assert.equal(entry.loyalty_clawback_preview_vnd, 10000);
-  assert.equal(entry.refundable_amount_vnd, '990000');
+  assert.equal(entry.loyalty_clawback_preview_vnd, 0);
+  assert.equal(entry.loyalty_earn_revoke_preview, 10000);
+  assert.equal(entry.loyalty_debt_preview, 10000);
+  assert.equal(entry.refundable_amount_vnd, '1000000');
 
-  // Attempting to certify full 1,000,000 VND cash refund must fail with 409
-  const inflated = await f.api(`/orders/after-sales/${retCase.id}`, 'PATCH', {
+  // Submitting wrong lower amount (990,000) must be rejected; customer must receive 100% real cash (1,000,000)
+  const underpaid = await f.api(`/orders/after-sales/${retCase.id}`, 'PATCH', {
     version: retCase.version,
     status: 'resolved',
-    resolution: 'Cố gắng hoàn đủ 100% khi chưa trừ Xu đã tiêu',
-    manualRefund: { amountVnd: 1000000, method: 'bank_transfer', reference: 'REF-INFLATED', confirmedSent: true }
+    resolution: 'Thử nhập thiếu tiền hoàn',
+    manualRefund: { amountVnd: 990000, method: 'bank_transfer', reference: 'REF-UNDER-990', confirmedSent: true }
   });
-  assert.equal(inflated.status, 409);
-  assert.match(inflated.data.error, /990\.000/);
+  assert.equal(underpaid.status, 409);
+  assert.match(underpaid.data.error, /1\.000\.000/);
 
-  // Exact net refund (990,000 VND) succeeds and closes with zero unrecovered debt
+  // Full 1,000,000 VND cash refund succeeds and tracks 10,000 spent Xu cleanly in clawback_debt_points
   const resolved = await f.api(`/orders/after-sales/${retCase.id}`, 'PATCH', {
     version: retCase.version,
     status: 'resolved',
-    resolution: 'Đã hoàn tiền sau khi khấu trừ Xu đã tiêu',
-    manualRefund: { amountVnd: 990000, method: 'bank_transfer', reference: 'REF-NET-990', confirmedSent: true }
+    resolution: 'Hoàn đủ 100% tiền thực thu, ghi nhận công nợ Xu',
+    manualRefund: { amountVnd: 1000000, method: 'bank_transfer', reference: 'REF-FULL-1000', confirmedSent: true }
   });
   assert.equal(resolved.status, 200);
-  assert.equal(resolved.data.refund_amount_vnd, 990000);
-  assert.equal(resolved.data.loyalty_clawback_vnd, 10000);
+  assert.equal(resolved.data.refund_amount_vnd, 1000000);
+  assert.equal(resolved.data.loyalty_clawback_vnd, 0);
 
   const loyalty = await withTransaction(f.pool, c => getOrCreateLoyalty(c, f.customerId));
   assert.equal(loyalty.pointsBalance, 0);
-  assert.equal(loyalty.clawbackDebtPoints, 0);
+  assert.equal(loyalty.clawbackDebtPoints, 10000);
   assert.equal(loyalty.lifetimeEarned, 0);
 });
 
-test('Scenario 2: Partially spent earned Xu revokes remaining balance and deducts only the shortfall from cash refund', async (t) => {
+test('Scenario 2: Policy 3(A) — Partially spent earned Xu revokes remaining balance, refunds 100% cash, and records only shortfall in Xu debt', async (t) => {
   const f = await setupEnv(t);
   const order1 = await f.createOrder({ totalVnd: 1000000 });
   const order2 = await f.createOrder({ totalVnd: 493000, subtotalVnd: 500000, discountVnd: 7000 });
@@ -172,16 +174,16 @@ test('Scenario 2: Partially spent earned Xu revokes remaining balance and deduct
   const resolved = await f.api(`/orders/after-sales/${retCase.id}`, 'PATCH', {
     version: retCase.version,
     status: 'resolved',
-    resolution: 'Thu hồi 3000 từ số dư và trừ 7000 vào tiền hoàn',
-    manualRefund: { amountVnd: 993000, method: 'cash', reference: 'REF-PARTIAL-993', confirmedSent: true }
+    resolution: 'Thu hồi 3000 từ số dư, ghi nợ 7000 Xu và hoàn đủ 100% tiền mặt',
+    manualRefund: { amountVnd: 1000000, method: 'cash', reference: 'REF-FULL-1000B', confirmedSent: true }
   });
   assert.equal(resolved.status, 200);
-  assert.equal(resolved.data.refund_amount_vnd, 993000);
-  assert.equal(resolved.data.loyalty_clawback_vnd, 7000);
+  assert.equal(resolved.data.refund_amount_vnd, 1000000);
+  assert.equal(resolved.data.loyalty_clawback_vnd, 0);
 
   const loyalty = await withTransaction(f.pool, c => getOrCreateLoyalty(c, f.customerId));
   assert.equal(loyalty.pointsBalance, 0);
-  assert.equal(loyalty.clawbackDebtPoints, 0);
+  assert.equal(loyalty.clawbackDebtPoints, 7000);
 });
 
 test('Scenario 3: Order with both redeemed & earned Xu uses restored Xu before deducting cash refund', async (t) => {
@@ -261,48 +263,60 @@ test('Scenario 4: Unrecovered earn fallback records clawback_debt_points and aut
   });
 });
 
-test('Scenario 5: Concurrent balance drain rejects stale full-refund submit until admin reloads net amount', async (t) => {
+test('Scenario 5: RMA list and resolution share getOrderRefundLedger (including prior manual/cancellation/legacy clawback — fixes 600k vs 590k mismatch)', async (t) => {
   const f = await setupEnv(t);
   const order1 = await f.createOrder({ totalVnd: 1000000 });
-  const order2 = await f.createOrder({ totalVnd: 500000 });
+  // Simulate prior 400k MoMo refund + 10k legacy ledger clawback (previously list showed 600k while close expected 590k!)
+  const pa = (await f.pool.query(
+    `INSERT INTO payment_attempts (order_id, provider, transaction_ref, amount_vnd, status, provider_transaction_id, expires_at)
+     VALUES ($1, 'momo', $2, 1000000, 'paid', '9911223344', now() + interval '1 day') RETURNING id`,
+    [order1.id, order1.order_number]
+  )).rows[0];
+  await f.pool.query(
+    `INSERT INTO momo_refunds (order_id, payment_attempt_id, order_number, refund_order_id, request_id, original_trans_id, amount_vnd, loyalty_clawback_vnd, status, environment, created_by)
+     VALUES ($1, $2, $3, 'RF-SYNC-1', gen_random_uuid(), '9911223344', 400000, 0, 'succeeded', 'sandbox', 'owner')`,
+    [order1.id, pa.id, order1.order_number]
+  );
+  await f.pool.query(
+    `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key)
+     VALUES ($1, $2, 'earn', 10000, 10000, 'Tích Xu', $3),
+            ($1, $2, 'refund', 0, 0, 'Thu hồi Xu đã tích từ đơn #' || $2 || ': Hoàn MoMo (trừ số dư: 0 Xu, khấu trừ tiền hoàn: 10000 ₫)', $4)`,
+    [f.customerId, order1.id, `earn:${order1.id}`, `refund-earn:${order1.id}`]
+  );
 
-  await withTransaction(f.pool, c => earnPoints(c, { customerId: f.customerId, orderId: order1.id, orderTotalVnd: 1000000 }));
   const retCase = await f.createReceivedReturnCase(order1.id);
+  const list = await f.api('/orders/after-sales?status=received');
+  assert.equal(list.status, 200);
+  const entry = list.data.cases.find(c => c.id === retCase.id);
+  assert.equal(entry.base_collected_vnd, 1000000);
+  assert.equal(entry.already_refunded_vnd, 410000);
+  assert.equal(entry.gross_refundable_amount_vnd, 590000);
+  assert.equal(entry.refundable_amount_vnd, '590000', 'List MUST match close-time getOrderRefundLedger (590,000 not 600,000)');
 
-  // Initially pointsBalance=10,000 so full 1,000,000 appears refundable
-  const initialList = await f.api('/orders/after-sales?status=received');
-  assert.equal(initialList.data.cases[0].refundable_amount_vnd, '1000000');
-
-  // Customer drains 10,000 Xu on Order 2 right before Admin submits
-  await withTransaction(f.pool, c => redeemPoints(c, { customerId: f.customerId, orderId: order2.id, pointsToRedeem: 10000, orderTotalVnd: 500000 }));
-
-  const staleSubmit = await f.api(`/orders/after-sales/${retCase.id}`, 'PATCH', {
+  // Stale 600k submit rejected; exact 590k matches list and closes cleanly
+  const stale = await f.api(`/orders/after-sales/${retCase.id}`, 'PATCH', {
     version: retCase.version,
     status: 'resolved',
-    resolution: 'Chứng từ hoàn đủ khi chưa hay biết khách vừa tiêu Xu',
-    manualRefund: { amountVnd: 1000000, method: 'bank_transfer', reference: 'REF-STALE-1000', confirmedSent: true }
+    resolution: 'Thử gửi số cũ 600k',
+    manualRefund: { amountVnd: 600000, method: 'bank_transfer', reference: 'REF-STALE-600', confirmedSent: true }
   });
-  assert.equal(staleSubmit.status, 409);
+  assert.equal(stale.status, 409);
 
-  // Admin refreshes and submits updated net refund 990,000
-  const freshList = await f.api('/orders/after-sales?status=received');
-  assert.equal(freshList.data.cases[0].refundable_amount_vnd, '990000');
-  const validSubmit = await f.api(`/orders/after-sales/${retCase.id}`, 'PATCH', {
+  const ok = await f.api(`/orders/after-sales/${retCase.id}`, 'PATCH', {
     version: retCase.version,
     status: 'resolved',
-    resolution: 'Hoàn theo số tiền thực tế đã khấu trừ Xu vừa tiêu',
-    manualRefund: { amountVnd: 990000, method: 'bank_transfer', reference: 'REF-FRESH-990', confirmedSent: true }
+    resolution: 'Hoàn phần còn lại khớp sổ hoàn tiền 590k',
+    manualRefund: { amountVnd: 590000, method: 'bank_transfer', reference: 'REF-SYNC-590', confirmedSent: true }
   });
-  assert.equal(validSubmit.status, 200);
-  assert.equal(validSubmit.data.loyalty_clawback_vnd, 10000);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.refund_amount_vnd, 590000);
 });
 
-test('Scenario 6: Offset to 0 VND resolves via offset_by_loyalty_clawback and records any excess in debt', async (t) => {
+test('Scenario 6: Policy 3(A) — Even when spent earned Xu exceeds order cash, customer receives 100% real cash and full 200,000 Xu goes to clawback_debt_points', async (t) => {
   const f = await setupEnv(t);
   const order1 = await f.createOrder({ totalVnd: 150000 });
   const order2 = await f.createOrder({ totalVnd: 1000000 });
 
-  // Inject large earn ratio (e.g. legacy 200,000 points) spent completely on order2
   await withTransaction(f.pool, async c => {
     await earnPoints(c, { customerId: f.customerId, orderId: order1.id, orderTotalVnd: 200000, pointsRatio: 1 }); // 200,000 Xu on 150k cash order
     await redeemPoints(c, { customerId: f.customerId, orderId: order2.id, pointsToRedeem: 200000, orderTotalVnd: 1000000 });
@@ -310,34 +324,26 @@ test('Scenario 6: Offset to 0 VND resolves via offset_by_loyalty_clawback and re
 
   const retCase = await f.createReceivedReturnCase(order1.id);
   const list = await f.api('/orders/after-sales?status=received');
-  assert.equal(list.data.cases[0].refundable_amount_vnd, '0');
-  assert.equal(list.data.cases[0].loyalty_clawback_preview_vnd, 150000);
+  assert.equal(list.data.cases[0].refundable_amount_vnd, '150000');
+  assert.equal(list.data.cases[0].loyalty_clawback_preview_vnd, 0);
+  assert.equal(list.data.cases[0].loyalty_debt_preview, 200000);
 
-  // Supplying manualRefund when net is 0 must reject cleanly
-  const bad = await f.api(`/orders/after-sales/${retCase.id}`, 'PATCH', {
-    version: retCase.version,
-    status: 'resolved',
-    resolution: 'Thử gửi chứng từ hoàn 0đ',
-    manualRefund: { amountVnd: 150000, method: 'cash', reference: 'REF-BAD-0', confirmedSent: true }
-  });
-  assert.equal(bad.status, 409);
-
-  // Resolving without manualRefund succeeds, captures 150,000 cash + 50,000 residual Xu debt
   const ok = await f.api(`/orders/after-sales/${retCase.id}`, 'PATCH', {
     version: retCase.version,
     status: 'resolved',
-    resolution: 'Khấu trừ 100% tiền hoàn vào Xu đã tiêu'
+    resolution: 'Hoàn đủ 100% tiền thực thu 150k và ghi công nợ 200.000 Xu',
+    manualRefund: { amountVnd: 150000, method: 'bank_transfer', reference: 'REF-FULL-150', confirmedSent: true }
   });
   assert.equal(ok.status, 200);
-  assert.equal(ok.data.settlementScope, 'offset_by_loyalty_clawback');
-  assert.equal(ok.data.refund_amount_vnd, 0);
-  assert.equal(ok.data.loyalty_clawback_vnd, 150000);
+  assert.equal(ok.data.settlementScope, 'manual_refund_recorded');
+  assert.equal(ok.data.refund_amount_vnd, 150000);
+  assert.equal(ok.data.loyalty_clawback_vnd, 0);
 
   const loyalty = await withTransaction(f.pool, c => getOrCreateLoyalty(c, f.customerId));
-  assert.equal(loyalty.clawbackDebtPoints, 50000);
+  assert.equal(loyalty.clawbackDebtPoints, 200000);
 });
 
-test('Scenario 7: Admin after-sales & loyalty UIs render clawback deductions and debt cleanly', async () => {
+test('Scenario 7: Admin after-sales & loyalty UIs render transparent cash/Xu breakdown and debt cleanly', async () => {
   const { document, window } = parseHTML('<html><body><input id="order-filter" value="completed"><div id="order-workspace"></div><section id="after-sales-panel" hidden><button data-after-sales-refresh></button><div id="after-sales-list"></div></section></body></html>');
   Object.defineProperty(window.HTMLElement.prototype, 'elements', { configurable: true, get() { return new Proxy({}, { get: (_, name) => this.querySelector('[name="' + String(name) + '"]') }); } });
   Object.defineProperty(window.HTMLSelectElement.prototype, 'value', { configurable: true, get() { const o = [...this.querySelectorAll('option')]; return (o.find(x => x.hasAttribute('selected')) || o[0])?.getAttribute('value') || ''; }, set(v) { for (const x of this.querySelectorAll('option')) x.toggleAttribute('selected', x.getAttribute('value') === String(v)); } });
@@ -353,9 +359,14 @@ test('Scenario 7: Admin after-sales & loyalty UIs render clawback deductions and
         status: 'received',
         version: 1,
         payment_status: 'paid',
-        gross_refundable_amount_vnd: 1000000,
-        loyalty_clawback_preview_vnd: 10000,
-        refundable_amount_vnd: '990000',
+        base_collected_vnd: 1000000,
+        already_refunded_vnd: 410000,
+        gross_refundable_amount_vnd: 590000,
+        loyalty_clawback_preview_vnd: 0,
+        loyalty_redeem_refund_preview: 5000,
+        loyalty_earn_revoke_preview: 10000,
+        loyalty_debt_preview: 10000,
+        refundable_amount_vnd: '590000',
         customer_name: 'Tester',
         phone: '0900000000',
         reason: 'Test UI',
@@ -366,10 +377,12 @@ test('Scenario 7: Admin after-sales & loyalty UIs render clawback deductions and
   vm.runInNewContext(fs.readFileSync(require.resolve('../admin/after-sales.js'), 'utf8'), { window, document, encodeURIComponent, Intl });
   await window.GAERUAfterSales.open();
   const note = document.querySelector('[data-loyalty-clawback-note]');
-  assert.ok(note, 'Must render Xu clawback breakdown note');
-  assert.match(note.textContent, /10\.000/);
-  assert.match(note.textContent, /990\.000/);
-  assert.equal(document.querySelector('[name=refundAmountVnd]').value, '990000');
+  assert.ok(note, 'Must render cash/Xu breakdown note');
+  assert.match(note.textContent, /1\.000\.000/);
+  assert.match(note.textContent, /590\.000/);
+  assert.match(note.textContent, /5\.000 Xu/);
+  assert.match(note.textContent, /10\.000 Xu/);
+  assert.equal(document.querySelector('[name=refundAmountVnd]').value, '590000');
 
   // Verify admin.js loyalty summary displays debt badge when clawbackDebtPoints > 0
   const adminSrc = fs.readFileSync(require.resolve('../admin/admin.js'), 'utf8');

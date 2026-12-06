@@ -39,26 +39,26 @@ test('Customer After-Sales & Self-Service Return Suite', async (t) => {
   )).rows[0];
 
   // 2. Seed Orders for Customer A
-  // Order 1: Completed today (Eligible for 7-day return)
+  // Order 1: Delivered 2 days ago (Eligible for 7-day return)
   const orderCompletedFresh = (await pool.query(
     `INSERT INTO orders (
       order_number, customer_id, customer_name, email, phone, address, city,
-      payment_method, payment_status, status, subtotal_vnd, total_vnd, updated_at
+      payment_method, payment_status, status, subtotal_vnd, total_vnd, delivered_at, updated_at
     ) VALUES (
       'GAE-RETURN-01', $1, 'Nguyen Van A', 'khachA@gaeru.com', '0912345678', '123 Le Loi', 'TP. HCM',
-      'cod', 'paid', 'completed', 500000, 500000, now() - interval '2 days'
+      'cod', 'paid', 'completed', 500000, 500000, now() - interval '2 days', now() - interval '2 days'
     ) RETURNING id, order_number`,
     [custA.id]
   )).rows[0];
 
-  // Order 2: Completed 10 days ago (Expired 7-day return window)
+  // Order 2: Delivered 10 days ago (Expired 7-day return window)
   const orderCompletedOld = (await pool.query(
     `INSERT INTO orders (
       order_number, customer_id, customer_name, email, phone, address, city,
-      payment_method, payment_status, status, subtotal_vnd, total_vnd, updated_at
+      payment_method, payment_status, status, subtotal_vnd, total_vnd, delivered_at, updated_at
     ) VALUES (
       'GAE-RETURN-02', $1, 'Nguyen Van A', 'khachA@gaeru.com', '0912345678', '123 Le Loi', 'TP. HCM',
-      'bank_transfer', 'paid', 'completed', 800000, 800000, now() - interval '10 days'
+      'bank_transfer', 'paid', 'completed', 800000, 800000, now() - interval '10 days', now() - interval '10 days'
     ) RETURNING id, order_number`,
     [custA.id]
   )).rows[0];
@@ -87,20 +87,42 @@ test('Customer After-Sales & Self-Service Return Suite', async (t) => {
     [custA.id]
   )).rows[0];
 
-  await t.test('Unit: checkReturnEligibility verifies 7-day policy window and order states', () => {
-    // 1. Fresh completed order -> Eligible
+  await t.test('Unit: checkReturnEligibility verifies 7-day policy window, immutable delivered_at, carrier proof, and unverified legacy fallback', () => {
+    // 1. Fresh delivered order -> Eligible (immutable delivered_at takes precedence even if updated_at changes)
     const freshRes = checkReturnEligibility({
       status: 'completed',
-      updated_at: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString()
+      delivered_at: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
+      updated_at: new Date().toISOString()
     });
     assert.equal(freshRes.eligible, true);
     assert.equal(freshRes.policyWindowDays, 7);
     assert.ok(freshRes.daysRemaining >= 4 && freshRes.daysRemaining <= 6);
 
-    // 2. Old completed order (10 days ago) -> Expired 7-day window
+    // 1b. Missing order.delivered_at but confirmed carrier delivery proof -> uses carrier timestamp
+    const carrierRes = checkReturnEligibility(
+      { status: 'completed', delivered_at: null, updated_at: new Date().toISOString() },
+      null,
+      null,
+      { status: 'delivered', last_synced_at: new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString() }
+    );
+    assert.equal(carrierRes.eligible, true);
+    assert.ok(carrierRes.daysRemaining >= 3 && carrierRes.daysRemaining <= 5);
+
+    // 1c. Legacy completed order with NO delivered_at and NO carrier proof -> requires Care+ verification (never shifted by mutable updated_at)
+    const unverifiedRes = checkReturnEligibility({
+      status: 'completed',
+      delivered_at: null,
+      updated_at: new Date().toISOString()
+    });
+    assert.equal(unverifiedRes.eligible, false);
+    assert.equal(unverifiedRes.code, 'DELIVERY_DATE_UNVERIFIED');
+    assert.ok(unverifiedRes.reason.includes('GAERU Care+'));
+
+    // 2. Old delivered order (10 days ago) -> Expired 7-day window even if updated_at is touched today
     const oldRes = checkReturnEligibility({
       status: 'completed',
-      updated_at: new Date(Date.now() - 10 * 24 * 3600 * 1000).toISOString()
+      delivered_at: new Date(Date.now() - 10 * 24 * 3600 * 1000).toISOString(),
+      updated_at: new Date().toISOString()
     });
     assert.equal(oldRes.eligible, false);
     assert.equal(oldRes.code, 'RETURN_WINDOW_EXPIRED');

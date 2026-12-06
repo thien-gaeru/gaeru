@@ -335,7 +335,7 @@ async function previewEarnClawback(client, { customerId, orderId, lock = false, 
       redeemRefundPastExpiry = Boolean(expiredCheck?.expired);
     }
   }
-  const effectivePendingRedeemRefund = (redeemRefundPastExpiry || revokeEarnOnly) ? 0 : pendingRedeemRefund;
+  const effectivePendingRedeemRefund = revokeEarnOnly ? 0 : pendingRedeemRefund;
 
   if (earnToRevoke <= 0) {
     return {
@@ -344,6 +344,7 @@ async function previewEarnClawback(client, { customerId, orderId, lock = false, 
       shortfallPoints: 0,
       currentBalance,
       pendingRedeemRefund: effectivePendingRedeemRefund,
+      redeemRefundPastExpiry,
       alreadyRevoked: earnAlreadyRevoked
     };
   }
@@ -351,7 +352,7 @@ async function previewEarnClawback(client, { customerId, orderId, lock = false, 
   const effectiveBalance = currentBalance + effectivePendingRedeemRefund;
   const recoverableFromBalance = Math.min(effectiveBalance, earnToRevoke);
   const shortfallPoints = Math.max(0, earnToRevoke - recoverableFromBalance);
-  return { earnToRevoke, recoverableFromBalance, shortfallPoints, currentBalance, pendingRedeemRefund: effectivePendingRedeemRefund, alreadyRevoked: earnAlreadyRevoked };
+  return { earnToRevoke, recoverableFromBalance, shortfallPoints, currentBalance, pendingRedeemRefund: effectivePendingRedeemRefund, redeemRefundPastExpiry, alreadyRevoked: earnAlreadyRevoked };
 }
 
 async function earnPoints(client, { customerId, orderId, orderTotalVnd, pointsRatio, reason, actor }) {
@@ -589,6 +590,7 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
   if (!customerId || !orderId) return { success: false, reason: 'Thiếu thông tin' };
 
   let refundedRedeem = 0;
+  let graceExtended30Days = false;
   let revokedEarn = 0;
   let unrecoveredEarn = 0;
   let cashRecoveredEarn = 0;
@@ -657,13 +659,15 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
         )).rows[0];
         alreadyPastOriginalExpiry = Boolean(expiredCheck?.expired);
       }
-      const restoredBalance = alreadyPastOriginalExpiry ? loyalty.pointsBalance : newBalance;
+      // Policy 1(B): Restore redeemed Xu to usable balance. If original 12-month expiry already passed,
+      // grant a 30-day grace window (never resurrecting a full +12m expiry and never shortening an active expiry).
+      const restoredBalance = newBalance;
 
       await client.query(
         `UPDATE customer_loyalty
          SET points_balance = $2, lifetime_spent = $3,
              expires_at = CASE
-               WHEN $4::boolean THEN CASE WHEN $2 > 0 THEN expires_at ELSE NULL END
+               WHEN $4::boolean THEN GREATEST(COALESCE(expires_at, now() + interval '30 days'), now() + interval '30 days')
                WHEN $2 > 0 THEN COALESCE(expires_at, now() + interval '12 months')
                ELSE expires_at
              END,
@@ -672,22 +676,18 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
         [customerId, restoredBalance, newSpent, alreadyPastOriginalExpiry]
       );
 
+      const refundReason = alreadyPastOriginalExpiry
+        ? `Hoàn lại Xu đã dùng cho đơn #${orderId} (gia hạn 30 ngày sử dụng cho Xu đã quá hạn gốc): ${reason}`
+        : `Hoàn lại Xu đã dùng cho đơn #${orderId}: ${reason}`;
       await client.query(
         `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key)
          VALUES ($1, $2, 'refund', $3, $4, $5, $6)`,
-        [customerId, orderId, pointsToRefund, newBalance, `Hoàn lại Xu đã dùng cho đơn #${orderId}: ${reason}`, refundEventKey]
+        [customerId, orderId, pointsToRefund, restoredBalance, refundReason, refundEventKey]
       );
-      if (alreadyPastOriginalExpiry) {
-        await client.query(
-          `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key)
-           VALUES ($1, $2, 'expire', $3, $4, $5, $6)
-           ON CONFLICT (event_key) DO NOTHING`,
-          [customerId, orderId, -pointsToRefund, restoredBalance, `Thu hồi tự động GAERU Xu đã quá hạn gốc khi hủy đơn #${orderId}`, `expire-on-refund:${refundEventKey}`]
-        );
-      }
       loyalty.pointsBalance = restoredBalance;
       loyalty.lifetimeSpent = newSpent;
-      refundedRedeem = alreadyPastOriginalExpiry ? 0 : pointsToRefund;
+      refundedRedeem = pointsToRefund;
+      graceExtended30Days = alreadyPastOriginalExpiry;
     }
   }
 
@@ -758,6 +758,7 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
       metadata: {
         orderId,
         refundedRedeem,
+        graceExtended30Days,
         revokedEarn,
         cashRecoveredEarn,
         debtAdded,
@@ -771,6 +772,7 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
   return {
     success: true,
     refundedRedeem,
+    graceExtended30Days,
     revokedEarn,
     cashRecoveredEarn,
     debtAdded,
