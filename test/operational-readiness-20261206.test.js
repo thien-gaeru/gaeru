@@ -262,14 +262,15 @@ test('T15: is_test orders are blocked on production, and on staging do not deduc
   });
   const prodForbiddenJson = await prodForbidden.json();
   assert.equal(prodForbidden.status, 403, JSON.stringify(prodForbiddenJson));
-  assert.match(prodForbiddenJson.error || '', /TEST/);
+  assert.equal(prodForbiddenJson.code, 'TEST_ORDER_DISABLED');
 
-  // 2. Staging mode (ALLOW_TEST_ORDERS: true) isolates stock, email, waybill, and revenue
+  // 2. Non-production/staging mode MUST ALSO reject isTest: true (even if legacy ALLOW_TEST_ORDERS is set)
   const sentEmails = [];
   const fakeMailer = { async sendMail(m) { sentEmails.push(m); return { accepted: [m.to], rejected: [] }; } };
   const stageConfig = {
     NODE_ENV: 'test',
     ALLOW_TEST_ORDERS: true,
+    ALLOW_TEST_ORDER_EMAILS: true,
     STORE_ORDERS_ENABLED: true,
     SESSION_SECRET: 'stage-secret-at-least-32-characters-long',
     PUBLIC_BASE_URL: 'https://gaeru.com',
@@ -284,7 +285,7 @@ test('T15: is_test orders are blocked on production, and on staging do not deduc
   const stageCookies = (stageCsrf.headers.getSetCookie?.() || [stageCsrf.headers.get('set-cookie') || '']).filter(Boolean).map((c) => c.split(';')[0]).join('; ');
   const { csrfToken: stageTok } = await stageCsrf.json();
 
-  const createRes = await fetch(stageBase + '/api/orders', {
+  const stageBlockedRes = await fetch(stageBase + '/api/orders', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: stageBase, 'X-CSRF-Token': stageTok, 'X-Idempotency-Key': 't15-key-1', Cookie: stageCookies },
     body: JSON.stringify({
@@ -294,34 +295,47 @@ test('T15: is_test orders are blocked on production, and on staging do not deduc
       items: [{ variantId: variant.id, quantity: 2 }]
     })
   });
+  const stageBlockedJson = await stageBlockedRes.json();
+  assert.equal(stageBlockedRes.status, 403, JSON.stringify(stageBlockedJson));
+  assert.equal(stageBlockedJson.code, 'TEST_ORDER_DISABLED');
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM orders')).rows[0].c), 0);
+
+  // 3. Normal order on staging/test DB records shipping quote metadata cleanly
+  const createRes = await fetch(stageBase + '/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: stageBase, 'X-CSRF-Token': stageTok, 'X-Idempotency-Key': 't15-key-real', Cookie: stageCookies },
+    body: JSON.stringify({
+      customer: { name: 'Real Staging', email: 'real-stage@example.com', phone: '0901234567', address: 'Xã Rạng Đông', city: 'Ninh Bình' },
+      paymentMethod: 'cod',
+      items: [{ variantId: variant.id, quantity: 2 }]
+    })
+  });
   const createJson = await createRes.json();
   assert.equal(createRes.status, 201, JSON.stringify(createJson));
-  assert.match(createJson.order.orderNumber, /^TEST-/);
+  assert.match(createJson.order.orderNumber, /^GR-/);
 
-  // Stock MUST NOT be deducted
-  const vStock = Number((await pool.query('SELECT stock_quantity FROM product_variants WHERE id=$1', [variant.id])).rows[0].stock_quantity);
-  const wStock = Number((await pool.query('SELECT quantity FROM warehouse_stock WHERE variant_id=$1', [variant.id])).rows[0].quantity);
-  assert.equal(vStock, 10, 'TEST order must not deduct product_variants.stock_quantity');
-  assert.equal(wStock, 10, 'TEST order must not deduct warehouse_stock');
-
-  // Shipping quote snapshot recorded cleanly
   const ordRow = (await pool.query('SELECT is_test, shipping_quote_snapshot, shipping_subsidy_vnd FROM orders WHERE id=$1', [createJson.order.id])).rows[0];
-  assert.equal(ordRow.is_test, true);
+  assert.equal(ordRow.is_test, false);
   assert.equal(ordRow.shipping_quote_snapshot.routeCity, 'Ninh Bình');
   assert.equal(ordRow.shipping_quote_snapshot.customerFeeVnd, 0);
 
-  // Real email outbox MUST skip TEST order automatically
+  // 4. Historical TEST order row seeded in DB MUST skip email outbox unconditionally (even if ALLOW_TEST_ORDER_EMAILS was set) and block carrier waybill
+  const legacyTest = (await pool.query(
+    `INSERT INTO orders(order_number, customer_name, email, phone, address, city, payment_method, payment_status, status, subtotal_vnd, shipping_fee_vnd, total_vnd, is_test)
+     VALUES('TEST-LEGACY-01', 'Legacy QA', 'legacy-qa@example.com', '0901234567', 'Xã Rạng Đông', 'Ninh Bình', 'cod', 'pending', 'confirmed', 500000, 0, 500000, true)
+     RETURNING id`
+  )).rows[0];
+  await pool.query("INSERT INTO order_email_outbox(order_id, kind, status) VALUES($1, 'receipt', 'pending')", [legacyTest.id]);
   for (let i = 0; i < 4; i++) {
     const did = await processOrderEmail(pool, stageConfig, fakeMailer);
     if (!did) break;
   }
-  assert.equal(sentEmails.length, 0, 'TEST order must never send real email');
-  const outboxRows = (await pool.query('SELECT status, result FROM order_email_outbox WHERE order_id=$1', [createJson.order.id])).rows;
+  assert.equal(sentEmails.filter((m) => String(m.to).includes('legacy-qa@example.com')).length, 0, 'Historical TEST order must never send real email');
+  const outboxRows = (await pool.query('SELECT status FROM order_email_outbox WHERE order_id=$1', [legacyTest.id])).rows;
   assert.ok(outboxRows.every((r) => r.status === 'skipped'));
 
-  // Carrier waybill creation MUST be blocked with 409
   await assert.rejects(
-    () => createWaybill(pool, stageConfig, { orderId: createJson.order.id, carrierId: 'viettel', actor: { username: 'admin' } }),
+    () => createWaybill(pool, stageConfig, { orderId: legacyTest.id, carrierId: 'viettel', actor: { username: 'admin' } }),
     (err) => err.status === 409 && /Đơn TEST/.test(err.message)
   );
 });

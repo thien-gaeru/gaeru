@@ -1573,27 +1573,11 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         return res.status(400).json({ error: "Thông tin đặt hàng chưa hợp lệ.", details: parsed.error.issues });
       }
 
-      const runtimeEnv = config?.NODE_ENV || process.env.NODE_ENV;
-      const isTestAllowed = runtimeEnv !== "production" && config?.ALLOW_TEST_ORDERS !== false && Boolean(
-        config?.ALLOW_TEST_ORDERS === true ||
-        process.env.GAERU_ALLOW_TEST_ORDERS === "true" ||
-        runtimeEnv === "test"
-      );
-      if (parsed.data.isTest === true && !isTestAllowed) {
-        return res.status(403).json({ error: "Chế độ đơn TEST chỉ khả dụng trên môi trường staging/kiểm thử." });
-      }
-      const isTestOrder = parsed.data.isTest === true && isTestAllowed;
-      if (isTestOrder) {
-        if (parsed.data.paymentMethod !== "cod") {
-          return res.status(409).json({
-            error: "Chế độ đơn TEST chỉ hỗ trợ phương thức COD mô phỏng; không cho phép gọi cổng thanh toán trực tuyến hoặc tạo lệnh chuyển khoản thật."
-          });
-        }
-        if (parsed.data.voucherCode || Number(parsed.data.loyaltyPointsToRedeem || 0) > 0) {
-          return res.status(409).json({
-            error: "Đơn TEST không được tiêu thụ voucher hoặc GAERU Xu thật của khách hàng."
-          });
-        }
+      if (parsed.data.isTest === true) {
+        return res.status(403).json({
+          code: "TEST_ORDER_DISABLED",
+          error: "Hệ thống không còn hỗ trợ tạo đơn hàng TEST. Vui lòng kiểm thử trên môi trường staging hoặc cơ sở dữ liệu kiểm thử riêng."
+        });
       }
 
       if (req.paymentChannels && !req.paymentChannels.methods.includes(parsed.data.paymentMethod)) {
@@ -1618,12 +1602,11 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         try {
           await client.query(
             `UPDATE orders
-             SET is_test = $2,
-                 carrier_shipping_fee_vnd = $3,
-                 shipping_subsidy_vnd = $4,
-                 shipping_quote_snapshot = $5::jsonb
+             SET carrier_shipping_fee_vnd = $2,
+                 shipping_subsidy_vnd = $3,
+                 shipping_quote_snapshot = $4::jsonb
              WHERE id = $1`,
-            [orderId, isTestOrder, snapshot.carrierFeeVnd, snapshot.subsidyVnd, JSON.stringify(snapshot)]
+            [orderId, snapshot.carrierFeeVnd, snapshot.subsidyVnd, JSON.stringify(snapshot)]
           );
           await client.query("RELEASE SAVEPOINT sp_order_ops_meta");
         } catch (metaErr) {
@@ -1659,7 +1642,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         const requestHash = createHash("sha256").update(JSON.stringify({
           customer: parsed.data.customer,
           ...(parsed.data.cartSource ? {cartSource:parsed.data.cartSource} : {}),
-          ...(isTestOrder ? { isTest: true } : {}),
           paymentMethod: parsed.data.paymentMethod,
           shippingCarrierId: parsed.data.shippingCarrierId || null,
           voucherCode: parsed.data.voucherCode || null,
@@ -1790,7 +1772,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           if (calc.finalTotal < 1000 || calc.finalTotal > 50000000) {
             throw Object.assign(new Error('MoMo hỗ trợ thanh toán từ 1.000 ₫ đến 50.000.000 ₫. Vui lòng chọn phương thức khác.'), { status: 400 });
           }
-          const orderNumber = `${isTestOrder ? "TEST" : "GR"}-${vietnamYyyyMmDd(intentNow)}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
+          const orderNumber = `GR-${vietnamYyyyMmDd(intentNow)}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
           const providerRequestId = orderNumber;
 
           let heldLoyaltyPoints = 0;
@@ -1848,7 +1830,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           const intentId = intentIns.rows[0].id;
           const holds = [];
 
-          if (!isTestOrder) {
           for (const item of calc.prepared) {
             if (inventory) {
               const balancesRes = await client.query(
@@ -1937,7 +1918,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
                 quantity: item.quantity
               });
             }
-          }
           }
 
           return {
@@ -2060,7 +2040,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             );
             const createdOrder = inserted.rows[0];
             await persistOrderOperationalMeta(client, createdOrder.id, phase1);
-            if (isTestOrder) createdOrder.isTest = true;
 
             if (phase1.shippingSelection) {
               await client.query(
@@ -2118,7 +2097,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               );
             }
 
-            if (inventory && !isTestOrder) {
+            if (inventory) {
               const { appendAudit } = require("./audit");
               for (const hold of phase1.holds) {
                 await client.query(
@@ -2194,9 +2173,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             lockVoucher: true
           });
 
-          const orderPrefix = isTestOrder ? "TEST" : "GR";
-          const orderNumber = `${orderPrefix}-${vietnamYyyyMmDd()}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
-          const preEnrolledLocal = (checkoutAccounts && !isTestOrder)
+          const orderNumber = `GR-${vietnamYyyyMmDd()}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
+          const preEnrolledLocal = checkoutAccounts
             ? await require("./checkout-account").prepareCustomer(client, parsed.data.customer, calc.activeCustomerId)
             : null;
           const inserted = await client.query(
@@ -2213,7 +2191,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           );
           const createdOrder = inserted.rows[0];
           await persistOrderOperationalMeta(client, createdOrder.id, calc);
-          if (isTestOrder) createdOrder.isTest = true;
 
           if (calc.shippingSelection) {
             await client.query(
@@ -2222,7 +2199,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             );
             createdOrder.shippingCarrierName = calc.shippingSelection.name;
           }
-          if (calc.promotion && !isTestOrder) {
+          if (calc.promotion) {
             await require("./marketing").redeem(client, calc.promotion, calc.activeCustomerId, createdOrder.id);
             createdOrder.discountVnd = calc.promotion.discountVnd;
             createdOrder.voucherCode = calc.promotion.voucher.code;
@@ -2232,14 +2209,12 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             createdOrder.discountVnd = (createdOrder.discountVnd || 0) + calc.bundleDiscountVnd;
             createdOrder.bundleDiscountVnd = calc.bundleDiscountVnd;
           }
-          if (!isTestOrder) {
-            await tryMarkCartRecovered(client, {
-              orderId: createdOrder.id,
-              email: parsed.data.customer.email,
-              customerId: calc.activeCustomerId
-            });
-          }
-          if (calc.activeCustomerId && !isTestOrder) {
+          await tryMarkCartRecovered(client, {
+            orderId: createdOrder.id,
+            email: parsed.data.customer.email,
+            customerId: calc.activeCustomerId
+          });
+          if (calc.activeCustomerId) {
             if (calc.effectivePointsToRedeem > 0) {
               const { redeemPoints } = require("./loyalty-api");
               const redemption = await redeemPoints(client, {
@@ -2257,7 +2232,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               }
             }
           }
-          if (checkoutAccounts && !isTestOrder) {
+          if (checkoutAccounts) {
             await require("./checkout-account").enroll(client, createdOrder, parsed.data.customer, calc.activeCustomerId, preEnrolledLocal);
           }
 
@@ -2269,20 +2244,18 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               [createdOrder.id, item.id, item.productName, item.variantName, item.sku,
                 item.priceVnd, item.quantity, item.priceVnd * item.quantity, item.originalPriceVnd, item.promotion]
             );
-            if (!isTestOrder) {
-              if (inventory) {
-                await inventory.reserveStock(client, {
-                  variantId: item.id,
-                  quantity: item.quantity,
-                  orderId: createdOrder.id,
-                  actor: { username: "customer", source: "customer" }
-                });
-              } else {
-                await client.query(
-                  "UPDATE product_variants SET stock_quantity = stock_quantity - $2, updated_at = now() WHERE id = $1",
-                  [item.id, item.quantity]
-                );
-              }
+            if (inventory) {
+              await inventory.reserveStock(client, {
+                variantId: item.id,
+                quantity: item.quantity,
+                orderId: createdOrder.id,
+                actor: { username: "customer", source: "customer" }
+              });
+            } else {
+              await client.query(
+                "UPDATE product_variants SET stock_quantity = stock_quantity - $2, updated_at = now() WHERE id = $1",
+                [item.id, item.quantity]
+              );
             }
           }
 
@@ -2303,9 +2276,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             });
           }
 
-          if (!isTestOrder) {
-            await consumeCustomerCart(client,calc.activeCustomerId,calc.prepared,parsed.data.cartSource);
-          }
+          await consumeCustomerCart(client,calc.activeCustomerId,calc.prepared,parsed.data.cartSource);
 
           await audit(client, {
             actor: { username: "customer", source: "customer" },
@@ -2332,40 +2303,36 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       }
 
       const createdOrderId = order?.order?.id || order?.id;
-      invalidateTags(['orders', ...(createdOrderId ? [`order:${createdOrderId}`] : []), ...(!isTestOrder ? ['stock'] : [])]);
-      if (!isTestOrder) {
-        try {
-          const { publishAdminEvent } = require('./realtime-sse');
-          publishAdminEvent('order:new', {
-            orderId: order?.order?.id,
-            orderNumber: order?.order?.orderNumber,
-            totalVnd: order?.order?.totalVnd,
-            customerName: order?.order?.customerName || parsed.data.customer.name
-          });
-          publishAdminEvent('notification:refresh', {});
-        } catch (_) {}
-      }
+      invalidateTags(['orders', ...(createdOrderId ? [`order:${createdOrderId}`] : []), 'stock']);
+      try {
+        const { publishAdminEvent } = require('./realtime-sse');
+        publishAdminEvent('order:new', {
+          orderId: order?.order?.id,
+          orderNumber: order?.order?.orderNumber,
+          totalVnd: order?.order?.totalVnd,
+          customerName: order?.order?.customerName || parsed.data.customer.name
+        });
+        publishAdminEvent('notification:refresh', {});
+      } catch (_) {}
       if (req.session) {
         req.session.placedOrders = Array.isArray(req.session.placedOrders)
           ? [...new Set([...req.session.placedOrders, order.order.orderNumber])]
           : [order.order.orderNumber];
       }
       const responsePayload = checkoutResponse(order);
-      if (!isTestOrder) {
-        try {
-          const o = order?.order || {};
-          const totalText = Number.isFinite(Number(o.totalVnd))
-            ? `${new Intl.NumberFormat('vi-VN').format(Number(o.totalVnd))} ₫`
-            : '';
-          require('./admin-notifications').notifyAdminPushBackground(pool, config || {}, {
-            requiredPermissions: ['orders.read'],
-            title: `🛒 Đơn hàng mới ${o.orderNumber || ''}`.trim(),
-            body: [o.customerName, totalText].filter(Boolean).join(' · ') || 'Có đơn hàng mới cần xác nhận.',
-            target: 'orders',
-            tag: o.id ? `order:${o.id}` : 'gaeru-order-new'
-          });
-        } catch (_) {}
-      }
+      try {
+        const o = order?.order || {};
+        const totalText = Number.isFinite(Number(o.totalVnd))
+          ? `${new Intl.NumberFormat('vi-VN').format(Number(o.totalVnd))} ₫`
+          : '';
+        require('./admin-notifications').notifyAdminPushBackground(pool, config || {}, {
+          requiredPermissions: ['orders.read'],
+          title: `🛒 Đơn hàng mới ${o.orderNumber || ''}`.trim(),
+          body: [o.customerName, totalText].filter(Boolean).join(' · ') || 'Có đơn hàng mới cần xác nhận.',
+          target: 'orders',
+          tag: o.id ? `order:${o.id}` : 'gaeru-order-new'
+        });
+      } catch (_) {}
 
       res.status(201).json(responsePayload);
     } catch (error) {
@@ -2876,42 +2843,11 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     }
   });
 
-  router.post("/gaeru_ceo/orders/:id/test-flag", requirePermission("orders.write"), requireUuidParam("id"), requireCsrf, async (req, res, next) => {
-    const parsed = z.object({ isTest: z.boolean(), reason: z.string().trim().min(3).max(300).optional() }).safeParse(req.body || {});
-    if (!parsed.success) return res.status(400).json({ error: "Dữ liệu đánh dấu đơn TEST không hợp lệ." });
-    try {
-      const updated = await withTransaction(pool, async (client) => {
-        const cur = (await client.query("SELECT id, order_number AS \"orderNumber\", status, COALESCE(is_test, false) AS \"isTest\" FROM orders WHERE id = $1 FOR UPDATE", [req.params.id])).rows[0];
-        if (!cur) throw Object.assign(new Error("Không tìm thấy đơn hàng."), { status: 404 });
-        const currentIsTest = Boolean(cur.isTest);
-        const requestedIsTest = parsed.data.isTest;
-        if (requestedIsTest === currentIsTest) {
-          return { id: cur.id, orderNumber: cur.orderNumber, isTest: currentIsTest, unchanged: true };
-        }
-        const unresolvedAttempt = await client.query(
-          "SELECT 1 FROM carrier_shipment_attempts WHERE order_id = $1 AND status IN ('sending', 'unknown') LIMIT 1",
-          [cur.id]
-        );
-        if (unresolvedAttempt.rows.length) {
-          throw Object.assign(new Error("Đơn đang tạo hoặc chờ đối soát vận đơn. Không thể thay đổi phân loại."), { status: 409 });
-        }
-        const activeShip = await client.query(
-          "SELECT 1 FROM carrier_shipments WHERE order_id = $1 AND status <> 'cancelled' LIMIT 1",
-          [cur.id]
-        );
-        if (activeShip.rows.length) {
-          throw Object.assign(new Error("Đơn đã có vận đơn hãng hoạt động; không thể thay đổi phân loại."), { status: 409 });
-        }
-        throw Object.assign(
-          new Error("Không thể chuyển loại đơn hàng sau khi đã tạo. Vui lòng tạo đơn mới theo đúng quy trình."),
-          { status: 409 }
-        );
-      });
-      res.json({ order: updated });
-    } catch (error) {
-      if (error.status) return res.status(error.status).json({ error: error.message });
-      next(error);
-    }
+  router.post("/gaeru_ceo/orders/:id/test-flag", requirePermission("orders.write"), requireUuidParam("id"), requireCsrf, (_req, res) => {
+    res.status(410).json({
+      code: "TEST_ORDER_FEATURE_REMOVED",
+      error: "Chức năng thay đổi loại đơn TEST đã được ngừng."
+    });
   });
 
   router.get("/gaeru_ceo/orders", requirePermission("orders.read"), async (req, res) => {
@@ -2936,16 +2872,17 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     if (![20,25,50,100].includes(pageSize) || !Object.hasOwn(sortSql, sort)) return res.status(400).json({error:'Bộ lọc sắp xếp hoặc số đơn mỗi trang không hợp lệ.'});
     const exportXlsx = req.query.format === 'xlsx';
     const exportAll = exportXlsx && req.query.scope === 'all';
-    const orderScopePredicates = Object.freeze({
-      real: 'COALESCE(o.is_test, false) = false',
-      test: 'COALESCE(o.is_test, false) = true',
-      all: 'TRUE'
-    });
     const orderScope = String(req.query.orderScope || 'real');
-    if (!Object.hasOwn(orderScopePredicates, orderScope)) {
+    if (orderScope === 'test' || orderScope === 'all') {
+      return res.status(410).json({
+        code: "TEST_ORDER_FEATURE_REMOVED",
+        error: "Chế độ xem đơn TEST trong khu vực vận hành đã được ngừng."
+      });
+    }
+    if (orderScope !== 'real') {
       return res.status(400).json({ error: "Phạm vi loại đơn hàng không hợp lệ." });
     }
-    const orderScopeSql = orderScopePredicates[orderScope];
+    const orderScopeSql = 'COALESCE(o.is_test, false) = false';
     const filterValues = [status, search, paymentStatus, paymentMethod];
     const excludeReviews = checkoutAccounts && status !== 'payment_pending' && !search;
     const where = `${orderScopeSql} AND ${excludeReviews ? "NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=o.id AND r.resolved_at IS NULL) AND " : ""}($1::text = '' OR o.status = $1

@@ -252,12 +252,24 @@ async function optOutAbandonedCart(pool, recoveryToken) {
 /**
  * List abandoned carts for admin panel with recovery metrics
  */
-async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null } = {}) {
+async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null, view = 'operational' } = {}) {
   const p = parseStrictPositiveInt(page, { defaultValue: 1, min: 1, max: 10000, message: 'Số trang giỏ hàng không hợp lệ.' });
   const offset = (p - 1) * pageSize;
-
-  const whereClause = status ? 'WHERE ac.status = $3' : '';
-  const params = status ? [pageSize, offset, status] : [pageSize, offset];
+  const scopeView = view === 'reconciliation' ? 'reconciliation' : 'operational';
+  const legacyTestRecoveredPred = `(ac.status = 'recovered' AND o.is_test IS TRUE)`;
+  const viewPred = scopeView === 'reconciliation' ? legacyTestRecoveredPred : `NOT ${legacyTestRecoveredPred}`;
+  const whereParts = [viewPred];
+  const listParams = [pageSize, offset];
+  const countParams = [];
+  if (status) {
+    whereParts.push(`ac.status = $3`);
+    listParams.push(status);
+    countParams.push(status);
+  }
+  const whereClause = `WHERE ${whereParts.join(' AND ')}`;
+  const countWhereClause = status
+    ? `WHERE ${viewPred} AND ac.status = $1`
+    : `WHERE ${viewPred}`;
 
   const rows = (await pool.query(
     `SELECT ac.id, ac.customer_id, ac.email, ac.customer_name, ac.phone,
@@ -271,19 +283,28 @@ async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null
      ${whereClause}
      ORDER BY ac.created_at DESC, ac.id
      LIMIT $1 OFFSET $2`,
-    params
+    listParams
   )).rows;
+
+  const filteredTotal = Number((await pool.query(
+    `SELECT count(*)::int AS total
+     FROM abandoned_carts ac
+     LEFT JOIN orders o ON o.id = ac.order_id
+     ${countWhereClause}`,
+    countParams
+  )).rows[0]?.total || 0);
 
   const summary = (await pool.query(
     `SELECT
-       count(*)::int AS total_count,
+       count(*) FILTER (WHERE NOT ${legacyTestRecoveredPred})::int AS total_count,
        count(*) FILTER (WHERE ac.status = 'abandoned')::int AS abandoned_count,
        count(*) FILTER (WHERE ac.status = 'recovering')::int AS recovering_count,
        count(*) FILTER (WHERE ac.status = 'recovered' AND COALESCE(o.is_test, false) = false)::int AS recovered_count,
+       count(*) FILTER (WHERE ${legacyTestRecoveredPred})::int AS legacy_test_recovered_count,
        count(*) FILTER (WHERE ac.status = 'expired')::int AS expired_count,
        count(*) FILTER (WHERE ac.status = 'opted_out')::int AS opted_out_count,
        COALESCE(sum(ac.subtotal_vnd) FILTER (WHERE ac.status = 'recovered' AND COALESCE(o.is_test, false) = false), 0)::bigint AS recovered_revenue_vnd,
-       COALESCE(sum(ac.subtotal_vnd), 0)::bigint AS total_potential_revenue_vnd
+       COALESCE(sum(ac.subtotal_vnd) FILTER (WHERE NOT ${legacyTestRecoveredPred}), 0)::bigint AS total_potential_revenue_vnd
      FROM abandoned_carts ac
      LEFT JOIN orders o ON o.id = ac.order_id`
   )).rows[0];
@@ -291,19 +312,10 @@ async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null
   const totalAll = Number(summary.total_count || 0);
   const recovered = Number(summary.recovered_count || 0);
   const recoveryRate = totalAll > 0 ? Math.round((recovered / totalAll) * 100) : 0;
-  const statusCountMap = {
-    abandoned: Number(summary.abandoned_count || 0),
-    recovering: Number(summary.recovering_count || 0),
-    recovered: Number(summary.recovered_count || 0),
-    expired: Number(summary.expired_count || 0),
-    opted_out: Number(summary.opted_out_count || 0)
-  };
-  const filteredTotal = status
-    ? (Object.prototype.hasOwnProperty.call(statusCountMap, status) ? statusCountMap[status] : rows.length)
-    : totalAll;
 
   return {
     carts: rows,
+    view: scopeView,
     summary: {
       ...summary,
       recoveryRate

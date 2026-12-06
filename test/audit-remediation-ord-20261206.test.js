@@ -26,6 +26,9 @@ const { guardContact, classify } = require('../src/order-review');
 const { noticePage } = require('../src/admin-notice-feed');
 const { audience } = require('../src/email-marketing');
 const { calculateInventoryForecast } = require('../src/inventory-forecast');
+const { excelColumnName } = require('../src/order-export');
+const { createCustomerReturnRequest } = require('../src/order-after-sales');
+const { hasBlockingCustomerActivity } = require('../src/customer-lifecycle');
 const inventory = require('../src/inventory');
 const { withTransaction } = require('../src/db');
 
@@ -131,7 +134,7 @@ test('ORD-01: test-flag is immutable, idempotent when unchanged, and isolates st
   t.after(() => new Promise((r) => server.close(r)));
   const base = 'http://127.0.0.1:' + server.address().port;
 
-  // Create 1 real COD order (qty 2 -> stock drops 10 -> 8) and 1 TEST COD order (qty 2 -> stock stays 8)
+  // Create 1 real COD order (qty 2 -> stock drops 10 -> 8); TEST order creation via API is disabled (403)
   const guestCsrfRes = await fetch(base + '/api/csrf');
   const guestCookie = mergeCookies('', guestCsrfRes);
   const { csrfToken: guestTok } = await guestCsrfRes.json();
@@ -158,16 +161,28 @@ test('ORD-01: test-flag is immutable, idempotent when unchanged, and isolates st
       items: [{ variantId: variant.id, quantity: 2 }]
     })
   });
-  assert.equal(testRes.status, 201, await testRes.clone().text());
-  const testOrder = (await testRes.json()).order;
-  await pool.query('UPDATE orders SET customer_id = $2 WHERE id = $1', [testOrder.id, customer.id]);
+  assert.equal(testRes.status, 403);
+  assert.equal((await testRes.json()).code, 'TEST_ORDER_DISABLED');
 
-  // Verify stock after real (2) + test (2): 10 - 2 = 8
+  // Seed a historical TEST order directly in DB to verify all historical isolation guards remain active
+  const testOrder = (await pool.query(
+    `INSERT INTO orders(order_number, customer_id, customer_name, email, phone, address, city, payment_method, payment_status, status, subtotal_vnd, shipping_fee_vnd, total_vnd, is_test)
+     VALUES('TEST-HISTORICAL-01', $1, 'Test Buyer', 'buyer-ord01@example.test', '0901234567', '12 Le Loi', 'Hà Nội', 'cod', 'pending', 'pending', 500000, 0, 500000, true)
+     RETURNING id, order_number AS "orderNumber"`,
+    [customer.id]
+  )).rows[0];
+  await pool.query(
+    `INSERT INTO order_items(order_id, variant_id, product_name, variant_name, sku, unit_price_vnd, quantity, line_total_vnd)
+     VALUES($1, $2, 'GAERU K9', 'Chân Type C · Bộ 2 Micro', 'K9TC2M', 250000, 2, 500000)`,
+    [testOrder.id, variant.id]
+  );
+
+  // Verify stock after real (2) + historical test (2): 10 - 2 = 8
   assert.equal(Number((await pool.query('SELECT stock_quantity FROM product_variants WHERE id=$1', [variant.id])).rows[0].stock_quantity), 8);
 
   const owner = await loginOwner(base, 'owner', adminPass);
 
-  // 1. Security checks: unauthenticated 401, missing CSRF 403, invalid UUID 400, missing order 404
+  // 1. Security checks & deprecation: unauthenticated 401, missing CSRF 403, invalid UUID 400, valid auth -> 410 TEST_ORDER_FEATURE_REMOVED (zero DB writes)
   const unauthRes = await fetch(base + `/api/gaeru_ceo/orders/${realOrder.id}/test-flag`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: base },
@@ -189,44 +204,18 @@ test('ORD-01: test-flag is immutable, idempotent when unchanged, and isolates st
   });
   assert.equal(badUuidRes.status, 400);
 
-  const missingRes = await fetch(base + '/api/gaeru_ceo/orders/00000000-0000-4000-8000-000000000099/test-flag', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': owner.csrfToken, Cookie: owner.cookie },
-    body: JSON.stringify({ isTest: true })
-  });
-  assert.equal(missingRes.status, 404);
-
-  // 2. Flip real -> TEST MUST return 409; allocations & flag unchanged
-  const flipRealRes = await fetch(base + `/api/gaeru_ceo/orders/${realOrder.id}/test-flag`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': owner.csrfToken, Cookie: owner.cookie },
-    body: JSON.stringify({ isTest: true, reason: 'Try flipping real order' })
-  });
-  assert.equal(flipRealRes.status, 409);
+  for (const [id, flag] of [[realOrder.id, true], [testOrder.id, false], [realOrder.id, false]]) {
+    const goneRes = await fetch(base + `/api/gaeru_ceo/orders/${id}/test-flag`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': owner.csrfToken, Cookie: owner.cookie },
+      body: JSON.stringify({ isTest: flag })
+    });
+    assert.equal(goneRes.status, 410);
+    assert.equal((await goneRes.json()).code, 'TEST_ORDER_FEATURE_REMOVED');
+  }
   assert.equal((await pool.query('SELECT is_test FROM orders WHERE id=$1', [realOrder.id])).rows[0].is_test, false);
-  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM order_stock_allocations WHERE order_id=$1 AND released_at IS NULL', [realOrder.id])).rows[0].c), 1);
-
-  // 3. Flip TEST -> real MUST return 409
-  const flipTestRes = await fetch(base + `/api/gaeru_ceo/orders/${testOrder.id}/test-flag`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': owner.csrfToken, Cookie: owner.cookie },
-    body: JSON.stringify({ isTest: false, reason: 'Try flipping test order' })
-  });
-  assert.equal(flipTestRes.status, 409);
   assert.equal((await pool.query('SELECT is_test FROM orders WHERE id=$1', [testOrder.id])).rows[0].is_test, true);
-
-  // 4. Idempotent same-flag call returns 200 without fake audit log or stock change
-  const auditCountBefore = Number((await pool.query("SELECT COUNT(*)::int AS c FROM audit_events WHERE action='order.test_flag.update'")).rows[0].c);
-  const idemRes = await fetch(base + `/api/gaeru_ceo/orders/${realOrder.id}/test-flag`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': owner.csrfToken, Cookie: owner.cookie },
-    body: JSON.stringify({ isTest: false })
-  });
-  assert.equal(idemRes.status, 200);
-  const idemJson = await idemRes.json();
-  assert.equal(idemJson.order.isTest, false);
-  assert.equal(idemJson.order.unchanged, true);
-  assert.equal(Number((await pool.query("SELECT COUNT(*)::int AS c FROM audit_events WHERE action='order.test_flag.update'")).rows[0].c), auditCountBefore);
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM order_stock_allocations WHERE order_id=$1 AND released_at IS NULL', [realOrder.id])).rows[0].c), 1);
 
   // 5. Financial isolation: cannot mark TEST order paid via order workflow or recordFullOrderPayment
   const markPaidRes = await fetch(base + `/api/gaeru_ceo/orders/${testOrder.id}`, {
@@ -364,15 +353,15 @@ test('ORD-03: deterministic concurrency barrier blocks test-flag while waybill a
     const att = (await pool.query("SELECT status FROM carrier_shipment_attempts WHERE order_id=$1", [orderId])).rows[0];
     assert.equal(att.status, 'sending');
 
-    // Concurrent attempt to flip order to TEST MUST be rejected with 409 referencing unresolved attempt
+    // Concurrent attempt to call deprecated test-flag MUST be rejected with 410 without touching order
     const flagRes = await fetch(base + `/api/gaeru_ceo/orders/${orderId}/test-flag`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': owner.csrfToken, Cookie: owner.cookie },
       body: JSON.stringify({ isTest: true, reason: 'Concurrent race test' })
     });
     const flagJson = await flagRes.json();
-    assert.equal(flagRes.status, 409, JSON.stringify(flagJson));
-    assert.match(flagJson.error || '', /đang tạo hoặc chờ đối soát vận đơn/i);
+    assert.equal(flagRes.status, 410, JSON.stringify(flagJson));
+    assert.equal(flagJson.code, 'TEST_ORDER_FEATURE_REMOVED');
     assert.equal((await pool.query('SELECT is_test FROM orders WHERE id=$1', [orderId])).rows[0].is_test, false);
   } finally {
     carrierBarrier.resolve();
@@ -383,7 +372,7 @@ test('ORD-03: deterministic concurrency barrier blocks test-flag while waybill a
   assert.equal(wbResult.shipment.trackingNumber, 'SPX-ORD03-001');
   assert.equal(carrierCalls, 1);
 
-  // Also test unresolved 'unknown' attempt on a fresh order
+  // Also test deprecated test-flag on order with unresolved 'unknown' attempt
   const orderId2 = (await pool.query(
     `INSERT INTO orders(order_number, customer_name, email, phone, address, city, payment_method, payment_status, status, subtotal_vnd, shipping_fee_vnd, total_vnd, is_test)
      VALUES('GR-20261206-ORD03B', 'Khách ORD03B', 'ord03b@example.test', '0901234568', '11 Trang Tien', 'Hà Nội', 'cod', 'pending', 'confirmed', 250000, 0, 250000, false)
@@ -396,8 +385,8 @@ test('ORD-03: deterministic concurrency barrier blocks test-flag while waybill a
     body: JSON.stringify({ isTest: true })
   });
   const unknownJson = await unknownRes.json();
-  assert.equal(unknownRes.status, 409, JSON.stringify(unknownJson));
-  assert.match(unknownJson.error || '', /đang tạo hoặc chờ đối soát vận đơn/i);
+  assert.equal(unknownRes.status, 410, JSON.stringify(unknownJson));
+  assert.equal(unknownJson.code, 'TEST_ORDER_FEATURE_REMOVED');
 });
 
 test('ORD-02: fail-closed TEST isolation blocks online payment, voucher, Xu, cart/customer mutation, and gateway reconciliation', async (t) => {
@@ -475,35 +464,29 @@ test('ORD-02: fail-closed TEST isolation blocks online payment, voucher, Xu, car
     items: [{ variantId: variant.id, quantity: 1 }]
   };
 
-  // 1. Online payment (momo) & bank_transfer MUST be blocked fail-closed (409) before any gateway/intent call
-  const momoRes = await postOrder({ ...basePayload, paymentMethod: 'momo' });
-  assert.equal(momoRes.status, 409);
+  // 1. ALL isTest: true checkout attempts (COD, MoMo, bank_transfer, voucher, Xu, guest) MUST fail-closed with 403 TEST_ORDER_DISABLED before ANY side effect
+  for (const variantPayload of [
+    { ...basePayload, paymentMethod: 'momo' },
+    { ...basePayload, paymentMethod: 'bank_transfer' },
+    { ...basePayload, voucherCode: 'ORD02SAVE' },
+    { ...basePayload, loyaltyPointsToRedeem: 10000 },
+    { ...basePayload, cartSource: 'cart' }
+  ]) {
+    const blockedRes = await postOrder(variantPayload);
+    assert.equal(blockedRes.status, 403);
+    assert.equal((await blockedRes.json()).code, 'TEST_ORDER_DISABLED');
+  }
   assert.equal(gatewayFetchCalls, 0);
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM orders')).rows[0].c), 0);
   assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM checkout_payment_intents')).rows[0].c), 0);
-
-  const btRes = await postOrder({ ...basePayload, paymentMethod: 'bank_transfer' });
-  assert.equal(btRes.status, 409);
   assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM payment_attempts')).rows[0].c), 0);
-
-  // 2. Real voucher & GAERU Xu MUST be blocked fail-closed (409) before any ledger/usage write
-  const vRes = await postOrder({ ...basePayload, voucherCode: 'ORD02SAVE' });
-  assert.equal(vRes.status, 409);
   assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM voucher_redemptions')).rows[0].c), 0);
-
-  const xuRes = await postOrder({ ...basePayload, loyaltyPointsToRedeem: 10000 });
-  assert.equal(xuRes.status, 409);
   assert.equal(Number((await pool.query('SELECT points_balance FROM customer_loyalty WHERE customer_id=$1', [cust.id])).rows[0].points_balance), 50000);
-
-  // 3. Valid lightweight COD TEST order MUST NOT consume customer cart, recover abandoned cart, or deduct stock
-  const okTestRes = await postOrder({ ...basePayload, cartSource: 'cart' });
-  assert.equal(okTestRes.status, 201, await okTestRes.clone().text());
-  const okTestOrder = (await okTestRes.json()).order;
-  assert.match(okTestOrder.orderNumber, /^TEST-/);
-  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM customer_cart_items WHERE customer_id=$1', [cust.id])).rows[0].c), 1, 'TEST order must not consume customer cart');
-  assert.equal((await pool.query('SELECT recovered_at FROM abandoned_carts WHERE customer_id=$1', [cust.id])).rows[0].recovered_at, null, 'TEST order must not mark abandoned cart recovered');
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM customer_cart_items WHERE customer_id=$1', [cust.id])).rows[0].c), 1);
+  assert.equal((await pool.query('SELECT recovered_at FROM abandoned_carts WHERE customer_id=$1', [cust.id])).rows[0].recovered_at, null);
   assert.equal(Number((await pool.query('SELECT stock_quantity FROM product_variants WHERE id=$1', [variant.id])).rows[0].stock_quantity), 10);
 
-  // 4. Guest TEST order MUST NOT auto-enroll a real customer account or create email outbox rows
+  // Guest isTest: true MUST also be blocked with 403 without enrolling customer or writing outbox
   const gCsrfRes = await fetch(base + '/api/csrf');
   const gCookie = mergeCookies('', gCsrfRes);
   const { csrfToken: gTok } = await gCsrfRes.json();
@@ -517,10 +500,10 @@ test('ORD-02: fail-closed TEST isolation blocks online payment, voucher, Xu, car
       items: [{ variantId: variant.id, quantity: 1 }]
     })
   });
-  assert.equal(guestTestRes.status, 201, await guestTestRes.clone().text());
-  const guestTestOrder = (await guestTestRes.json()).order;
+  assert.equal(guestTestRes.status, 403);
+  assert.equal((await guestTestRes.json()).code, 'TEST_ORDER_DISABLED');
   assert.equal(Number((await pool.query("SELECT COUNT(*)::int AS c FROM customers WHERE email='guest-never-enroll@example.test'")).rows[0].c), 0);
-  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM order_email_outbox WHERE order_id=$1', [guestTestOrder.id])).rows[0].c), 0);
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM order_email_outbox')).rows[0].c), 0);
 
   // 5. Gateway payment reconciliation MUST reject any TEST order
   const fakeTestOrderNum = 'TEST-20261206-CB01';
@@ -848,21 +831,12 @@ test('ORD-06: admin notices, marketing audience, customer portal, admin orders s
   assert.ok(realList.orders.every((o) => o.isTest === false));
 
   const testListRes = await fetch(base + '/api/gaeru_ceo/orders?orderScope=test&overview=1', { headers: { Cookie: owner.cookie } });
-  assert.equal(testListRes.status, 200);
-  const testList = await testListRes.json();
-  assert.equal(testList.orderScope, 'test');
-  assert.equal(testList.pagination.total, 4);
-  assert.equal(testList.overview.pending, 2);
-  assert.equal(testList.overview.completed, 1);
-  assert.equal(testList.overview.cancelled, 1);
-  assert.ok(testList.orders.every((o) => o.isTest === true));
+  assert.equal(testListRes.status, 410);
+  assert.equal((await testListRes.json()).code, 'TEST_ORDER_FEATURE_REMOVED');
 
   const allListRes = await fetch(base + '/api/gaeru_ceo/orders?orderScope=all&overview=1', { headers: { Cookie: owner.cookie } });
-  assert.equal(allListRes.status, 200);
-  const allList = await allListRes.json();
-  assert.equal(allList.orderScope, 'all');
-  assert.equal(allList.pagination.total, 8);
-  assert.equal(allList.overview.pending, 3);
+  assert.equal(allListRes.status, 410);
+  assert.equal((await allListRes.json()).code, 'TEST_ORDER_FEATURE_REMOVED');
 
   const badScopeRes = await fetch(base + '/api/gaeru_ceo/orders?orderScope=injected', { headers: { Cookie: owner.cookie } });
   assert.equal(badScopeRes.status, 400);
@@ -895,4 +869,159 @@ test('ORD-06: admin notices, marketing audience, customer portal, admin orders s
   const reviewData = await reviewRes.json();
   assert.equal(reviewData.total, 0);
   assert.equal(reviewData.orders.length, 0);
+});
+
+test('ORD-07..11: historical TEST guards protect print/carrier-label, Excel columns, abandoned-cart pagination, tracking/RMA, and customer deletion', async (t) => {
+  const pool = await createSerializedPool(t);
+  const wh = (await pool.query("SELECT id FROM warehouses WHERE code='MAIN' LIMIT 1")).rows[0]
+    || (await pool.query("INSERT INTO warehouses(code,name,active) VALUES('MAIN','Kho chính',true) RETURNING id")).rows[0];
+  const prod = (await pool.query("INSERT INTO products(slug,name,category,active) VALUES('k9-ord711','GAERU K9','audio',true) RETURNING id")).rows[0];
+  const variant = (await pool.query("INSERT INTO product_variants(product_id,sku,name,price_vnd,stock_quantity,active) VALUES($1,'K9-711','Type C',250000,10,true) RETURNING id", [prod.id])).rows[0];
+  await pool.query('INSERT INTO warehouse_stock(warehouse_id,variant_id,quantity) VALUES($1,$2,10) ON CONFLICT (warehouse_id,variant_id) DO UPDATE SET quantity=10', [wh.id, variant.id]);
+
+  const ownerPassword = 'Owner-Ord711-Password-2026!';
+  const ownerHash = await bcrypt.hash(ownerPassword, 4);
+  const custPureTest = (await pool.query("INSERT INTO customers(full_name,email,phone,password_hash,active,email_verified_at) VALUES('Pure Test Cust','puretest@example.com','0907110001','h',true,now()) RETURNING id")).rows[0];
+  const custRealOblig = (await pool.query("INSERT INTO customers(full_name,email,phone,password_hash,active,email_verified_at) VALUES('Oblig Test Cust','obligtest@example.com','0907110002','h',true,now()) RETURNING id")).rows[0];
+
+  const realOrder = (await pool.query(
+    `INSERT INTO orders(order_number, customer_name, email, phone, address, city, payment_method, payment_status, status, subtotal_vnd, shipping_fee_vnd, total_vnd, is_test, delivered_at)
+     VALUES('GR-ORD711-REAL', 'Real Buyer', 'real711@example.com', '0907119999', '10 Real St', 'Hà Nội', 'cod', 'pending', 'processing', 250000, 0, 250000, false, NULL) RETURNING id`
+  )).rows[0];
+  // Historical TEST order using a GR- prefix (proving guards rely on boolean is_test, NOT orderNumber prefix!)
+  const histTestOrder = (await pool.query(
+    `INSERT INTO orders(order_number, customer_id, customer_name, email, phone, address, city, payment_method, payment_status, status, subtotal_vnd, shipping_fee_vnd, total_vnd, is_test, delivered_at)
+     VALUES('GR-LEGACY-TEST-01', $1, 'Pure Test Cust', 'puretest@example.com', '0907110001', '10 Test St', 'Hà Nội', 'cod', 'pending', 'shipped', 250000, 0, 250000, true, now() - interval '1 day') RETURNING id`,
+    [custPureTest.id]
+  )).rows[0];
+  const histTestWithReceipt = (await pool.query(
+    `INSERT INTO orders(order_number, customer_id, customer_name, email, phone, address, city, payment_method, payment_status, status, subtotal_vnd, shipping_fee_vnd, total_vnd, is_test)
+     VALUES('TEST-OBLIG-01', $1, 'Oblig Test Cust', 'obligtest@example.com', '0907110002', '10 Test St', 'Hà Nội', 'cod', 'pending', 'shipped', 250000, 0, 250000, true) RETURNING id`,
+    [custRealOblig.id]
+  )).rows[0];
+  await pool.query("INSERT INTO sales_receipts(order_id, amount_vnd, method, reference, request_key, request_hash, created_by) VALUES($1, 250000, 'cash', 'REC-LEGACY-1', 'rk-legacy-1', 'rh-legacy-1', 'owner')", [histTestWithReceipt.id]);
+  await pool.query(
+    `INSERT INTO carrier_shipments(order_id, carrier_id, tracking_number, status, label_url)
+     VALUES($1, 'spx', 'SPX-LEGACY-TEST', 'created', 'https://spx.vn/label/test')`,
+    [histTestOrder.id]
+  );
+
+  // ORD-08: Dynamic Excel column naming
+  assert.equal(excelColumnName(16), 'P');
+  assert.equal(excelColumnName(17), 'Q');
+  assert.equal(excelColumnName(27), 'AA');
+
+  // ORD-09: Abandoned cart operational list, total, and summary stay strictly aligned when legacy TEST-recovered rows exist
+  const acReal = (await captureAbandonedCart(pool, { email: 'ac-real711@example.com', items: [{ variantId: variant.id, quantity: 1 }], recoveryConsent: true })).cart;
+  const acTest = (await captureAbandonedCart(pool, { email: 'ac-test711@example.com', items: [{ variantId: variant.id, quantity: 1 }], recoveryConsent: true })).cart;
+  await pool.query("UPDATE abandoned_carts SET status='recovered', order_id=$1, recovered_at=now() WHERE id=$2", [realOrder.id, acReal.id]);
+  await pool.query("UPDATE abandoned_carts SET status='recovered', order_id=$1, recovered_at=now() WHERE id=$2", [histTestOrder.id, acTest.id]);
+  const opList = await listAbandonedCarts(pool, { status: 'recovered', view: 'operational' });
+  assert.equal(opList.total, 1);
+  assert.equal(opList.carts.length, 1);
+  assert.equal(opList.carts[0].id, acReal.id);
+  assert.equal(opList.summary.recovered_count, 1);
+  assert.equal(opList.summary.legacy_test_recovered_count, 1);
+  const recList = await listAbandonedCarts(pool, { status: 'recovered', view: 'reconciliation' });
+  assert.equal(recList.total, 1);
+  assert.equal(recList.carts.length, 1);
+  assert.equal(recList.carts[0].id, acTest.id);
+
+  // ORD-10 (service layer): createCustomerReturnRequest rejects historical TEST order even without customerId
+  await assert.rejects(
+    () => withTransaction(pool, (c) => createCustomerReturnRequest(c, {
+      orderId: histTestOrder.id,
+      requestedBy: 'guest',
+      returnType: 'refund',
+      reasonCategory: 'faulty',
+      reason: 'Direct service test without customerId'
+    })),
+    (err) => err.status === 404
+  );
+
+  // ORD-11: Pure simulated TEST shipped order MUST NOT block account deletion, while historical TEST with real receipt/shipment MUST block
+  // Remove shipment from histTestOrder temporarily to prove pure simulated shipped TEST does not block
+  await pool.query('DELETE FROM carrier_shipments WHERE order_id=$1', [histTestOrder.id]);
+  const pureGuard = await withTransaction(pool, (c) => hasBlockingCustomerActivity(c, custPureTest.id));
+  assert.equal(pureGuard.blocked, false, 'Pure simulated historical TEST shipped order must not block account deletion');
+  const obligGuard = await withTransaction(pool, (c) => hasBlockingCustomerActivity(c, custRealOblig.id));
+  assert.equal(obligGuard.blocked, true, 'Historical TEST order with real sales_receipt must still block account deletion');
+
+  // Re-attach shipment on histTestOrder to verify ORD-07 carrier-label block & ORD-11 shipment block
+  await pool.query(
+    `INSERT INTO carrier_shipments(order_id, carrier_id, tracking_number, status, label_url)
+     VALUES($1, 'spx', 'SPX-LEGACY-TEST', 'created', 'https://spx.vn/label/test')`,
+    [histTestOrder.id]
+  );
+  const shipGuard = await withTransaction(pool, (c) => hasBlockingCustomerActivity(c, custPureTest.id));
+  assert.equal(shipGuard.blocked, true, 'Historical TEST order with active carrier_shipment must block account deletion');
+
+  const config = {
+    NODE_ENV: 'test',
+    STORE_ORDERS_ENABLED: true,
+    SESSION_SECRET: 'ord711-session-secret-at-least-32-chars',
+    ADMIN_USERNAME: 'owner',
+    ADMIN_PASSWORD_HASH: ownerHash,
+    PUBLIC_BASE_URL: 'https://gaeru.com'
+  };
+  const app = createApp({ pool, sessionStore: new session.MemoryStore(), config });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((r) => server.close(r)));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const owner = await loginOwner(base, 'owner', ownerPassword);
+
+  // ORD-07: Label print blocks historical TEST (single and mixed REAL+TEST batch); invoice renders TEST banner without barcode; carrier-label blocks with 409
+  const labelTestRes = await fetch(base + '/api/gaeru_ceo/orders/print', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': owner.csrfToken, Cookie: owner.cookie },
+    body: JSON.stringify({ ids: [histTestOrder.id], format: 'label' })
+  });
+  assert.equal(labelTestRes.status, 409);
+  assert.equal((await labelTestRes.json()).code, 'TEST_ORDER_LABEL_FORBIDDEN');
+
+  const labelMixedRes = await fetch(base + '/api/gaeru_ceo/orders/print', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': owner.csrfToken, Cookie: owner.cookie },
+    body: JSON.stringify({ ids: [realOrder.id, histTestOrder.id], format: 'label' })
+  });
+  assert.equal(labelMixedRes.status, 409);
+
+  const invoiceTestRes = await fetch(base + '/api/gaeru_ceo/orders/print', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': owner.csrfToken, Cookie: owner.cookie },
+    body: JSON.stringify({ ids: [histTestOrder.id], format: 'invoice' })
+  });
+  assert.equal(invoiceTestRes.status, 200);
+  const invoiceHtml = await invoiceTestRes.text();
+  assert.match(invoiceHtml, /TEST — KHÔNG GIAO HÀNG \/ KHÔNG THU TIỀN/);
+  assert.doesNotMatch(invoiceHtml, /class="order-scan-code"/);
+
+  const carrierLabelRes = await fetch(base + `/api/gaeru_ceo/orders/${histTestOrder.id}/carrier-label`, {
+    headers: { Cookie: owner.cookie },
+    redirect: 'manual'
+  });
+  assert.equal(carrierLabelRes.status, 409);
+  assert.equal((await carrierLabelRes.json()).code, 'TEST_ORDER_LABEL_FORBIDDEN');
+
+  // ORD-10 (public HTTP): Tracking lookup & return-request reject historical TEST order even with matching phone & delivered status
+  const trackRes = await fetch(base + '/api/tracking/lookup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base },
+    body: JSON.stringify({ orderNumber: 'GR-LEGACY-TEST-01', challenge: '0907110001' })
+  });
+  assert.equal(trackRes.status, 404);
+
+  const pubReturnRes = await fetch(base + '/api/tracking/return-request', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base },
+    body: JSON.stringify({
+      orderNumber: 'GR-LEGACY-TEST-01',
+      challenge: '0907110001',
+      returnType: 'refund',
+      reasonCategory: 'faulty',
+      reason: 'Attempt public return on historical TEST order'
+    })
+  });
+  assert.equal(pubReturnRes.status, 404);
 });

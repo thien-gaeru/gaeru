@@ -264,6 +264,7 @@ async function getOrderTrackingDetails(pool, { orderNumber, challenge }) {
             return_completed_at, anonymized_at
      FROM orders
      WHERE UPPER(TRIM(order_number)) = UPPER(TRIM($1))
+       AND is_test IS FALSE
      LIMIT 1`,
     [cleanOrderNumber]
   );
@@ -529,7 +530,7 @@ function createTrackingApi(pool, config = {}) {
     try {
       res.set('Cache-Control', 'no-store');
       const orderRes = await pool.query(
-        'SELECT * FROM orders WHERE UPPER(TRIM(order_number)) = UPPER(TRIM($1)) LIMIT 1',
+        'SELECT * FROM orders WHERE UPPER(TRIM(order_number)) = UPPER(TRIM($1)) AND is_test IS FALSE LIMIT 1',
         [parsed.data.orderNumber]
       );
       const order = orderRes.rows[0];
@@ -543,19 +544,21 @@ function createTrackingApi(pool, config = {}) {
         return rejectCsrf(res);
       }
 
+      const verifiedCustomerId = order.customer_id ? req.session.customer.id : null;
       const { createCustomerReturnRequest } = require('./order-after-sales');
       const { withTransaction } = require('./db');
       const result = await withTransaction(pool, async (client) => {
         return await createCustomerReturnRequest(client, {
           orderId: order.id,
-          requestedBy: order.customer_id ? 'customer' : 'guest',
+          customerId: verifiedCustomerId,
+          requestedBy: verifiedCustomerId ? 'customer' : 'guest',
           returnType: parsed.data.returnType,
           reasonCategory: parsed.data.reasonCategory,
           reason: parsed.data.reason,
           bankInfo: parsed.data.bankInfo,
           evidenceUrls: parsed.data.evidenceUrls,
-          actor: order.customer_id
-            ? { id: req.session.customer.id, username: req.session.customer.email || order.email, source: 'customer' }
+          actor: verifiedCustomerId
+            ? { id: verifiedCustomerId, username: req.session.customer.email || order.email, source: 'customer' }
             : { username: order.email || 'guest', source: 'guest' }
         });
       });

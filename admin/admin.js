@@ -1187,10 +1187,8 @@ async function loadOrders(page = state.orderPage, { background = false } = {}) {
   if (search) params.set("q", search);
   const paymentStatus = document.querySelector("#order-payment-filter").value;
   const paymentMethod = document.querySelector("#order-method-filter").value;
-  const orderScope = document.querySelector("#order-scope-filter")?.value || "real";
   if (paymentStatus) params.set("paymentStatus", paymentStatus);
   if (paymentMethod) params.set("paymentMethod", paymentMethod);
-  if (orderScope && orderScope !== "real") params.set("orderScope", orderScope);
   params.set("page", String(page));
   params.set("sort", document.querySelector("#order-sort").value || "newest");
   params.set("pageSize", document.querySelector("#order-page-size").value || "25");
@@ -1203,7 +1201,6 @@ async function loadOrders(page = state.orderPage, { background = false } = {}) {
       || search !== document.querySelector("#order-search").value.trim()
       || paymentStatus !== document.querySelector("#order-payment-filter").value
       || paymentMethod !== document.querySelector("#order-method-filter").value
-      || orderScope !== (document.querySelector("#order-scope-filter")?.value || "real")
       || params.get('sort') !== (document.querySelector('#order-sort').value || 'newest')
       || params.get('pageSize') !== (document.querySelector('#order-page-size').value || '25')) return;
     const snapshot = JSON.stringify(result);
@@ -2745,7 +2742,7 @@ document.querySelector("#reset-order-filters").addEventListener("click", async (
   if (btn.dataset.busy === "true") return;
   document.querySelector("#order-search").value = "";
   document.querySelector("#order-filter").value = "";
-  document.querySelectorAll(".order-filters select").forEach((select) => { select.value = select.id === "order-sort" ? "newest" : select.id === "order-page-size" ? "25" : select.id === "order-scope-filter" ? "real" : ""; });
+  document.querySelectorAll(".order-filters select").forEach((select) => { select.value = select.id === "order-sort" ? "newest" : select.id === "order-page-size" ? "25" : ""; });
   document.querySelectorAll("[data-order-tab]").forEach((t) => t.setAttribute("aria-pressed", String(t.dataset.orderTab === "")));
   state.orderPage = 1;
   setButtonBusy(btn, true, "Đang xóa lọc…");
@@ -3300,7 +3297,7 @@ document.querySelector('#export-order-page').addEventListener('click',()=>{
 
 document.querySelector('#export-order-excel').addEventListener('click',()=>{
  const params=new URLSearchParams({format:'xlsx',scope:document.querySelector('#order-export-scope').value,page:String(state.orderPage)});
- for(const [key,id] of [['status','order-filter'],['q','order-search'],['orderScope','order-scope-filter'],['paymentStatus','order-payment-filter'],['paymentMethod','order-method-filter'],['sort','order-sort'],['pageSize','order-page-size']]){const el=document.getElementById(id);if(el)params.set(key,el.value);}
+ for(const [key,id] of [['status','order-filter'],['q','order-search'],['paymentStatus','order-payment-filter'],['paymentMethod','order-method-filter'],['sort','order-sort'],['pageSize','order-page-size']]){const el=document.getElementById(id);if(el)params.set(key,el.value);}
  window.open('/api/gaeru_ceo/orders?'+params,'_blank','noopener,noreferrer');
 });
 
