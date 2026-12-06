@@ -78,6 +78,8 @@ test('each selected option image and combination image is shown once with its ow
  assert.match(doc.textContent||doc.toString(),/Chân (?:&lt;|<)cắm/);
  assert.equal(doc.querySelector('cắm'),null);
  assert.equal(ctx.optionChoiceImageMarkup(product,'Bộ micro','1 Micro').includes('/assets/products/k9.webp'),true);
+ assert.equal(ctx.selectedOptionImageUrl(product,variant,'Chân <cắm>','Type-C'),'/assets/products/m3-home-cutout.webp');
+ assert.equal(ctx.selectedOptionImageUrl(product,variant),'/assets/products/k9.webp');
  assert.equal(art.optionImage(product,'Bộ micro','not-selected'),'');
  variant.imageUrl='/assets/products/k9.webp';assert.equal(art.orderImages(product,variant).selected.length,2);
  product.optionGroups=product.optionGroups.slice(0,1);assert.equal(art.orderImages(product,variant).selected.length,1);

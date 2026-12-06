@@ -366,6 +366,24 @@ function optionChoiceImageMarkup(product, name, value) {
   const url = safeProductImage(window.GAERUProductArtwork?.optionImage?.(product, name, value), "");
   return url ? `<img class="option-choice-image" src="${escapeHtml(url)}" alt="" width="32" height="32" loading="lazy" decoding="async">` : "";
 }
+function selectedOptionImageUrl(product, variant, preferredGroup = "", preferredValue = "") {
+  if (!product) return "";
+  const optImg = window.GAERUProductArtwork?.optionImage;
+  if (typeof optImg !== "function") return "";
+  if (preferredGroup && preferredValue) {
+    const direct = safeProductImage(optImg(product, preferredGroup, preferredValue), "");
+    if (direct) return direct;
+  }
+  if (variant?.options) {
+    for (const g of product.optionGroups || []) {
+      const val = variant.options[g.name];
+      if (!val) continue;
+      const url = safeProductImage(optImg(product, g.name, val), "");
+      if (url) return url;
+    }
+  }
+  return "";
+}
 function formatPriceRangeHTML(priceStr){if(!priceStr||typeof priceStr!=='string')return escapeHtml(priceStr);const match=/^Từ\s+(.+?)\s+đến\s+(.+)$/i.exec(priceStr.trim());if(!match)return `<span class="vnd-amount">${escapeHtml(priceStr)}</span>`;const low=match[1],high=match[2];return `<span class="price-text-full">Từ <span class="vnd-amount">${escapeHtml(low)}</span> đến <span class="vnd-amount">${escapeHtml(high)}</span></span><span class="price-text-compact"><span class="vnd-amount">${escapeHtml(low)}</span> – <span class="vnd-amount">${escapeHtml(high)}</span></span>`;}
 function isStorefrontMarketplaceLink(rawUrl, provider, allProducts = products) {
   if (!rawUrl || typeof rawUrl !== "string") return false;
@@ -1026,6 +1044,15 @@ function renderProduct() {
   };
   setCountdown(selected);
   if (typeof updateSaleCountdowns === 'function') updateSaleCountdowns();
+  let pendingOptionImage = null;
+  const applyMainStageImage = (url, altText, micCount = null) => {
+    const image = root.querySelector("[data-product-main-image]");
+    if (!image || !url) return;
+    if (window.GAERUProductArtwork?.updateImage) window.GAERUProductArtwork.updateImage(image, url, { micCount });
+    else image.src = url;
+    image.alt = altText;
+    root.querySelectorAll("[data-gallery-image]").forEach((b) => b.setAttribute("aria-pressed", String(micCount !== 1 && b.dataset.galleryImage === url)));
+  };
   selector?.addEventListener("change", () => {
     const variant = variants.find((item) => item.id === selector.value);
     if (!variant) return;
@@ -1067,7 +1094,18 @@ function renderProduct() {
     const buyNow=root.querySelector("[data-buy-now]");buyNow.dataset.buyNow=variant.id;buyNow.disabled=variant.stockQuantity===0;
     root.querySelectorAll("[data-option-group]").forEach(b=>b.setAttribute("aria-pressed",String(variant.options?.[b.dataset.optionGroup]===b.dataset.optionValue)));
     root.querySelectorAll("[data-visual-variant]").forEach(b=>b.setAttribute("aria-pressed",String(variant.id===b.dataset.visualVariant)));
-    const image=root.querySelector("[data-product-main-image]"),art=window.GAERUProductArtwork?.variantImage?.(product,variant)||{url:variant.imageUrl||product.imageUrl};if(window.GAERUProductArtwork?.updateImage)window.GAERUProductArtwork.updateImage(image,safeProductImage(art.url),{micCount:art.micCount});else image.src=safeProductImage(art.url);image.alt=variantDisplayLabel(variant)+" · "+product.name;root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(art.micCount!==1&&b.dataset.galleryImage===art.url))); updateAllBundleCards(variant.id);
+    const clickedOpt = pendingOptionImage;
+    pendingOptionImage = null;
+    const optUrl = clickedOpt?.url || selectedOptionImageUrl(product, variant);
+    const art = optUrl
+      ? { url: optUrl, micCount: null }
+      : (window.GAERUProductArtwork?.variantImage?.(product, variant) || { url: variant.imageUrl || product.imageUrl, micCount: null });
+    applyMainStageImage(
+      safeProductImage(art.url),
+      clickedOpt?.label ? `${clickedOpt.label} · ${product.name}` : `${variantDisplayLabel(variant)} · ${product.name}`,
+      art.micCount
+    );
+    updateAllBundleCards(variant.id);
     if (!suppressUrlSync && variant.sku && typeof history !== "undefined" && typeof history.pushState === "function" && typeof location !== "undefined") {
       try {
         const nextUrl = new URL(location.href);
@@ -1167,7 +1205,7 @@ function renderProduct() {
   root.addEventListener('touchstart',event=>{galleryTouch=event.touches.length===1&&event.target.closest('[data-product-main-image]')?{x:event.touches[0].clientX,y:event.touches[0].clientY}:null;},{passive:true});
   root.addEventListener('touchcancel',()=>{galleryTouch=null;},{passive:true});
   root.addEventListener('touchend',event=>{const start=galleryTouch;galleryTouch=null;if(!start||event.changedTouches.length!==1)return;const dx=event.changedTouches[0].clientX-start.x,dy=event.changedTouches[0].clientY-start.y;if(Math.abs(dx)<40||Math.abs(dx)<Math.abs(dy)*1.5)return;const buttons=[...root.querySelectorAll('[data-gallery-image]')];if(buttons.length<2)return;const current=buttons.findIndex(b=>b.getAttribute('aria-pressed')==='true');const next=buttons[(Math.max(0,current)+(dx<0?1:-1)+buttons.length)%buttons.length];next.click();const rail=next.parentElement;rail.scrollTo({left:Math.max(0,next.offsetLeft-rail.offsetLeft-(rail.clientWidth-next.offsetWidth)/2),behavior:'smooth'});},{passive:true});
-  root.addEventListener("click",e=>{const imageButton=e.target.closest("[data-gallery-image]");if(imageButton){const mainImage=root.querySelector("[data-product-main-image]");if(window.GAERUProductArtwork?.updateImage)window.GAERUProductArtwork.updateImage(mainImage,safeProductImage(imageButton.dataset.galleryImage));else mainImage.src=safeProductImage(imageButton.dataset.galleryImage);root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(b===imageButton)));return;}const option=e.target.closest("[data-option-group]"),direct=e.target.closest("[data-visual-variant]");if(!option&&!direct)return;const current=variants.find(v=>v.id===selector.value);const next=direct?variants.find(v=>v.id===direct.dataset.visualVariant):window.GAERUVariantChoices.choose(variants,current,option.dataset.optionGroup,option.dataset.optionValue);if(next){selector.value=next.id;selector.dispatchEvent(new Event("change"));}}); window.GAERUK9Loop?.mountHome(); void loadAndRenderBundles(product, selector?.value);
+  root.addEventListener("click",e=>{const imageButton=e.target.closest("[data-gallery-image]");if(imageButton){pendingOptionImage=null;const mainImage=root.querySelector("[data-product-main-image]");if(window.GAERUProductArtwork?.updateImage)window.GAERUProductArtwork.updateImage(mainImage,safeProductImage(imageButton.dataset.galleryImage));else mainImage.src=safeProductImage(imageButton.dataset.galleryImage);root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(b===imageButton)));return;}const option=e.target.closest("[data-option-group]"),direct=e.target.closest("[data-visual-variant]");if(!option&&!direct)return;const current=variants.find(v=>v.id===selector.value);const optUrl=option?selectedOptionImageUrl(product,null,option.dataset.optionGroup,option.dataset.optionValue):"";const optLabel=option?`${option.dataset.optionGroup}: ${formatDisplayLabel(option.dataset.optionValue)}`:"";const next=direct?variants.find(v=>v.id===direct.dataset.visualVariant):window.GAERUVariantChoices.choose(variants,current,option.dataset.optionGroup,option.dataset.optionValue);if(next){const sameVariant=selector.value===next.id;if(optUrl)pendingOptionImage={url:optUrl,label:optLabel};selector.value=next.id;selector.dispatchEvent(new Event("change"));if(sameVariant&&optUrl){pendingOptionImage=null;applyMainStageImage(optUrl,`${optLabel} · ${product.name}`,null);}}else if(optUrl){applyMainStageImage(optUrl,`${optLabel} · ${product.name}`,null);}}); window.GAERUK9Loop?.mountHome(); void loadAndRenderBundles(product, selector?.value);
   try {
     const curVariant = variants.find(v => v.id === selector?.value) || variants[0];
     window.GAERUAnalytics?.trackViewItem?.(product, curVariant);
@@ -2381,6 +2419,7 @@ function bindGlobalControls() {
     const flashPool = salePool.filter((item) => item.promotion?.type === "flash");
     const defaultPromo = flashPool[0]?.promotion || salePool[0]?.promotion || null;
 
+    let qcPreferredOptionImage = null;
     const syncUi = (updateImage = true, forceCover = false) => {
       const v = selectedVariant;
       const isSelected = Boolean(v);
@@ -2407,7 +2446,9 @@ function bindGlobalControls() {
 
       // Update main stage image & thumbnail highlight
       if (updateImage && stageImg) {
-        const nextUrl = (forceCover || !isSelected) ? mainCoverImg : qcResolveVariantImage(product, v);
+        const nextUrl = forceCover
+          ? mainCoverImg
+          : (qcPreferredOptionImage || (isSelected ? (selectedOptionImageUrl(product, v) || qcResolveVariantImage(product, v)) : mainCoverImg));
         if (stageImg.getAttribute("src") !== nextUrl) {
           stageImg.classList.add("is-swapping");
           stageImg.src = nextUrl;
@@ -2589,6 +2630,7 @@ function bindGlobalControls() {
         if (!stageImg) return;
         const url = btn.dataset.qcThumb;
         if (!url) return;
+        qcPreferredOptionImage = null;
         stageImg.src = qcSafeImg(url);
         dialog.querySelectorAll("[data-qc-thumb]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
       });
@@ -2598,6 +2640,7 @@ function bindGlobalControls() {
       btn.addEventListener("click", () => {
         const next = activeVariants.find((item) => item.id === btn.dataset.qcVariantId);
         if (next) {
+          qcPreferredOptionImage = null;
           selectedVariant = next;
           syncUi(true, false);
         }
@@ -2609,6 +2652,7 @@ function bindGlobalControls() {
         const gName = btn.dataset.qcOptGroup;
         const gVal = btn.dataset.qcOptValue;
         selectedOptions[gName] = gVal;
+        qcPreferredOptionImage = selectedOptionImageUrl(product, null, gName, gVal) || null;
         const allChosen = optionGroups.every((g) => Boolean(selectedOptions[g.name]));
         if (allChosen) {
           const exact = activeVariants.find((item) => optionGroups.every((g) => item.options?.[g.name] === selectedOptions[g.name]))
@@ -2620,7 +2664,7 @@ function bindGlobalControls() {
           syncUi(true, false);
         } else {
           selectedVariant = null;
-          syncUi(false, false);
+          syncUi(Boolean(qcPreferredOptionImage), false);
         }
       });
     });
