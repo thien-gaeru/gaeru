@@ -94,7 +94,7 @@ function createCustomerExperience(pool, { inventory = null, audit = null, config
       const page = Math.max(1, Math.min(10000, Number(req.query.page) || 1));
       if (!Number.isInteger(page)) return res.status(400).json({ error: "Trang không hợp lệ." });
       const orders = await pool.query(
-        'SELECT id,order_number AS "orderNumber",status,payment_status AS "paymentStatus",total_vnd AS "totalVnd",cancellation_reason AS "cancellationReason",created_at AS "createdAt",updated_at AS "updatedAt",(SELECT json_build_object(\'id\', a.id, \'status\', a.status, \'kind\', a.kind, \'returnType\', a.return_type, \'resolution\', a.resolution, \'rmaNumber\', a.rma_number) FROM order_after_sales a WHERE a.order_id = orders.id ORDER BY a.created_at DESC LIMIT 1) AS "afterSales" FROM orders WHERE customer_id=$1 ORDER BY created_at DESC,id DESC LIMIT 20 OFFSET $2',
+        'SELECT id,order_number AS "orderNumber",status,payment_status AS "paymentStatus",total_vnd AS "totalVnd",cancellation_reason AS "cancellationReason",created_at AS "createdAt",updated_at AS "updatedAt",(SELECT json_build_object(\'id\', a.id, \'status\', a.status, \'kind\', a.kind, \'returnType\', a.return_type, \'resolution\', a.resolution, \'rmaNumber\', a.rma_number) FROM order_after_sales a WHERE a.order_id = orders.id ORDER BY a.created_at DESC LIMIT 1) AS "afterSales" FROM orders WHERE customer_id=$1 AND COALESCE(is_test,false)=false ORDER BY created_at DESC,id DESC LIMIT 20 OFFSET $2',
         [req.customerId, (page - 1) * 20]
       );
       res.json({ orders: orders.rows, page });
@@ -142,7 +142,7 @@ function createCustomerExperience(pool, { inventory = null, audit = null, config
     }
     try {
       const order = (await pool.query(
-        'SELECT * FROM orders WHERE id = $1 AND customer_id = $2',
+        'SELECT * FROM orders WHERE id = $1 AND customer_id = $2 AND COALESCE(is_test, false) = false',
         [req.params.id, req.customerId]
       )).rows[0];
       if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
@@ -179,7 +179,7 @@ function createCustomerExperience(pool, { inventory = null, audit = null, config
     }
     try {
       const order = (await pool.query(
-        'SELECT id FROM orders WHERE id = $1 AND customer_id = $2',
+        'SELECT id FROM orders WHERE id = $1 AND customer_id = $2 AND COALESCE(is_test, false) = false',
         [req.params.id, req.customerId]
       )).rows[0];
       if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
@@ -426,7 +426,7 @@ function createCustomerExperience(pool, { inventory = null, audit = null, config
     if (!z.string().uuid().safeParse(req.params.id).success) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
     try {
       const order = (await pool.query(
-        'SELECT o.id,o.order_number AS "orderNumber",o.customer_name AS "customerName",o.phone,o.address,o.city,o.status,o.payment_method AS "paymentMethod",o.payment_status AS "paymentStatus",o.discount_vnd AS "discountVnd",o.voucher_code AS "voucherCode",o.subtotal_vnd AS "subtotalVnd",o.shipping_fee_vnd AS "shippingFeeVnd",o.total_vnd AS "totalVnd",o.cancellation_reason AS "cancellationReason",o.created_at AS "createdAt",o.updated_at AS "updatedAt",s.carrier_name AS "carrierName",(SELECT json_build_object(\'id\', a.id, \'status\', a.status, \'kind\', a.kind, \'returnType\', a.return_type, \'reason\', a.reason, \'resolution\', a.resolution, \'rmaNumber\', a.rma_number, \'inboundStatus\', a.inbound_status, \'outboundStatus\', a.outbound_status, \'createdAt\', a.created_at, \'updatedAt\', a.updated_at) FROM order_after_sales a WHERE a.order_id = o.id ORDER BY a.created_at DESC LIMIT 1) AS "afterSales" FROM orders o LEFT JOIN order_shipping_selection s ON s.order_id = o.id WHERE o.id=$1 AND o.customer_id=$2',
+        'SELECT o.id,o.order_number AS "orderNumber",o.customer_name AS "customerName",o.phone,o.address,o.city,o.status,o.payment_method AS "paymentMethod",o.payment_status AS "paymentStatus",o.discount_vnd AS "discountVnd",o.voucher_code AS "voucherCode",o.subtotal_vnd AS "subtotalVnd",o.shipping_fee_vnd AS "shippingFeeVnd",o.total_vnd AS "totalVnd",o.cancellation_reason AS "cancellationReason",o.created_at AS "createdAt",o.updated_at AS "updatedAt",s.carrier_name AS "carrierName",(SELECT json_build_object(\'id\', a.id, \'status\', a.status, \'kind\', a.kind, \'returnType\', a.return_type, \'reason\', a.reason, \'resolution\', a.resolution, \'rmaNumber\', a.rma_number, \'inboundStatus\', a.inbound_status, \'outboundStatus\', a.outbound_status, \'createdAt\', a.created_at, \'updatedAt\', a.updated_at) FROM order_after_sales a WHERE a.order_id = o.id ORDER BY a.created_at DESC LIMIT 1) AS "afterSales" FROM orders o LEFT JOIN order_shipping_selection s ON s.order_id = o.id WHERE o.id=$1 AND o.customer_id=$2 AND COALESCE(o.is_test,false)=false',
         [req.params.id, req.customerId]
       )).rows[0];
       if (!order) return res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });

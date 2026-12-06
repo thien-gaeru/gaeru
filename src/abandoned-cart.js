@@ -180,7 +180,7 @@ async function recoverCartByToken(pool, recoveryToken) {
  * Mark abandoned cart as recovered when customer completes checkout
  */
 async function markCartRecovered(client, { orderId, email, customerId = null }) {
-  if (!email && !customerId) return;
+  if (!orderId || (!email && !customerId)) return;
   const normEmail = String(email || '').trim().toLowerCase();
 
   await client.query(
@@ -191,7 +191,12 @@ async function markCartRecovered(client, { orderId, email, customerId = null }) 
          next_reminder_at = NULL,
          updated_at = now()
      WHERE (lower(trim(email)) = $2 OR (customer_id = $3 AND customer_id IS NOT NULL))
-       AND status IN ('abandoned', 'recovering')`,
+       AND status IN ('abandoned', 'recovering')
+       AND EXISTS (
+         SELECT 1 FROM orders o
+         WHERE o.id = $1::uuid
+           AND COALESCE(o.is_test, false) = false
+       )`,
     [orderId, normEmail, customerId]
   );
 }
@@ -259,7 +264,8 @@ async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null
             ac.items, ac.subtotal_vnd, (ac.recovery_consent AND ac.consent_confirmed_at IS NOT NULL) AS recovery_consent, ac.status,
             ac.reminder_count, ac.max_reminders, ac.last_reminded_at,
             ac.next_reminder_at, ac.recovered_at, ac.order_id, ac.version,
-            ac.created_at, ac.updated_at, o.order_number
+            ac.created_at, ac.updated_at, o.order_number,
+            COALESCE(o.is_test, false) AS order_is_test
      FROM abandoned_carts ac
      LEFT JOIN orders o ON o.id = ac.order_id
      ${whereClause}
@@ -271,14 +277,15 @@ async function listAbandonedCarts(pool, { page = 1, pageSize = 25, status = null
   const summary = (await pool.query(
     `SELECT
        count(*)::int AS total_count,
-       count(*) FILTER (WHERE status = 'abandoned')::int AS abandoned_count,
-       count(*) FILTER (WHERE status = 'recovering')::int AS recovering_count,
-       count(*) FILTER (WHERE status = 'recovered')::int AS recovered_count,
-       count(*) FILTER (WHERE status = 'expired')::int AS expired_count,
-       count(*) FILTER (WHERE status = 'opted_out')::int AS opted_out_count,
-       COALESCE(sum(subtotal_vnd) FILTER (WHERE status = 'recovered'), 0)::bigint AS recovered_revenue_vnd,
-       COALESCE(sum(subtotal_vnd), 0)::bigint AS total_potential_revenue_vnd
-     FROM abandoned_carts`
+       count(*) FILTER (WHERE ac.status = 'abandoned')::int AS abandoned_count,
+       count(*) FILTER (WHERE ac.status = 'recovering')::int AS recovering_count,
+       count(*) FILTER (WHERE ac.status = 'recovered' AND COALESCE(o.is_test, false) = false)::int AS recovered_count,
+       count(*) FILTER (WHERE ac.status = 'expired')::int AS expired_count,
+       count(*) FILTER (WHERE ac.status = 'opted_out')::int AS opted_out_count,
+       COALESCE(sum(ac.subtotal_vnd) FILTER (WHERE ac.status = 'recovered' AND COALESCE(o.is_test, false) = false), 0)::bigint AS recovered_revenue_vnd,
+       COALESCE(sum(ac.subtotal_vnd), 0)::bigint AS total_potential_revenue_vnd
+     FROM abandoned_carts ac
+     LEFT JOIN orders o ON o.id = ac.order_id`
   )).rows[0];
 
   const totalAll = Number(summary.total_count || 0);
@@ -332,10 +339,11 @@ async function sendRecoveryEmail(pool, config, cart, mailer, stageOverride = nul
     return { success: false, reason: 'Khách hàng đã hủy nhận email.' };
   }
 
-  // Safeguard 2: Check if customer already ordered (by email or customer_id)
+  // Safeguard 2: Check if customer already placed a real (non-TEST) order (by email or customer_id)
   const ordered = (await pool.query(
     `SELECT id, order_number FROM orders
      WHERE (lower(trim(email)) = $1 OR ($3::uuid IS NOT NULL AND customer_id = $3))
+       AND COALESCE(is_test, false) = false
        AND status <> 'cancelled'
        AND created_at >= $2
      LIMIT 1`,

@@ -2496,7 +2496,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
                 c.phone_invalid_at AS "phoneInvalidAt", c.lock_reason AS "lockReason", c.locked_at AS "lockedAt", c.reg_email_failed_at AS "regEmailFailedAt", c.google_id AS "googleId",
                 COUNT(o.id)::int AS "orderCount", MAX(o.created_at) AS "lastOrderAt"
          FROM customers c
-         LEFT JOIN orders o ON o.customer_id=c.id OR (o.customer_id IS NULL AND lower(o.email)=lower(c.email))
+         LEFT JOIN orders o ON (o.customer_id=c.id OR (o.customer_id IS NULL AND lower(o.email)=lower(c.email))) AND COALESCE(o.is_test, false) = false
          WHERE ${where}${statusWhere}${verifiedWhere}
          GROUP BY c.id ORDER BY c.created_at DESC LIMIT $2 OFFSET $3`,
         [query, pageSize, (page - 1) * pageSize]
@@ -2548,7 +2548,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       const orders = await pool.query(
         `SELECT id, order_number AS "orderNumber", status, payment_method AS "paymentMethod",
                 payment_status AS "paymentStatus", total_vnd AS "totalVnd", created_at AS "createdAt"
-         FROM orders WHERE customer_id=$2 OR (customer_id IS NULL AND lower(email) = lower($1)) ORDER BY created_at DESC LIMIT 50`, [customer.email,customer.id]
+         FROM orders WHERE (customer_id=$2 OR (customer_id IS NULL AND lower(email) = lower($1))) AND COALESCE(is_test, false) = false ORDER BY created_at DESC LIMIT 50`, [customer.email,customer.id]
       );
       res.json({ customer, orders: orders.rows });
     } catch (error) {
@@ -2936,9 +2936,19 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     if (![20,25,50,100].includes(pageSize) || !Object.hasOwn(sortSql, sort)) return res.status(400).json({error:'Bộ lọc sắp xếp hoặc số đơn mỗi trang không hợp lệ.'});
     const exportXlsx = req.query.format === 'xlsx';
     const exportAll = exportXlsx && req.query.scope === 'all';
+    const orderScopePredicates = Object.freeze({
+      real: 'COALESCE(o.is_test, false) = false',
+      test: 'COALESCE(o.is_test, false) = true',
+      all: 'TRUE'
+    });
+    const orderScope = String(req.query.orderScope || 'real');
+    if (!Object.hasOwn(orderScopePredicates, orderScope)) {
+      return res.status(400).json({ error: "Phạm vi loại đơn hàng không hợp lệ." });
+    }
+    const orderScopeSql = orderScopePredicates[orderScope];
     const filterValues = [status, search, paymentStatus, paymentMethod];
     const excludeReviews = checkoutAccounts && status !== 'payment_pending' && !search;
-    const where = `${excludeReviews ? "NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=o.id AND r.resolved_at IS NULL) AND " : ""}($1::text = '' OR o.status = $1
+    const where = `${orderScopeSql} AND ${excludeReviews ? "NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=o.id AND r.resolved_at IS NULL) AND " : ""}($1::text = '' OR o.status = $1
       OR ($1='ready_to_ship' AND o.status IN ('confirmed','processing') AND o.return_completed_at IS NULL)
       OR ($1='payment_pending' AND o.payment_status = 'pending' AND o.status <> 'cancelled' AND o.return_completed_at IS NULL)
       OR ($1='cancelled_or_returned' AND (o.status='cancelled' OR EXISTS(SELECT 1 FROM order_after_sales a WHERE a.order_id=o.id AND a.kind='return'))))
@@ -3056,13 +3066,15 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     }
     let overview;
     if (req.query.overview === '1') {
-      const counts = await pool.query(`SELECT CASE WHEN o.return_completed_at IS NOT NULL THEN 'returned' ELSE o.status END AS status, COUNT(*)::int AS total FROM orders o WHERE ${checkoutAccounts ? 'NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=o.id AND r.resolved_at IS NULL)' : 'true'} GROUP BY CASE WHEN o.return_completed_at IS NOT NULL THEN 'returned' ELSE o.status END`);
+      const overviewBaseWhere = `${orderScopeSql}${checkoutAccounts ? ' AND NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=o.id AND r.resolved_at IS NULL)' : ''}`;
+      const counts = await pool.query(`SELECT CASE WHEN o.return_completed_at IS NOT NULL THEN 'returned' ELSE o.status END AS status, COUNT(*)::int AS total FROM orders o WHERE ${overviewBaseWhere} GROUP BY CASE WHEN o.return_completed_at IS NOT NULL THEN 'returned' ELSE o.status END`);
       overview = Object.fromEntries(counts.rows.map(row => [row.status, row.total]));
-      const cancelledAndReturns=await pool.query(`SELECT count(*)::int AS total FROM orders o WHERE ${checkoutAccounts ? 'NOT EXISTS (SELECT 1 FROM order_reviews r WHERE r.order_id=o.id AND r.resolved_at IS NULL) AND ' : ''}(o.status='cancelled' OR EXISTS(SELECT 1 FROM order_after_sales a WHERE a.order_id=o.id AND a.kind='return'))`);
+      const cancelledAndReturns=await pool.query(`SELECT count(*)::int AS total FROM orders o WHERE ${overviewBaseWhere} AND (o.status='cancelled' OR EXISTS(SELECT 1 FROM order_after_sales a WHERE a.order_id=o.id AND a.kind='return'))`);
       overview.cancelled_or_returned=cancelledAndReturns.rows[0]?.total||0;
     }
-    res.json({
+    res.set('Cache-Control', 'no-store').json({
       ...(overview ? {overview} : {}),
+      orderScope,
       orders: result.rows,
       pagination: { page, pageSize, total, pageCount }
     });

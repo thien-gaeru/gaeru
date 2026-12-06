@@ -164,7 +164,8 @@ async function getSalesVelocityMap(pool, days = 30, warehouseId = null) {
         COALESCE(SUM(osa.quantity), 0)::integer AS sold_units
       FROM order_stock_allocations osa
       JOIN orders o ON o.id = osa.order_id
-      WHERE o.status NOT IN ('cancelled', 'refunded')
+      WHERE COALESCE(o.is_test, false) = false
+        AND o.status NOT IN ('cancelled', 'refunded')
         AND osa.released_at IS NULL
         AND o.return_completed_at IS NULL
         AND o.created_at >= now() - ($1 || ' days')::interval

@@ -157,6 +157,7 @@ async function lookupOrderInfo(pool, text, thread = null) {
         `SELECT id, order_number, customer_id, customer_name, phone, address, city, status, payment_method, payment_status, total_vnd, created_at
          FROM orders
          WHERE lower(order_number) = lower($1)
+           AND COALESCE(is_test, false) = false
          LIMIT 1`,
         [orderCode]
       )).rows[0];
@@ -166,6 +167,7 @@ async function lookupOrderInfo(pool, text, thread = null) {
         `SELECT id, order_number, customer_id, customer_name, phone, address, city, status, payment_method, payment_status, total_vnd, created_at
          FROM orders
          WHERE phone = $1
+           AND COALESCE(is_test, false) = false
          ORDER BY created_at DESC
          LIMIT 1`,
         [phone]
@@ -176,6 +178,7 @@ async function lookupOrderInfo(pool, text, thread = null) {
         `SELECT id, order_number, customer_id, customer_name, phone, address, city, status, payment_method, payment_status, total_vnd, created_at
          FROM orders
          WHERE customer_id = $1
+           AND COALESCE(is_test, false) = false
          ORDER BY created_at DESC
          LIMIT 1`,
         [thread.customer_id]

@@ -219,8 +219,8 @@ async function createCustomerReturnRequest(client, {
   const order = (await client.query('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [orderId])).rows[0];
   if (!order) throw fail('Không tìm thấy đơn hàng.', 404);
 
-  if (customerId && order.customer_id !== customerId) {
-    // 404 instead of 403: do not reveal that another customer's order exists
+  if (customerId && (order.customer_id !== customerId || order.is_test === true)) {
+    // 404 instead of 403: do not reveal that another customer's order exists or expose TEST orders to customer portal
     throw fail('Không tìm thấy đơn hàng.', 404);
   }
 
