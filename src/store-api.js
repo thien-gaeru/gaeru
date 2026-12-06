@@ -381,6 +381,7 @@ async function queryProductsUncached(pool, { includeDrafts = false, deleted = fa
     ORDER BY p.sort_order, p.name, p.id`;
   const result = await pool.query(query, ids ? [ids] : []);
   const { normalizeBrandText } = require("./primary-domain");
+  const { resolveVariantDisplayName } = require("./lib/variant-label");
   for (const p of result.rows) {
     p.name = normalizeBrandText(p.name);
     p.descriptor = normalizeBrandText(p.descriptor);
@@ -389,6 +390,11 @@ async function queryProductsUncached(pool, { includeDrafts = false, deleted = fa
     p.cardSummary = normalizeBrandText(p.cardSummary);
     const normalizedAlt = String(normalizeBrandText(p.imageAlt) || '').trim();
     p.imageAlt = (!normalizedAlt || /^(?:new|image|img|photo|untitled)$/i.test(normalizedAlt)) ? p.name : normalizedAlt;
+    if (Array.isArray(p.variants)) {
+      for (const v of p.variants) {
+        if (v && typeof v === 'object') v.name = resolveVariantDisplayName(v);
+      }
+    }
   }
   if(!includeDrafts){const priced=await require("./product-promotions").applyPromotions(pool,result.rows.flatMap(p=>p.variants));const byId=new Map(priced.map(v=>[v.id,v]));for(const p of result.rows)p.variants=p.variants.map(v=>byId.get(v.id));}
   const needle = search.trim().toLocaleLowerCase("vi");
@@ -768,13 +774,41 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       }
 
       const scoredProducts = (catalog || []).map(p => {
-        const hay = `${p.name || ''} ${p.slug || ''} ${p.category || ''} ${p.descriptor || ''} ${p.cardSummary || ''} ${(CATEGORY_SEARCH_KEYWORDS[p.category] || []).join(' ')}`;
+        const isAdapter = /\b(?:dau[\s-]*chuyen|adapter|bo[\s-]*chuyen)\b/i.test(`${p.slug || ''} ${normalizeVi(p.name || '')}`);
+        const variants = (p.variants || []).filter(v => v && v.active !== false);
+        const variantConnText = normalizeVi(variants.map(v => `${v.name || ''} ${Object.values(v.options || {}).join(' ')}`).join(' '));
+        const hay = `${p.name || ''} ${p.slug || ''} ${p.category || ''} ${p.descriptor || ''} ${p.cardSummary || ''} ${(CATEGORY_SEARCH_KEYWORDS[p.category] || []).join(' ')} ${variantConnText}`;
         const lex = tokenOverlapScore(qTokens, tokenizeMeaningful(hay));
         const pVec = prodVecs.get(String(p.slug));
         const sem = (qVec && pVec) ? Math.max(0, cosineSimilarity(qVec, pVec)) : 0;
-        const score = (sem >= 0.24) ? (lex * 0.55 + sem * 0.85) : lex;
+        let score = (sem >= 0.24) ? (lex * 0.55 + sem * 0.85) : lex;
+        const normRawQ = normalizeVi(rawQ);
+        if (/\b(?:mic|micro|microphone)\b/.test(normRawQ)) {
+          if (p.category === 'audio' && !isAdapter) score += 0.25;
+          else if (isAdapter) score -= 0.35;
+        }
+        if (/\biphone\b/.test(normRawQ) && p.category === 'audio' && !isAdapter) {
+          const isIphone15Plus = /\biphone\s*(?:15|16|17|18|19)\b/.test(normRawQ);
+          const isIphoneLightning = /\biphone\s*(?:14|13|12|11|x|xr|xs|se|8|7)\b/.test(normRawQ);
+          const hasNativeLightning = variants.some(v => {
+            const t = normalizeVi(`${v.name || ''} ${Object.values(v.options || {}).join(' ')}`);
+            return t.includes('lightning') && !/\b(?:chuyen|adapter|sang)\b/.test(t);
+          });
+          const hasAdapterLightning = variants.some(v => {
+            const t = normalizeVi(`${v.name || ''} ${Object.values(v.options || {}).join(' ')}`);
+            return t.includes('lightning') && /\b(?:chuyen|adapter|sang)\b/.test(t);
+          });
+          const hasNativeUsbC = variants.some(v => {
+            const t = normalizeVi(`${v.name || ''} ${Object.values(v.options || {}).join(' ')}`);
+            return /\b(?:type[\s-]*c|usb[\s-]*c)\b/.test(t) && !/\b(?:chuyen|adapter|sang|sac|remote)\b/.test(t);
+          });
+          if (isIphone15Plus) score = hasNativeUsbC ? Math.max(score, 0.9) : 0;
+          else if (isIphoneLightning) score = hasNativeLightning ? Math.max(score, 0.95) : hasAdapterLightning ? Math.max(score, 0.65) : 0;
+          else if (hasNativeLightning && hasNativeUsbC) score = Math.max(score, 0.95);
+          else if (hasNativeUsbC || hasNativeLightning) score = Math.max(score, 0.75);
+        }
         return { p, lex, sem, score };
-      }).filter(x => x.lex >= 0.20 || x.sem >= 0.28)
+      }).filter(x => x.score >= 0.20 && (x.lex >= 0.20 || x.sem >= 0.28 || x.score >= 0.65))
         .sort((a, b) => b.score - a.score)
         .slice(0, limit)
         .map(({ p, sem, score }) => ({
@@ -1287,7 +1321,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         throw Object.assign(new Error("Số lượng sản phẩm phải là số nguyên từ 1 đến 99."), { status: 400 });
       }
       const result = await client.query(
-        `SELECT v.id, v.sku, v.name AS "variantName", v.price_vnd AS "priceVnd",
+        `SELECT v.id, v.sku, v.name AS "variantName", v.options, v.price_vnd AS "priceVnd",
           v.stock_quantity AS "stockQuantity", p.name AS "productName"
          FROM product_variants v JOIN products p ON p.id = v.product_id
          WHERE v.id = $1 AND v.active = true AND p.active = true AND p.deleted_at IS NULL
@@ -1298,6 +1332,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       if (!variant) {
         throw Object.assign(new Error("Một phiên bản trong giỏ hàng không còn được bán."), { status: 409 });
       }
+      const { resolveVariantDisplayName } = require("./lib/variant-label");
+      variant.variantName = resolveVariantDisplayName({ name: variant.variantName, options: variant.options });
       if (variant.stockQuantity < quantity) {
         throw Object.assign(
           new Error(`${variant.productName} (${variant.variantName}) hiện chỉ còn ${variant.stockQuantity} sản phẩm.`),

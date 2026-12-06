@@ -49,3 +49,12 @@
 .shop-page .catalog-actions{justify-content:center}.shop-page .catalog-actions>.button{flex:0 0 auto}
 
 .catalog-card:focus-visible, .product-card:focus-visible { outline: 2px solid #0066cc; outline-offset: 4px; }
+.catalog-search-guidance { margin: 0 0 16px; padding: 12px 16px; border-radius: 12px; background: #f5f5f7; border: 1px solid #e5e5ea; color: #1d1d1f; font-size: 14px; line-height: 1.5; }
+.catalog-search-guidance[hidden] { display: none; }
+.catalog-search-note { margin: 6px 0 0; font-size: 13px; line-height: 1.45; color: #0051a8; font-weight: 500; }
+.catalog-search-accessories { margin: 18px 0 6px; padding: 14px 16px; border-radius: 12px; background: #fbfbfd; border: 1px solid #e5e5ea; }
+.catalog-search-accessories[hidden] { display: none; }
+.catalog-accessories-heading { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: #424245; }
+.catalog-accessories-list { display: flex; flex-wrap: wrap; gap: 10px; }
+.catalog-accessory-pill { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 999px; background: #ffffff; border: 1px solid #d2d2d7; color: #1d1d1f; font-size: 13px; font-weight: 500; text-decoration: none; }
+.catalog-accessory-pill:hover { border-color: #0071e3; color: #0071e3; }

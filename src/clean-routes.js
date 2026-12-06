@@ -56,8 +56,20 @@ function enrich(html,original,origin,override,opts){const isError=Boolean(opts&&
  return normalizeBrandText('<!doctype html>'+doc.documentElement.outerHTML);
 }
 const PRIVATE_DCB_EXCLUSION_RE=/^\/(?:tai-khoan|thanh-toan|gio-hang|ket-qua-thanh-toan|dang-ky-bao-hanh|account|checkout|cart|payment-result|warranty-activation)(?:\/|$|\.)/i;
+const LEGACY_ARTICLE_REDIRECTS=Object.freeze({
+ '/tin-tuc/gaeru-k9-chon-dung-ket-noi':'/tin-tuc/gaeru-k9-chon-cong-ket-noi-va-bo-mic',
+ '/tin-tuc/gaeru-p01-chon-dung-khung-hinh':'/tin-tuc/gaeru-p01-quay-mot-minh-giu-khung-hinh',
+ '/tin-tuc/bi-quyet-livestream-tiktok-nghin-mat-xem':'/tin-tuc/ky-thuat-livestream-tiktok-shop-am-thanh-nguon-dien',
+ '/tin-tuc/gaeru-m3-khong-gian-thu-am':'/tin-tuc/gaeru-m3-bo-thu-am-gon-cho-vlog'
+});
 function cleanRoutes(origin){origin=normalizePublicBase(origin);return(req,res,next)=>{
  if(!['GET','HEAD'].includes(req.method)||/^\/(?:api|gaeru_ceo)(?:\/|$)/.test(req.path))return next();
+ const legacyArticleTarget=LEGACY_ARTICLE_REDIRECTS[req.path.replace(/\/+$/,'')];
+ if(legacyArticleTarget){
+  const qIndex=String(req.originalUrl||'').indexOf('?');
+  const suffix=qIndex>=0?req.originalUrl.slice(qIndex):'';
+  return res.redirect(301,legacyArticleTarget+suffix);
+ }
  const rawUrl='/'+String(req.originalUrl||'/').replace(/^[\/\\]+/,'');const target=clean(rawUrl,origin);if(target!==rawUrl&&/^\/(?!\/|\\)/.test(target))return res.redirect(301,target);
  if(PRIVATE_DCB_EXCLUSION_RE.test(req.path))res.setHeader('X-Robots-Tag','noindex, nofollow');
  const send=res.send.bind(res),prepare=body=>{if(typeof body!=='string'||!String(res.get('Content-Type')).includes('html'))return body;const isErr=res.statusCode>=400;return enrich(body,req.originalUrl,origin,isErr?null:req.sitePage,{isError:isErr});};

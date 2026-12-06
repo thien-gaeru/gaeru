@@ -334,18 +334,48 @@ function promotionLabel(product, includePrice = true){const sale=product.variant
 function formatDisplayLabel(value){return String(value??'').replace(/\bmicro\s*usb\b/gi,'Micro USB');}
 function variantDisplayLabel(variant) {
   const name = formatDisplayLabel(variant.name).trim();
-  if (!name || /^(?:phien ban tieu chuan|tieu chuan|mac dinh|default|standard)$/.test(normalizeSearchText(name))) {
+  const normKey = typeof normalizeSearchText === "function"
+    ? normalizeSearchText(name)
+    : name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (!name || /^(?:phien ban tieu chuan|tieu chuan|mac dinh|default|standard)$/.test(normKey)) {
     const options = [...new Set(Object.values(variant.options || {}).filter((value) => typeof value === "string" && value.trim()).map((value) => formatDisplayLabel(value).trim()))];
     if (options.length) return options.join(" · ");
   }
   return name;
 }
 function formatPriceRangeHTML(priceStr){if(!priceStr||typeof priceStr!=='string')return escapeHtml(priceStr);const match=/^Từ\s+(.+?)\s+đến\s+(.+)$/i.exec(priceStr.trim());if(!match)return `<span class="vnd-amount">${escapeHtml(priceStr)}</span>`;const low=match[1],high=match[2];return `<span class="price-text-full">Từ <span class="vnd-amount">${escapeHtml(low)}</span> đến <span class="vnd-amount">${escapeHtml(high)}</span></span><span class="price-text-compact"><span class="vnd-amount">${escapeHtml(low)}</span> – <span class="vnd-amount">${escapeHtml(high)}</span></span>`;}
-function productCard(product, compact = false) {
+function isStorefrontMarketplaceLink(rawUrl, provider, allProducts = products) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  const normalized = normalizeExternalUrl(rawUrl);
+  if (!normalized) return false;
+  if (Array.isArray(allProducts) && allProducts.length > 1) {
+    const field = provider === "shopee" ? "shopeeUrl" : "tiktokShopUrl";
+    const sharedCount = allProducts.filter((item) => item && item[field] && normalizeExternalUrl(item[field]) === normalized).length;
+    if (sharedCount > 1) return true;
+  }
+  try {
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.toLowerCase();
+    const pathname = parsed.pathname.replace(/\/+$/, "");
+    if (provider === "shopee") {
+      return host === "shp.ee" || host.endsWith(".shp.ee") || host === "shope.ee" || host.endsWith(".shope.ee") || !pathname;
+    }
+    if (provider === "tiktok") {
+      const pageParam = (parsed.searchParams.get("page") || "").toLowerCase();
+      return host === "vt.tiktok.com" || host === "vm.tiktok.com" || pageParam === "tiktokshop" || !pathname;
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+function productCard(product, compact = false, cardOptions = {}) {
   const variants = product.variants.filter((variant) => variant.active);
   const availableVariants = variants.filter((variant) => variant.stockQuantity > 0);
   const cardImage = window.GAERUProductArtwork?.image(product) || product.imageUrl;
-  const pUrl = `/san-pham/${encodeURIComponent(product.slug)}`;
+  const matchedSku = typeof cardOptions?.matchedSku === "string" ? cardOptions.matchedSku.trim() : "";
+  const searchNote = typeof cardOptions?.searchNote === "string" ? cardOptions.searchNote.trim() : "";
+  const pUrl = `/san-pham/${encodeURIComponent(product.slug)}${matchedSku ? `?sku=${encodeURIComponent(matchedSku)}` : ""}`;
   const isK9 = product.slug === "gaeru-k9" || product.slug === "k9";
   const isG1Ultra = product.slug === "gaeru-g1-ultra" || product.slug === "g1-ultra";
   const cardClass = compact
@@ -356,7 +386,7 @@ function productCard(product, compact = false) {
   const available = availableVariants.length > 0;
   const stockLabel = !variants.length ? "Chưa mở bán" : !available ? "Hết hàng" : "";
   const detailsLabel = available ? "Mua ngay" : "Xem chi tiết";
-  const detailsPurpose = `${detailsLabel} ${modelLabel}${available ? ": chọn phiên bản" : ""}`;
+  const detailsPurpose = `${detailsLabel} ${modelLabel}${available ? (matchedSku ? `: mở sẵn ${escapeHtml(matchedSku)}` : ": chọn phiên bản") : ""}`;
   return compact ? `
     <article class="${cardClass}" id="${escapeHtml(product.slug)}" data-kind="${escapeHtml(product.category)}" data-href="${pUrl}">
       <div class="product-copy">
@@ -379,6 +409,7 @@ function productCard(product, compact = false) {
       <p class="eyebrow">${escapeHtml(product.descriptor)}</p>
       <h2><a href="${pUrl}">${escapeHtml(product.cardTitle||product.name)}</a></h2>
       <p class="catalog-description">${escapeHtml(String(product.cardSummary||'').replace(/\*\*|__/g,''))}</p>
+      ${searchNote ? `<p class="catalog-search-note">${escapeHtml(searchNote)}</p>` : ""}
       <div class="catalog-pricing">
         ${(()=>{const hasSale=variants.some(v=>v.promotion);return hasSale?`<p class="price price-original"><span class="price-original-label">Giá gốc </span><del>${wrapPrice(getPriceLabel(product,true))}</del></p>${promotionLabel(product,true)}`:`<p class="catalog-price">${wrapPrice(getPriceLabel(product))}</p>`;})()}
       </div>
@@ -395,6 +426,15 @@ function renderHomeProducts() {
   grid.innerHTML = products.length
     ? products.map((product) => productCard(product, true)).join("")
     : '<p class="empty-state">Chưa có sản phẩm được xuất bản.</p>';
+  for (const cta of document.querySelectorAll('.home-showcase-grid .home-m3-actions a.button-outline[href^="/san-pham/"]')) {
+    const slug = decodeURIComponent((cta.getAttribute("href") || "").split("/").pop().split("?")[0]);
+    const prod = products.find((item) => item.slug === slug);
+    const available = Boolean(prod && (prod.variants || []).some((variant) => variant.active && variant.stockQuantity > 0));
+    cta.textContent = available ? "Mua" : "Xem chi tiết";
+    if (prod) {
+      cta.setAttribute("aria-label", available ? `Mua ${prod.name}` : `Xem chi tiết ${prod.name} (Hết hàng)`);
+    }
+  }
   const k9 = products.find((product) => ["k9","gaeru-k9"].includes(product.slug));
   if (k9) {
     const heroImage = document.querySelector(".hero-art img");
@@ -523,13 +563,54 @@ function renderCatalog() {
   grid.addEventListener('scroll', updateRail, {passive:true});
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(updateRail).observe(grid);
 
+  let guidanceEl = document.querySelector("#catalog-search-guidance");
+  if (!guidanceEl && grid.parentElement) {
+    guidanceEl = document.createElement("p");
+    guidanceEl.id = "catalog-search-guidance";
+    guidanceEl.className = "catalog-search-guidance";
+    guidanceEl.setAttribute("role", "note");
+    guidanceEl.hidden = true;
+    grid.before(guidanceEl);
+  }
+  let accessoriesEl = document.querySelector("#catalog-search-accessories");
+  if (!accessoriesEl && grid.parentElement) {
+    accessoriesEl = document.createElement("section");
+    accessoriesEl.id = "catalog-search-accessories";
+    accessoriesEl.className = "catalog-search-accessories";
+    accessoriesEl.setAttribute("aria-label", "Phụ kiện kết nối riêng");
+    accessoriesEl.hidden = true;
+    (dotsRoot || grid).after(accessoriesEl);
+  }
+
   const applyFilters = () => {
-    const matching = searchProducts(queryInput.value.trim()).filter((product) =>
-      (selectedCategory === "all" || product.category === selectedCategory || (selectedCategory === "video" && product.slug === "gaeru-p185")) && (!savedOnly||window.GAERUSavedProducts?.has(product.slug))
-    );
-    grid.innerHTML = matching.map((product) => productCard(product)).join("");
+    const q = queryInput.value.trim();
+    const inspection = window.GAERUCatalogSearch?.inspect
+      ? window.GAERUCatalogSearch.inspect(products, q)
+      : { products: searchProducts(q), accessories: [], guidance: "", exactSkuBySlug: new Map(), variantNotesBySlug: new Map() };
+    const categoryFilter = (product) =>
+      (selectedCategory === "all" || product.category === selectedCategory || (selectedCategory === "video" && product.slug === "gaeru-p185")) && (!savedOnly||window.GAERUSavedProducts?.has(product.slug));
+    const filteredAccessories = (inspection.accessories || []).filter(categoryFilter);
+    const accessorySlugs = new Set(filteredAccessories.map((p) => p.slug));
+    const matching = inspection.products.filter((product) => categoryFilter(product) && (!accessorySlugs.size || !accessorySlugs.has(product.slug)));
+    grid.innerHTML = matching.map((product) => productCard(product, false, {
+      matchedSku: inspection.exactSkuBySlug?.get?.(product.slug)?.sku || "",
+      searchNote: inspection.variantNotesBySlug?.get?.(product.slug) || ""
+    })).join("");
     count.textContent = `${matching.length} sản phẩm`;
-    empty.hidden = matching.length > 0;
+    if (guidanceEl) {
+      guidanceEl.textContent = inspection.guidance || "";
+      guidanceEl.hidden = !inspection.guidance || (!matching.length && !filteredAccessories.length);
+    }
+    if (accessoriesEl) {
+      if (filteredAccessories.length) {
+        accessoriesEl.innerHTML = `<p class="catalog-accessories-heading">Phụ kiện chuyển đổi riêng (không phải micro):</p><div class="catalog-accessories-list">${filteredAccessories.map((acc) => `<a class="catalog-accessory-pill" href="/san-pham/${encodeURIComponent(acc.slug)}">${escapeHtml(acc.name)} · ${escapeHtml(getPriceLabel(acc))} ↗</a>`).join("")}</div>`;
+        accessoriesEl.hidden = false;
+      } else {
+        accessoriesEl.innerHTML = "";
+        accessoriesEl.hidden = true;
+      }
+    }
+    empty.hidden = matching.length > 0 || filteredAccessories.length > 0;
     if(savedOnly)empty.textContent="Chưa có sản phẩm đã lưu phù hợp trên trình duyệt này.";
     grid.scrollLeft = 0;
     rebuildRailDots();
@@ -841,13 +922,15 @@ function renderProduct() {
   if (breadcrumb) breadcrumb.textContent = product.name;
   const availableGroups = window.GAERUVariantChoices?.groups(variants,product.optionGroups)||[];
   const optionGroups = canUseVariantGroups(variants, availableGroups) ? availableGroups : [];
-  const visualOptions=optionGroups.length?optionGroups.map(g=>`<div class="product-choice-group"><p>${escapeHtml(g.name)}</p><div class="product-choice-buttons" role="group" aria-label="${escapeHtml(g.name)}">${g.values.map(value=>`<button type="button" data-option-group="${escapeHtml(g.name)}" data-option-value="${escapeHtml(value)}" aria-pressed="false">${escapeHtml(formatDisplayLabel(value))}</button>`).join("")}</div></div>`).join(""):`<div class="product-variant-grid">${variants.map(v=>`<button class="product-variant-card" type="button" data-visual-variant="${escapeHtml(v.id)}" aria-pressed="false">${escapeHtml(formatDisplayLabel(v.name))}<small>${formatPrice(v.priceVnd)}${v.stockQuantity?"":" · Hết hàng"}</small></button>`).join("")}</div>`;
+  const visualOptions=optionGroups.length?optionGroups.map(g=>`<div class="product-choice-group"><p>${escapeHtml(g.name)}</p><div class="product-choice-buttons" role="group" aria-label="${escapeHtml(g.name)}">${g.values.map(value=>`<button type="button" data-option-group="${escapeHtml(g.name)}" data-option-value="${escapeHtml(value)}" aria-pressed="false">${escapeHtml(formatDisplayLabel(value))}</button>`).join("")}</div></div>`).join(""):`<div class="product-variant-grid">${variants.map(v=>`<button class="product-variant-card" type="button" data-visual-variant="${escapeHtml(v.id)}" aria-pressed="false">${escapeHtml(variantDisplayLabel(v))}<small>${formatPrice(v.priceVnd)}${v.stockQuantity?"":" · Hết hàng"}</small></button>`).join("")}</div>`;
   const variantField = variants.length ? `${visualOptions}<label class="variant-select-label variant-select-internal" for="product-variant">Phiên bản
       <select id="product-variant">
         <option value="" disabled selected>Chọn phiên bản</option>
         ${variants.map((variant) => {
+          const displayName = variantDisplayLabel(variant);
           const options = Object.entries(variant.options || {}).map(([key, value]) => `${key}: ${formatDisplayLabel(value)}`).join(" · ");
-          const label = [formatDisplayLabel(variant.name), options, `SKU ${variant.sku}`, variant.stockQuantity ? "" : "Hết hàng"].filter(Boolean).join(" — ");
+          const normText = (v) => typeof normalizeSearchText === "function" ? normalizeSearchText(v) : String(v || "").toLowerCase().trim();
+          const label = [displayName, options && normText(options) !== normText(displayName) ? options : "", `SKU ${variant.sku}`, variant.stockQuantity ? "" : "Hết hàng"].filter(Boolean).join(" — ");
           return `<option value="${escapeHtml(variant.id)}"  ${variant.stockQuantity ? "" : "disabled"}>${escapeHtml(label)} · ${formatPrice(variant.priceVnd)}</option>`;
         }).join("")}
       </select>
@@ -876,14 +959,22 @@ function renderProduct() {
         </div>
         <p class="cart-feedback" data-cart-feedback aria-live="polite"></p>
         <section class="product-delivery" aria-label="Thông tin giao hàng"><svg viewBox="0 0 32 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 3h18v18H2zM20 10h6l4 6v5H20"/><circle cx="8" cy="22" r="3" fill="white"/><circle cx="25" cy="22" r="3" fill="white"/></svg><div><h3>Giao hàng</h3><p class="stock-note" data-stock-note>Vui lòng chọn phiên bản</p><p>Xem phí giao hàng khi thanh toán.</p><details data-delivery-details><summary>Nhận thông tin giao hàng ⊕</summary><div data-delivery-content>Đang tải thông tin…</div></details></div></section>
-        ${(product.shopeeUrl || product.tiktokShopUrl) ? `
-        <div class="product-marketplace-actions" aria-label="Đặt mua qua sàn thương mại điện tử">
-          <div class="marketplace-divider"><span>Hoặc đặt mua chính hãng tại</span></div>
+        ${(product.shopeeUrl || product.tiktokShopUrl) ? (() => {
+          const shopeeIsStorefront = product.shopeeUrl ? isStorefrontMarketplaceLink(product.shopeeUrl, "shopee") : false;
+          const tiktokIsStorefront = product.tiktokShopUrl ? isStorefrontMarketplaceLink(product.tiktokShopUrl, "tiktok") : false;
+          const allStorefront = (!product.shopeeUrl || shopeeIsStorefront) && (!product.tiktokShopUrl || tiktokIsStorefront);
+          const dividerText = allStorefront ? "Hoặc ghé gian hàng GAERU tại" : "Hoặc đặt mua chính hãng tại";
+          const shopeeLabel = shopeeIsStorefront ? "Ghé gian hàng Shopee" : "Mua ở Shopee";
+          const tiktokLabel = tiktokIsStorefront ? "Ghé gian hàng TikTok" : "Mua ở TikTok Shop";
+          return `
+        <div class="product-marketplace-actions" aria-label="${allStorefront ? "Ghé gian hàng GAERU trên sàn thương mại điện tử" : "Đặt mua qua sàn thương mại điện tử"}">
+          <div class="marketplace-divider"><span>${dividerText}</span></div>
           <div class="marketplace-buttons">
-            ${product.shopeeUrl ? `<a class="button button-marketplace button-shopee" href="${escapeHtml(normalizeExternalUrl(product.shopeeUrl))}" target="_blank" rel="noopener noreferrer"><svg class="marketplace-icon shopee-icon" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M19.467 7.424A3.01 3.01 0 0 0 16.5 5.002H15V4a3 3 0 0 0-6 0v1.002H7.5a3.01 3.01 0 0 0-2.967 2.422L3.05 18.25A2 2 0 0 0 5.016 20.5h13.968a2 2 0 0 0 1.966-2.25l-1.483-10.826ZM10.5 4a1.5 1.5 0 0 1 3 0v1.002h-3V4Zm-3 3.002h1.5v1.5a.75.75 0 0 0 1.5 0v-1.5h3v1.5a.75.75 0 0 0 1.5 0v-1.5H16.5a1.505 1.505 0 0 1 1.483 1.21l1.322 9.645a.5.5 0 0 1-.492.563H5.187a.5.5 0 0 1-.492-.563l1.322-9.645A1.505 1.505 0 0 1 7.5 7.002Zm5.714 5.344a.75.75 0 0 0-.964.44c-.31.815-.815 1.134-1.41 1.134-.73 0-1.2-.42-1.2-1.04 0-.825.962-1.205 2.1-1.458.12-.027.24-.055.362-.085a.75.75 0 1 0-.36-1.456c-.097.024-.194.047-.291.068-1.57.348-3.31 1.055-3.31 2.931 0 1.58 1.233 2.54 2.7 2.54 1.348 0 2.274-.755 2.813-1.63a.75.75 0 0 0-.44-.944Z"/></svg><span>Mua ở Shopee</span></a>` : ''}
-            ${product.tiktokShopUrl ? `<a class="button button-marketplace button-tiktok" href="${escapeHtml(normalizeExternalUrl(product.tiktokShopUrl))}" target="_blank" rel="noopener noreferrer"><svg class="marketplace-icon tiktok-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="#25F4EE" d="M19.321 5.562a5.122 5.122 0 0 1-.443-.258 6.228 6.228 0 0 1-1.137-.966c-.349-.387-.714-.852-.892-1.338h-2.147v13.435a2.53 2.53 0 0 1-2.529 2.529 2.53 2.53 0 0 1-2.529-2.529 2.53 2.53 0 0 1 2.529-2.529c.348 0 .678.071.979.198v-3.136a5.67 5.67 0 0 0-.979-.086 5.666 5.666 0 0 0-5.666 5.666 5.666 5.666 0 0 0 5.666 5.666 5.666 5.666 0 0 0 5.666-5.666V8.918a8.963 8.963 0 0 0 5.257 1.677V7.459a5.792 5.792 0 0 1-3.775-1.897z"/><path fill="#FE2C55" d="M20.485 6.687c-.38-.073-.78-.124-1.164-.124a5.79 5.79 0 0 1-3.619-1.258 5.76 5.76 0 0 1-1.428-1.743h-2.147v13.435a2.53 2.53 0 0 1-2.529 2.529 2.53 2.53 0 0 1-2.529-2.529 2.53 2.53 0 0 1 2.529-2.529c.348 0 .678.071.979.198v-3.136a5.67 5.67 0 0 0-.979-.086 5.666 5.666 0 0 0-5.666 5.666 5.666 5.666 0 0 0 5.666 5.666 5.666 5.666 0 0 0 5.666-5.666V8.918a8.963 8.963 0 0 0 5.257 1.677V7.459c-.43 0-.853-.081-1.265-.245a5.77 5.77 0 0 1-2.434-1.527z"/><path fill="#FFFFFF" d="M19.589 6.686a4.793 4.793 0 0 1-3.77-4.245V2h-3.445v13.672a2.896 2.896 0 0 1-5.201 1.743 2.897 2.897 0 0 1 2.317-4.639c.33 0 .647.055.943.157V9.42a6.36 6.36 0 0 0-.943-.073 6.34 6.34 0 0 0-6.34 6.341 6.34 6.34 0 0 0 6.34 6.34 6.341 6.341 0 0 0 6.34-6.34V9.043a8.163 8.163 0 0 0 4.758 1.517V7.114a4.82 4.82 0 0 1-1-.428Z"/></svg><span>Mua ở TikTok Shop</span></a>` : ''}
+            ${product.shopeeUrl ? `<a class="button button-marketplace button-shopee" href="${escapeHtml(normalizeExternalUrl(product.shopeeUrl))}" target="_blank" rel="noopener noreferrer"${shopeeIsStorefront ? ' aria-label="Ghé gian hàng GAERU trên Shopee"' : ''}><svg class="marketplace-icon shopee-icon" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M19.467 7.424A3.01 3.01 0 0 0 16.5 5.002H15V4a3 3 0 0 0-6 0v1.002H7.5a3.01 3.01 0 0 0-2.967 2.422L3.05 18.25A2 2 0 0 0 5.016 20.5h13.968a2 2 0 0 0 1.966-2.25l-1.483-10.826ZM10.5 4a1.5 1.5 0 0 1 3 0v1.002h-3V4Zm-3 3.002h1.5v1.5a.75.75 0 0 0 1.5 0v-1.5h3v1.5a.75.75 0 0 0 1.5 0v-1.5H16.5a1.505 1.505 0 0 1 1.483 1.21l1.322 9.645a.5.5 0 0 1-.492.563H5.187a.5.5 0 0 1-.492-.563l1.322-9.645A1.505 1.505 0 0 1 7.5 7.002Zm5.714 5.344a.75.75 0 0 0-.964.44c-.31.815-.815 1.134-1.41 1.134-.73 0-1.2-.42-1.2-1.04 0-.825.962-1.205 2.1-1.458.12-.027.24-.055.362-.085a.75.75 0 1 0-.36-1.456c-.097.024-.194.047-.291.068-1.57.348-3.31 1.055-3.31 2.931 0 1.58 1.233 2.54 2.7 2.54 1.348 0 2.274-.755 2.813-1.63a.75.75 0 0 0-.44-.944Z"/></svg><span>${shopeeLabel}</span></a>` : ''}
+            ${product.tiktokShopUrl ? `<a class="button button-marketplace button-tiktok" href="${escapeHtml(normalizeExternalUrl(product.tiktokShopUrl))}" target="_blank" rel="noopener noreferrer"${tiktokIsStorefront ? ' aria-label="Ghé gian hàng GAERU trên TikTok Shop"' : ''}><svg class="marketplace-icon tiktok-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="#25F4EE" d="M19.321 5.562a5.122 5.122 0 0 1-.443-.258 6.228 6.228 0 0 1-1.137-.966c-.349-.387-.714-.852-.892-1.338h-2.147v13.435a2.53 2.53 0 0 1-2.529 2.529 2.53 2.53 0 0 1-2.529-2.529 2.53 2.53 0 0 1 2.529-2.529c.348 0 .678.071.979.198v-3.136a5.67 5.67 0 0 0-.979-.086 5.666 5.666 0 0 0-5.666 5.666 5.666 5.666 0 0 0 5.666 5.666 5.666 5.666 0 0 0 5.666-5.666V8.918a8.963 8.963 0 0 0 5.257 1.677V7.459a5.792 5.792 0 0 1-3.775-1.897z"/><path fill="#FE2C55" d="M20.485 6.687c-.38-.073-.78-.124-1.164-.124a5.79 5.79 0 0 1-3.619-1.258 5.76 5.76 0 0 1-1.428-1.743h-2.147v13.435a2.53 2.53 0 0 1-2.529 2.529 2.53 2.53 0 0 1-2.529-2.529 2.53 2.53 0 0 1 2.529-2.529c.348 0 .678.071.979.198v-3.136a5.67 5.67 0 0 0-.979-.086 5.666 5.666 0 0 0-5.666 5.666 5.666 5.666 0 0 0 5.666 5.666 5.666 5.666 0 0 0 5.666-5.666V8.918a8.963 8.963 0 0 0 5.257 1.677V7.459c-.43 0-.853-.081-1.265-.245a5.77 5.77 0 0 1-2.434-1.527z"/><path fill="#FFFFFF" d="M19.589 6.686a4.793 4.793 0 0 1-3.77-4.245V2h-3.445v13.672a2.896 2.896 0 0 1-5.201 1.743 2.897 2.897 0 0 1 2.317-4.639c.33 0 .647.055.943.157V9.42a6.36 6.36 0 0 0-.943-.073 6.34 6.34 0 0 0-6.34 6.341 6.34 6.34 0 0 0 6.34 6.34 6.341 6.341 0 0 0 6.34-6.34V9.043a8.163 8.163 0 0 0 4.758 1.517V7.114a4.82 4.82 0 0 1-1-.428Z"/></svg><span>${tiktokLabel}</span></a>` : ''}
           </div>
-        </div>` : ''}
+        </div>`;
+        })() : ''}
         <div data-product-bundles-wrap></div>
         <section class="product-save-later"><h3>Vẫn chưa thể quyết định?</h3><p>Lưu sản phẩm để dễ dàng quay lại xem trên trình duyệt này.</p><button type="button" class="save-product-button" data-save-product="${escapeHtml(product.slug)}" aria-pressed="false">Lưu để xem lại sau</button><a href="/cua-hang?saved=1">Xem sản phẩm đã lưu ↗</a><p role="status" aria-live="polite"></p></section>
         <section class="product-shopping-help"><svg viewBox="0 0 32 30" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 3h20v17H10l-6 6v-6H3zM23 10h6v15h-7l-4 4v-9"/></svg><div><h3>Trợ giúp mua sắm.</h3><p><button type="button" class="chat-product-button" data-product-chat="${escapeHtml(product.slug)}">Chat ngay ↗</button> hoặc gọi <a href="tel:0829191080">082 919 1080</a>.</p><small>AI hỗ trợ trước; chọn Gặp nhân viên khi cần.</small></div></section>
@@ -953,16 +1044,101 @@ function renderProduct() {
     const buyNow=root.querySelector("[data-buy-now]");buyNow.dataset.buyNow=variant.id;buyNow.disabled=variant.stockQuantity===0;
     root.querySelectorAll("[data-option-group]").forEach(b=>b.setAttribute("aria-pressed",String(variant.options?.[b.dataset.optionGroup]===b.dataset.optionValue)));
     root.querySelectorAll("[data-visual-variant]").forEach(b=>b.setAttribute("aria-pressed",String(variant.id===b.dataset.visualVariant)));
-    const image=root.querySelector("[data-product-main-image]"),art=window.GAERUProductArtwork?.variantImage?.(product,variant)||{url:variant.imageUrl||product.imageUrl};if(window.GAERUProductArtwork?.updateImage)window.GAERUProductArtwork.updateImage(image,safeProductImage(art.url),{micCount:art.micCount});else image.src=safeProductImage(art.url);image.alt=variant.name+" · "+product.name;root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(art.micCount!==1&&b.dataset.galleryImage===art.url))); updateAllBundleCards(variant.id);
+    const image=root.querySelector("[data-product-main-image]"),art=window.GAERUProductArtwork?.variantImage?.(product,variant)||{url:variant.imageUrl||product.imageUrl};if(window.GAERUProductArtwork?.updateImage)window.GAERUProductArtwork.updateImage(image,safeProductImage(art.url),{micCount:art.micCount});else image.src=safeProductImage(art.url);image.alt=variantDisplayLabel(variant)+" · "+product.name;root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(art.micCount!==1&&b.dataset.galleryImage===art.url))); updateAllBundleCards(variant.id);
+    if (!suppressUrlSync && variant.sku && typeof history !== "undefined" && typeof history.pushState === "function" && typeof location !== "undefined") {
+      try {
+        const nextUrl = new URL(location.href);
+        const curSku = nextUrl.searchParams.get("sku") || "";
+        if (curSku.toUpperCase() !== String(variant.sku).toUpperCase() || nextUrl.searchParams.has("variant")) {
+          nextUrl.searchParams.set("sku", variant.sku);
+          nextUrl.searchParams.delete("variant");
+          history.pushState({ sku: variant.sku }, "", `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+        }
+      } catch (_) {}
+    }
   });
-  const targetVariantId = searchParams.get("variant");
-  const initialVariant = targetVariantId ? variants.find(v => v.id === targetVariantId) : null;
-  if (initialVariant && selector && typeof selector.dispatchEvent === 'function') {
-    selector.value = initialVariant.id;
+  let suppressUrlSync = false;
+  const resetToUnselected = (stockMessage = "Vui lòng chọn phiên bản") => {
+    if (selector) selector.value = "";
+    setCountdown(null);
+    if (typeof updateSaleCountdowns === "function") updateSaleCountdowns();
+    const priceNode = root.querySelector("[data-selected-price]");
+    if (priceNode) priceNode.innerHTML = formatPriceRangeHTML(initialSalePrice);
+    const flashHeader = root.querySelector("[data-flash-header]");
+    const flashTag = root.querySelector("[data-flash-tag]");
+    const priceSub = root.querySelector("[data-price-sub]");
+    const origPriceNode = root.querySelector("[data-selected-original-price]");
+    const discountNode = root.querySelector("[data-selected-discount]");
+    const priceBox = root.querySelector("[data-price-box]");
+    if (flashHeader) flashHeader.hidden = !hasFlash;
+    if (flashTag) flashTag.hidden = !hasFlash;
+    if (priceSub) priceSub.hidden = !hasSale;
+    if (origPriceNode) origPriceNode.textContent = initialOriginalPrice;
+    if (discountNode) {
+      discountNode.textContent = initialDiscountPercent ? `-${initialDiscountPercent}%` : "";
+      discountNode.hidden = !initialDiscountPercent;
+    }
+    if (priceBox?.classList) priceBox.classList.toggle("is-flash", hasFlash);
+    if (priceNode?.classList) priceNode.classList.toggle("detail-price-flash", hasFlash);
+    const stockNote = root.querySelector("[data-stock-note]");
+    if (stockNote) stockNote.textContent = stockMessage;
+    const button = root.querySelector("[data-add-to-cart]");
+    if (button) { button.dataset.addToCart = ""; button.disabled = true; }
+    const buyNow = root.querySelector("[data-buy-now]");
+    if (buyNow) { buyNow.dataset.buyNow = ""; buyNow.disabled = true; }
+    root.querySelectorAll("[data-option-group]").forEach((b) => b.setAttribute("aria-pressed", "false"));
+    root.querySelectorAll("[data-visual-variant]").forEach((b) => b.setAttribute("aria-pressed", "false"));
+    const image = root.querySelector("[data-product-main-image]");
+    if (image) {
+      if (window.GAERUProductArtwork?.updateImage) window.GAERUProductArtwork.updateImage(image, safeProductImage(product.imageUrl));
+      else image.src = safeProductImage(product.imageUrl);
+      image.alt = product.imageAlt || product.name;
+    }
+    updateAllBundleCards("");
+  };
+  const findVariantFromParams = (params) => {
+    const rawSku = (params.get("sku") || "").trim();
+    if (rawSku) {
+      const normalizedSku = rawSku.replace(/\s+/g, "").toUpperCase();
+      const bySku = variants.find((v) => String(v.sku || "").replace(/\s+/g, "").toUpperCase() === normalizedSku) || null;
+      return { variant: bySku, invalidRequested: !bySku };
+    }
+    const rawVariantId = (params.get("variant") || "").trim();
+    if (rawVariantId) {
+      const byId = variants.find((v) => v.id === rawVariantId) || null;
+      return { variant: byId, invalidRequested: !byId };
+    }
+    return { variant: null, invalidRequested: false };
+  };
+  const defaultStockMessage = variants.length && !variants.some((v) => Number(v.stockQuantity) > 0)
+    ? "Hết hàng"
+    : "Vui lòng chọn phiên bản";
+  const applyUrlSelection = (params) => {
+    const { variant: matched, invalidRequested } = findVariantFromParams(params);
+    suppressUrlSync = true;
     try {
-      const evt = typeof Event === 'function' ? new Event("change") : { type: "change" };
-      selector.dispatchEvent(evt);
-    } catch (_) {}
+      if (matched && selector && typeof selector.dispatchEvent === "function") {
+        selector.value = matched.id;
+        const evt = typeof Event === "function" ? new Event("change") : { type: "change" };
+        selector.dispatchEvent(evt);
+      } else {
+        resetToUnselected(invalidRequested ? "Không tìm thấy mã phiên bản yêu cầu — vui lòng chọn phiên bản phù hợp" : defaultStockMessage);
+      }
+    } catch (_) {
+    } finally {
+      suppressUrlSync = false;
+    }
+  };
+  applyUrlSelection(searchParams);
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    if (window.__gaeruProductPopstateHandler) {
+      window.removeEventListener("popstate", window.__gaeruProductPopstateHandler);
+    }
+    window.__gaeruProductPopstateHandler = () => {
+      if (!document.body?.contains(root)) return;
+      applyUrlSelection(new URLSearchParams(location.search));
+    };
+    window.addEventListener("popstate", window.__gaeruProductPopstateHandler);
   }
   let galleryTouch=null;
   root.addEventListener('touchstart',event=>{galleryTouch=event.touches.length===1&&event.target.closest('[data-product-main-image]')?{x:event.touches[0].clientX,y:event.touches[0].clientY}:null;},{passive:true});

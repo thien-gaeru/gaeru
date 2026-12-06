@@ -18,24 +18,26 @@ function catalogContext() {
 }
 const catalog = [
   {slug:'gaeru-p185',name:'GAERU P185',category:'accessory',description:'Gậy selfie, remote sạc Type-C',variants:[{sku:'P185',name:'Tiêu chuẩn',active:true,options:{}}]},
-  {slug:'gaeru-k9',name:'GAERU K9',category:'audio',variants:[{sku:'K9TC2M',name:'Chân Type C · Bộ 2 Micro',active:true,options:{'Loại Chân Cắm':'Chân Type C','Lựa chọn':'Bộ 2 Micro'}}]},
-  {slug:'gaeru-m3',name:'GAERU M3',category:'audio',description:'Bộ 2 micro',variants:[{sku:'M3-01',name:'Type C',active:true,options:{'Cổng kết nối':'Type C'}}]},
-  {slug:'adapter',name:'Đầu chuyển đổi micro',category:'audio',variants:[{sku:'G4',name:'Phiên bản tiêu chuẩn',active:true,options:{'Phân loại':'Cổng Type C sang Lightning'}}]}
+  {slug:'gaeru-k9',name:'GAERU K9',category:'audio',variants:[{sku:'K9TC2M',name:'Chân Type C · Bộ 2 Micro',active:true,options:{'Loại Chân Cắm':'Chân Type C','Lựa chọn':'Bộ 2 Micro'}},{sku:'K9IP1M',name:'Chân Lightning · Bộ 1 Micro',active:true,options:{'Loại Chân Cắm':'Chân Lightning','Lựa chọn':'Bộ 1 Micro'}}]},
+  {slug:'gaeru-m3',name:'GAERU M3',category:'audio',description:'Bộ 2 micro',variants:[{sku:'M3-01',name:'Type C',active:true,options:{'Cổng kết nối':'Type C'}},{sku:'M3-G4',name:'Type C + đầu chuyển Lightning',active:true,options:{'Cổng kết nối':'Type C + đầu chuyển Lightning'}}]},
+  {slug:'dau-chuyen-doi-micro-gaeru',name:'Đầu chuyển đổi',category:'audio',variants:[{sku:'G4',name:'Phiên bản tiêu chuẩn',active:true,options:{'Phân loại':'Cổng Type C sang Lightning'}}]}
 ];
 test('header and shop normalize connector aliases, accents and word order, rank exact SKU and avoid charging-port matches', () => {
   const ctx = catalogContext(); ctx.catalog = catalog;
   vm.runInContext('products = catalog', ctx);
   const search = ctx.window.GAERUCatalogSearch.search;
   const ids = q => Array.from(search(catalog,q), p=>p.slug);
-  for(const q of ['USBC','USB-C','Type-C','Type C']) assert.deepEqual(ids(q), ['gaeru-k9','gaeru-m3','adapter'], q);
+  for(const q of ['USBC','USB-C','Type-C','Type C']) assert.deepEqual(ids(q), ['gaeru-k9','gaeru-m3','dau-chuyen-doi-micro-gaeru'], q);
   for(const q of ['bộ 2 micro','bo 2 mic','micro 2 bo']) assert.deepEqual(ids(q), ['gaeru-k9','gaeru-m3'], q);
   assert.equal(ids('K9TC2M')[0], 'gaeru-k9');
-  assert.deepEqual(ids('micro iPhone'), [], 'connector aliases must not invent device compatibility');
+  assert.deepEqual(ids('micro iPhone'), ['gaeru-k9','gaeru-m3'], 'iPhone query returns verified mic group without charging-port false positives');
+  assert.deepEqual(ids('micro iPhone 14'), ['gaeru-k9','gaeru-m3'], 'iPhone 14 ranks native Lightning K9 before adapter-based M3');
+  assert.deepEqual(ids('micro iPhone 15'), ['gaeru-k9','gaeru-m3'], 'iPhone 15 returns USB-C mics and excludes P185 charging port');
   assert.deepEqual(ids('micro Android'), []);
-  assert.deepEqual(ids('micro Type-C'), ['gaeru-k9','gaeru-m3','adapter']);
+  assert.deepEqual(ids('micro Type-C'), ['gaeru-k9','gaeru-m3','dau-chuyen-doi-micro-gaeru']);
   assert.deepEqual(Array.from(vm.runInContext('searchProducts("USB-C")',ctx),p=>p.slug),ids('USB-C'));
   const lightweight = catalog.map(p=>({name:p.name,slug:p.slug,category:p.category,desc:p.description,variants:p.variants.map(v=>({sku:v.sku,name:v.name,options:v.options}))}));
-  for(const q of ['USBC','bộ 2 micro','K9TC2M']) assert.deepEqual(Array.from(search(lightweight,q),p=>p.slug),ids(q));
+  for(const q of ['USBC','bộ 2 micro','K9TC2M','micro iPhone 14','micro iPhone 15']) assert.deepEqual(Array.from(search(lightweight,q),p=>p.slug),ids(q));
   assert.deepEqual(ids('Micro USB'), [], 'Micro USB must not match Type C');
   const inactive = [{name:'Hidden',slug:'hidden',category:'audio',variants:[{sku:'HIDDEN',name:'Lightning',active:false}]}];
   assert.deepEqual(Array.from(search(inactive,'Lightning')),[]);
