@@ -2783,24 +2783,33 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       const updated = await withTransaction(pool, async (client) => {
         const cur = (await client.query("SELECT id, order_number AS \"orderNumber\", status, COALESCE(is_test, false) AS \"isTest\" FROM orders WHERE id = $1 FOR UPDATE", [req.params.id])).rows[0];
         if (!cur) throw Object.assign(new Error("Không tìm thấy đơn hàng."), { status: 404 });
-        if (parsed.data.isTest) {
-          const activeShip = await client.query("SELECT 1 FROM carrier_shipments WHERE order_id = $1 AND status <> 'cancelled' LIMIT 1", [cur.id]);
-          if (activeShip.rows.length) throw Object.assign(new Error("Đơn đã có vận đơn hãng hoạt động; không thể đổi sang đơn TEST."), { status: 409 });
+        const currentIsTest = Boolean(cur.isTest);
+        const requestedIsTest = parsed.data.isTest;
+        if (requestedIsTest === currentIsTest) {
+          return { id: cur.id, orderNumber: cur.orderNumber, isTest: currentIsTest, unchanged: true };
         }
-        await client.query("UPDATE orders SET is_test = $2, updated_at = now() WHERE id = $1", [cur.id, parsed.data.isTest]);
-        await audit(client, {
-          actor: req.admin || { username: "admin", source: "admin" },
-          action: "order.test_flag.update",
-          entityType: "order",
-          entityId: cur.id,
-          before: { isTest: cur.isTest },
-          after: { isTest: parsed.data.isTest, reason: parsed.data.reason || "" }
-        });
-        return { id: cur.id, orderNumber: cur.orderNumber, isTest: parsed.data.isTest };
+        const unresolvedAttempt = await client.query(
+          "SELECT 1 FROM carrier_shipment_attempts WHERE order_id = $1 AND status IN ('sending', 'unknown') LIMIT 1",
+          [cur.id]
+        );
+        if (unresolvedAttempt.rows.length) {
+          throw Object.assign(new Error("Đơn đang tạo hoặc chờ đối soát vận đơn. Không thể thay đổi phân loại."), { status: 409 });
+        }
+        const activeShip = await client.query(
+          "SELECT 1 FROM carrier_shipments WHERE order_id = $1 AND status <> 'cancelled' LIMIT 1",
+          [cur.id]
+        );
+        if (activeShip.rows.length) {
+          throw Object.assign(new Error("Đơn đã có vận đơn hãng hoạt động; không thể thay đổi phân loại."), { status: 409 });
+        }
+        throw Object.assign(
+          new Error("Không thể chuyển loại đơn hàng sau khi đã tạo. Vui lòng tạo đơn mới theo đúng quy trình."),
+          { status: 409 }
+        );
       });
-      try { invalidateTags(["orders", `order:${req.params.id}`]); } catch (_) {}
       res.json({ order: updated });
     } catch (error) {
+      if (error.status) return res.status(error.status).json({ error: error.message });
       next(error);
     }
   });

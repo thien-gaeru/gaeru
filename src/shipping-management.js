@@ -326,6 +326,7 @@ async function createWaybill(pool, config, { orderId, carrierId, autoShip = fals
     await pool.query("UPDATE carrier_shipment_attempts SET provider_result=$2,updated_at=now() WHERE id=$1 AND status='sending'",[attemptId,JSON.stringify(waybillResult)]);
     return await withTransaction(pool,async client=>{
       const currentOrder=await getOrderForFulfillment(client,orderId);
+      if (currentOrder.isTest) throw fail('Đơn TEST không được phép hoàn tất vận đơn hãng thật.',409);
       if (JSON.stringify(currentOrder)!==JSON.stringify(order)) throw fail('Đơn hàng vừa thay đổi trong khi hãng xử lý. Cần đối soát vận đơn.',409);
       const attempt=(await client.query("SELECT id FROM carrier_shipment_attempts WHERE id=$1 AND status='sending' FOR UPDATE",[attemptId])).rows[0];
       if(!attempt) throw fail('Yêu cầu vận đơn không còn ở trạng thái chờ xác nhận.',409);

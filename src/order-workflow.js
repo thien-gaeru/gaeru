@@ -364,9 +364,10 @@ function createOrderWorkflow({
           }
           await client.query("UPDATE payment_attempts SET status = 'failed', updated_at = now() WHERE order_id = $1 AND status = 'pending'", [current.id]);
           if(current.voucher_code)await client.query('UPDATE voucher_redemptions SET released=true WHERE order_id=$1 AND released=false',[current.id]);
-          if (!current.is_test) {
-            if (inventory) await inventory.releaseOrderStock(client, { orderId: current.id, actor: actor });
-            else await client.query(
+          if (inventory) {
+            await inventory.releaseOrderStock(client, { orderId: current.id, actor: actor });
+          } else if (!current.is_test) {
+            await client.query(
               `UPDATE product_variants v SET stock_quantity = v.stock_quantity + i.quantity, updated_at=now()
                FROM order_items i WHERE i.order_id=$1 AND i.variant_id=v.id`,
               [current.id]
@@ -401,6 +402,11 @@ function createOrderWorkflow({
         }
 
         if (update.paymentStatus === "paid" && current.payment_status !== "paid") {
+          if (current.is_test) {
+            const error = new Error("Đơn TEST không được phép ghi nhận thanh toán hoặc doanh thu thật.");
+            error.status = 409;
+            throw error;
+          }
           const carrierCodShipment = (current.payment_method === "cod" && activeCarrierShipment && Number(activeCarrierShipment.cod_amount_vnd) > 0)
             ? activeCarrierShipment
             : null;

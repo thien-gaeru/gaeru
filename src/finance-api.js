@@ -58,6 +58,7 @@ async function recordFullOrderPayment(client, orderOrPayload, maybeActor, maybeO
     options = maybeOptions || {};
   }
   if (!order) return;
+  if (order.is_test || order.isTest) throw fail(409, "Đơn TEST không được phép ghi nhận doanh thu thật.");
   const received = await receiptTotal(client, order.id);
   const remaining = Number(order.total_vnd) - received;
   if (remaining <= 0) return null;
@@ -138,7 +139,7 @@ function createFinanceApi(pool) {
     res.json({ payables: result.rows.map(numeric) });
   }));
   router.get("/finance/customer-payments", requirePermission("finance.read"), route(async (req, res) => {
-    const result = await paged(pool, req.query, `SELECT r.id,r.order_id AS "orderId",o.order_number AS "orderNumber",r.amount_vnd AS "amountVnd",r.method,r.reference,r.note,r.created_by AS "createdBy",r.created_at AS "createdAt" FROM sales_receipts r JOIN orders o ON o.id=r.order_id ORDER BY r.created_at DESC`, "SELECT COUNT(*)::int total FROM sales_receipts");
+    const result = await paged(pool, req.query, `SELECT r.id,r.order_id AS "orderId",o.order_number AS "orderNumber",r.amount_vnd AS "amountVnd",r.method,r.reference,r.note,r.created_by AS "createdBy",r.created_at AS "createdAt" FROM sales_receipts r JOIN orders o ON o.id=r.order_id WHERE COALESCE(o.is_test,false)=false ORDER BY r.created_at DESC`, "SELECT COUNT(*)::int total FROM sales_receipts r JOIN orders o ON o.id=r.order_id WHERE COALESCE(o.is_test,false)=false");
     res.json({ payments: result.rows, pagination: result.pagination });
   }));
   router.post("/finance/customer-payments", requirePermission("payments.write"), requireCsrf, route(async (req, res) => {
@@ -322,7 +323,7 @@ function createFinanceApi(pool) {
   }
   router.get("/reports/overview", requirePermission("reports.read"), route(async (req, res) => {
     const dates = range(req.query);
-    const where = "(o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date BETWEEN $1::date AND $2::date";
+    const where = "COALESCE(o.is_test,false)=false AND (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date BETWEEN $1::date AND $2::date";
     const [summary, daily, top, inventory, purchases, payments, expenses] = await Promise.all([
       pool.query(`SELECT COUNT(*)::int AS "orderCount",COALESCE(SUM(o.total_vnd) FILTER (WHERE o.status<>'cancelled' AND o.return_completed_at IS NULL),0) AS "orderValueVnd",COALESCE(SUM(${effectiveCollectedExpr}),0) AS "collectedVnd",COALESCE(SUM(GREATEST(COALESCE(o.total_vnd,0)-COALESCE(r.received,0),0)) FILTER (WHERE ${outstandingPredicateSql}),0) AS "outstandingVnd",COUNT(*) FILTER (WHERE o.status='completed' AND o.return_completed_at IS NULL)::int AS "completedCount",COUNT(*) FILTER (WHERE o.status='cancelled')::int AS "cancelledCount",COUNT(*) FILTER (WHERE o.return_completed_at IS NOT NULL)::int AS "returnedCount",COALESCE(SUM(o.total_vnd) FILTER (WHERE o.return_completed_at IS NOT NULL),0) AS "returnedValueVnd" FROM orders o LEFT JOIN (SELECT order_id,SUM(amount_vnd) received FROM sales_receipts GROUP BY order_id) r ON r.order_id=o.id ${momoRefundJoinSql} WHERE ${where}`, dates),
       pool.query(`SELECT (o.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date::text AS date,COUNT(*)::int AS "orderCount",COALESCE(SUM(o.total_vnd) FILTER (WHERE o.status<>'cancelled' AND o.return_completed_at IS NULL),0) AS "orderValueVnd",COALESCE(SUM(${effectiveCollectedExpr}),0) AS "collectedVnd" FROM orders o LEFT JOIN (SELECT order_id,SUM(amount_vnd) received FROM sales_receipts GROUP BY order_id) r ON r.order_id=o.id ${momoRefundJoinSql} WHERE ${where} GROUP BY 1 ORDER BY 1`, dates),

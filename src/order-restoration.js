@@ -7,6 +7,7 @@ const restorationSchema=z.object({version:z.number().int().positive(),requestKey
 async function restoreOrder(client,{id,data,actor,inventory=require('./inventory'),audit=appendAudit}){
  if(!actor?.permissions?.includes('orders.write'))throw fail('Tài khoản không có quyền khôi phục đơn.',403);
  const order=(await client.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE',[id])).rows[0];if(!order)throw fail('Không tìm thấy đơn hàng.',404);
+ if(order.is_test)throw fail('Đơn TEST không hỗ trợ khôi phục xử lý đơn thật.',409);
  const hash=createHash('sha256').update(JSON.stringify({id,version:data.version,reason:data.reason,confirmedUnpaid:data.confirmedUnpaid})).digest('hex');
  const previous=(await client.query('SELECT * FROM order_restoration_requests WHERE request_key=$1',[data.requestKey])).rows[0];
  if(previous){if(previous.order_id!==id||previous.request_hash!==hash||previous.actor_username!==actor.username)throw fail('Mã yêu cầu khôi phục đã được sử dụng cho nội dung khác.');return {...previous.result,alreadyRestored:true};}
