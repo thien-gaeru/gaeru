@@ -138,6 +138,7 @@ test('Clicking product card navigates to product detail page, while choose-cart 
   };
   vm.createContext(ctx);
 
+  require('./helpers/storefront-artwork.cjs')(ctx,commerceSource);
   // Extract bindGlobalControls
   const bindStart = commerceSource.indexOf('function bindGlobalControls(');
   const bindEnd = commerceSource.indexOf('function updateSaleCountdowns()', bindStart);

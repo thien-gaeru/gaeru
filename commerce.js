@@ -343,6 +343,29 @@ function variantDisplayLabel(variant) {
   }
   return name;
 }
+function variantThumbnailMarkup(product, variant, { width = 120, height = 120, alt = "" } = {}) {
+  const artwork = window.GAERUProductArtwork;
+  const selected = artwork?.orderImages?.(product, variant)?.main || artwork?.variantImage?.(product, variant) || { url: product.imageUrl || variant.imageUrl };
+  const url = safeProductImage(selected.url, "/assets/brand/gaeru-logo.webp");
+  const count = selected.micCount === 1 || selected.micCount === 2 ? ` data-k9-mic-count="${selected.micCount}"` : "";
+  const image = `<img class="variant-thumbnail-image"${count} src="${escapeHtml(url)}" ${artwork?.attributes?.(url, "thumb") || ""} alt="${escapeHtml(alt)}" width="${width}" height="${height}" loading="lazy" decoding="async">`;
+  return artwork?.picture?.(image, url, "thumb") || image;
+}
+function variantOptionImageMarkup(product, variant) {
+  const artwork = window.GAERUProductArtwork;
+  const selected = artwork?.orderImages?.(product, variant)?.selected || [];
+  return selected.map(item => {
+    const url = safeProductImage(item.url, "");
+    if (!url) return "";
+    const label = item.kind === "option" ? `${item.group}: ${formatDisplayLabel(item.value)}` : `Ảnh biến thể: ${variantDisplayLabel(variant) || "Phiên bản đã chọn"}`;
+    const image = `<img src="${escapeHtml(url)}" ${artwork?.attributes?.(url, "thumb") || ""} alt="${escapeHtml((product.name || "Sản phẩm") + " · " + label)}" width="36" height="36" loading="lazy" decoding="async">`;
+    return `<span class="variant-option-figure"><span class="variant-option-photo">${artwork?.picture?.(image, url, "thumb") || image}</span><span class="variant-option-label">${escapeHtml(label)}</span></span>`;
+  }).join("");
+}
+function optionChoiceImageMarkup(product, name, value) {
+  const url = safeProductImage(window.GAERUProductArtwork?.optionImage?.(product, name, value), "");
+  return url ? `<img class="option-choice-image" src="${escapeHtml(url)}" alt="" width="32" height="32" loading="lazy" decoding="async">` : "";
+}
 function formatPriceRangeHTML(priceStr){if(!priceStr||typeof priceStr!=='string')return escapeHtml(priceStr);const match=/^Từ\s+(.+?)\s+đến\s+(.+)$/i.exec(priceStr.trim());if(!match)return `<span class="vnd-amount">${escapeHtml(priceStr)}</span>`;const low=match[1],high=match[2];return `<span class="price-text-full">Từ <span class="vnd-amount">${escapeHtml(low)}</span> đến <span class="vnd-amount">${escapeHtml(high)}</span></span><span class="price-text-compact"><span class="vnd-amount">${escapeHtml(low)}</span> – <span class="vnd-amount">${escapeHtml(high)}</span></span>`;}
 function isStorefrontMarketplaceLink(rawUrl, provider, allProducts = products) {
   if (!rawUrl || typeof rawUrl !== "string") return false;
@@ -622,9 +645,9 @@ function renderCatalog() {
   applyFilters();
 }
 
-function safeProductImage(value) {
+function safeProductImage(value, fallback = '/assets/products/k9.webp') {
  const image=String(value||'').replace(/^https?:\/\/(?:www\.)?gaeru\.com(?=\/)/i,'').replace(/^assets\//,'/assets/');
- return /^\/(?:assets\/products\/|api\/catalog-images\/|media\/products\/)[a-zA-Z0-9/_.?=&%+-]+$/.test(image) ? image : '/assets/products/k9.webp';
+ return /^\/(?:assets\/products\/|api\/catalog-images\/|media\/products\/)[a-zA-Z0-9/_.?=&%+-]+$/.test(image) ? image : fallback;
 }
 
 async function loadAndRenderBundles(product, currentVariantId) {
@@ -922,8 +945,8 @@ function renderProduct() {
   if (breadcrumb) breadcrumb.textContent = product.name;
   const availableGroups = window.GAERUVariantChoices?.groups(variants,product.optionGroups)||[];
   const optionGroups = canUseVariantGroups(variants, availableGroups) ? availableGroups : [];
-  const visualOptions=optionGroups.length?optionGroups.map(g=>`<div class="product-choice-group"><p>${escapeHtml(g.name)}</p><div class="product-choice-buttons" role="group" aria-label="${escapeHtml(g.name)}">${g.values.map(value=>`<button type="button" data-option-group="${escapeHtml(g.name)}" data-option-value="${escapeHtml(value)}" aria-pressed="false">${escapeHtml(formatDisplayLabel(value))}</button>`).join("")}</div></div>`).join(""):`<div class="product-variant-grid">${variants.map(v=>`<button class="product-variant-card" type="button" data-visual-variant="${escapeHtml(v.id)}" aria-pressed="false">${escapeHtml(variantDisplayLabel(v))}<small>${formatPrice(v.priceVnd)}${v.stockQuantity?"":" · Hết hàng"}</small></button>`).join("")}</div>`;
-  const variantField = variants.length ? `${visualOptions}<label class="variant-select-label variant-select-internal" for="product-variant">Phiên bản
+  const visualOptions=optionGroups.length?optionGroups.map(g=>`<div class="product-choice-group"><p>${escapeHtml(g.name)}</p><div class="product-choice-buttons" role="group" aria-label="${escapeHtml(g.name)}">${g.values.map(value=>`<button type="button" data-option-group="${escapeHtml(g.name)}" data-option-value="${escapeHtml(value)}" aria-pressed="false">${optionChoiceImageMarkup(product,g.name,value)}${escapeHtml(formatDisplayLabel(value))}</button>`).join("")}</div></div>`).join(""):`<div class="product-variant-grid">${variants.map(v=>`<button class="product-variant-card" type="button" data-visual-variant="${escapeHtml(v.id)}" aria-pressed="false">${escapeHtml(variantDisplayLabel(v))}<small>${formatPrice(v.priceVnd)}${v.stockQuantity?"":" · Hết hàng"}</small></button>`).join("")}</div>`;
+  const variantField = variants.length ? `${visualOptions}<div data-selected-option-images></div><label class="variant-select-label variant-select-internal" for="product-variant">Phiên bản
       <select id="product-variant">
         <option value="" disabled selected>Chọn phiên bản</option>
         ${variants.map((variant) => {
@@ -1044,7 +1067,7 @@ function renderProduct() {
     const buyNow=root.querySelector("[data-buy-now]");buyNow.dataset.buyNow=variant.id;buyNow.disabled=variant.stockQuantity===0;
     root.querySelectorAll("[data-option-group]").forEach(b=>b.setAttribute("aria-pressed",String(variant.options?.[b.dataset.optionGroup]===b.dataset.optionValue)));
     root.querySelectorAll("[data-visual-variant]").forEach(b=>b.setAttribute("aria-pressed",String(variant.id===b.dataset.visualVariant)));
-    const image=root.querySelector("[data-product-main-image]"),art=window.GAERUProductArtwork?.variantImage?.(product,variant)||{url:variant.imageUrl||product.imageUrl};if(window.GAERUProductArtwork?.updateImage)window.GAERUProductArtwork.updateImage(image,safeProductImage(art.url),{micCount:art.micCount});else image.src=safeProductImage(art.url);image.alt=variantDisplayLabel(variant)+" · "+product.name;root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(art.micCount!==1&&b.dataset.galleryImage===art.url))); updateAllBundleCards(variant.id);
+    const image=root.querySelector("[data-product-main-image]"),art=window.GAERUProductArtwork?.variantImage?.(product,variant)||{url:variant.imageUrl||product.imageUrl};if(window.GAERUProductArtwork?.updateImage)window.GAERUProductArtwork.updateImage(image,safeProductImage(art.url),{micCount:art.micCount});else image.src=safeProductImage(art.url);const selectedImages=root.querySelector("[data-selected-option-images]");if(selectedImages)selectedImages.innerHTML=variantOptionImageMarkup(product,variant);image.alt=variantDisplayLabel(variant)+" · "+product.name;root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(art.micCount!==1&&b.dataset.galleryImage===art.url))); updateAllBundleCards(variant.id);
     if (!suppressUrlSync && variant.sku && typeof history !== "undefined" && typeof history.pushState === "function" && typeof location !== "undefined") {
       try {
         const nextUrl = new URL(location.href);
@@ -1088,6 +1111,8 @@ function renderProduct() {
     if (buyNow) { buyNow.dataset.buyNow = ""; buyNow.disabled = true; }
     root.querySelectorAll("[data-option-group]").forEach((b) => b.setAttribute("aria-pressed", "false"));
     root.querySelectorAll("[data-visual-variant]").forEach((b) => b.setAttribute("aria-pressed", "false"));
+    const selectedImages = root.querySelector("[data-selected-option-images]");
+    if (selectedImages) selectedImages.replaceChildren();
     const image = root.querySelector("[data-product-main-image]");
     if (image) {
       if (window.GAERUProductArtwork?.updateImage) window.GAERUProductArtwork.updateImage(image, safeProductImage(product.imageUrl));
@@ -1162,7 +1187,7 @@ function shippingPresentation(settings) {
   const note=String(settings?.shippingNote||"").trim();
   const base=freeNationwide ? "Miễn phí giao hàng toàn quốc." : "Phí giao hàng được tính theo tỉnh/thành phố đã chọn.";
   const freePolicy=/^miễn phí (?:vận chuyển|giao hàng) (?:trên )?toàn quốc[.!;]*$/iu;
-  const regionalPolicy=/^phí (?:vận chuyển|giao hàng) (?:được )?tính theo tỉnh\/thành phố(?: đã chọn)?[.!;]*$/iu;
+  const regionalPolicy=/^phí (?:vận chuyển|giao hàng) (?:được )?tính theo (?:tỉnh\/thành phố(?: đã chọn)?|địa chỉ giao hàng(?: và điều kiện áp dụng tại thời điểm đặt đơn)?)[.!;]*$/iu;
   // Discard only whole stock phrases. Keep merchant instructions and qualified offers.
   const details=note.replace(/([.!?;])[^\S\r\n]+/gu,"$1\n").split(/[\r\n]+/).filter(sentence=>{
     const normalized=sentence.trim().normalize("NFC").replace(/\s+/gu," ");
@@ -1216,14 +1241,14 @@ function renderCart() {
   root.innerHTML = `
     <div class="cart-items">
       ${rows.map(({ variantId, quantity, product, variant }) => {
-        const itemImg = variant.imageUrl || product.imageUrl;
         const pHref = `/san-pham/${encodeURIComponent(product.slug)}`;
         return `
         <article class="cart-item${variant.stockQuantity ? "" : " is-out-of-stock"}">
-          <a class="cart-item-image" href="${pHref}">${(img=>window.GAERUProductArtwork?.picture?.(img,itemImg,'thumb')||img)(`<img src="${escapeHtml(itemImg)}" ${window.GAERUProductArtwork?.attributes?.(itemImg,'thumb')||''} alt="${escapeHtml(product.imageAlt||product.name)}" width="120" height="120" loading="lazy" decoding="async">`)}</a>
+          <a class="cart-item-image" href="${pHref}">${variantThumbnailMarkup(product, variant, { alt: `${product.name} · ${variantDisplayLabel(variant)}` })}</a>
           <div class="cart-item-info">
             <h2><a href="${pHref}">${escapeHtml(product.cardTitle||product.name)}</a></h2>
               <p>${escapeHtml(variantDisplayLabel(variant))} · ${escapeHtml(variant.sku)} · <span class="vnd-amount">${formatPrice(variant.priceVnd)}</span>${variant.stockQuantity ? "" : " · Hết hàng"}</p>
+              ${variantOptionImageMarkup(product, variant)}
             <button class="remove-item" type="button" data-remove="${escapeHtml(variantId)}">Xóa</button>
           </div>
           <label class="visually-hidden" for="quantity-${escapeHtml(variantId)}">Số lượng ${escapeHtml(product.name)} ${escapeHtml(variantDisplayLabel(variant))}</label>
@@ -1434,7 +1459,7 @@ async function renderCheckout() {
     ${recoveredItemsApplied ? '<div class="checkout-recovered-banner" role="status" style="background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;padding:12px 16px;border-radius:10px;margin-bottom:4px;font-size:13.5px;display:flex;align-items:center;gap:10px;"><span style="font-size:18px;font-weight:bold;">✓</span><span><strong>Giỏ hàng của bạn đã được khôi phục thành công!</strong> GAERU đã tải lại sản phẩm và thông tin của bạn.</span></div>' : ''}
     ${skippedOutOfStock > 0 ? '<div class="checkout-notice" role="status" style="color:#9a3412;border-color:#fed7aa;background:#fff7ed;">Một số phiên bản đã hết hàng trong giỏ đã được bỏ qua khỏi đơn thanh toán này.</div>' : ''}
     <form class="checkout-form" id="checkout-form">
-      <div class="checkout-notice" role="status"><strong>Đơn hàng được xử lý trực tiếp bởi GAERU.</strong> Chọn tỉnh/thành phố và phường/xã để xem phí giao hàng.</div>
+      <div class="checkout-notice" role="status"><strong>Đơn hàng được xử lý trực tiếp bởi GAERU.</strong><span data-checkout-shipping-notice> ${freeNationwide ? "Miễn phí giao hàng toàn quốc." : "Chọn tỉnh/thành phố và phường/xã để xem phí giao hàng."}</span></div>
       <label class="saved-address-label" data-saved-address-label hidden>Địa chỉ đã lưu<select data-saved-address><option value="">Nhập địa chỉ mới</option></select></label><p class="address-status" data-address-status role="status"></p>
       <details class="checkout-contact-details" data-contact-details open><summary>Thông tin giao hàng<span data-contact-summary></span></summary>
       <div class="form-section">
@@ -1478,17 +1503,16 @@ async function renderCheckout() {
       <h2>Đơn hàng</h2>
       <div class="checkout-item-list">
         ${rows.map(({ quantity, product, variant }) => {
-          const thumbUrl = safeProductImage(variant.imageUrl || product.imageUrl);
-          return `<div class="checkout-item-row"><span class="checkout-item-thumb"><img src="${escapeHtml(thumbUrl)}" alt="" width="44" height="44" loading="lazy" decoding="async"></span><span class="checkout-item-meta"><strong>${escapeHtml(product.name)}</strong><small>${escapeHtml(variantDisplayLabel(variant))} × ${quantity}</small></span><strong class="checkout-item-total">${formatPrice(variant.priceVnd * quantity)}</strong></div>`;
+          return `<div class="checkout-item-row"><span class="checkout-item-thumb">${variantThumbnailMarkup(product, variant, { width: 44, height: 44 })}</span><span class="checkout-item-meta"><strong>${escapeHtml(product.name)}</strong><small>${escapeHtml(variantDisplayLabel(variant))} × ${quantity}</small>${variantOptionImageMarkup(product, variant)}</span><strong class="checkout-item-total">${formatPrice(variant.priceVnd * quantity)}</strong></div>`;
         }).join("")}
       </div>
       <p class="summary-total"><span>Tạm tính</span><strong>${formatPrice(total)}</strong></p>
       <p class="checkout-product checkout-bundle-discount" data-checkout-bundle-row hidden><span>Giảm giá combo</span><strong data-checkout-bundle-discount>−0 ₫</strong></p>
-      <p class="checkout-product"><span>Giao hàng</span><strong data-checkout-shipping>Tính sau khi chọn địa chỉ</strong></p>
+      <p class="checkout-product"><span>Giao hàng</span><strong data-checkout-shipping>${freeNationwide ? "Miễn phí (0 ₫)" : "Tính sau khi chọn địa chỉ"}</strong></p>
       <section class="checkout-voucher"><label class="visually-hidden" for="checkout-voucher-code">Mã giảm giá</label><input id="checkout-voucher-code" maxlength="40" placeholder="Nhập mã giảm giá" autocomplete="off"><button class="secondary-button" type="button" data-voucher-apply aria-label="Kiểm tra voucher" title="Kiểm tra voucher">✓</button><button class="secondary-button" type="button" data-voucher-wallet>Ví mã ↗</button><p role="status" data-voucher-feedback></p></section><p class="checkout-product checkout-discount"><span>Giảm giá voucher</span><strong data-checkout-discount>0 ₫</strong></p>
       <section class="checkout-loyalty" data-checkout-loyalty hidden><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px dashed #d2d2d7;margin-top:8px;flex-wrap:wrap;"><label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;"><input type="checkbox" id="checkout-use-loyalty"><span>Dùng <strong data-loyalty-available>0</strong> GAERU Xu</span></label><span style="font-size:12px;color:#15803d;font-weight:600;" data-loyalty-discount-text>−0 ₫</span></div><div data-loyalty-custom-wrap hidden style="display:flex;align-items:center;gap:8px;padding-bottom:6px;font-size:12.5px;"><label for="checkout-loyalty-points" style="color:#59595e;">Số Xu dùng:</label><input type="number" id="checkout-loyalty-points" min="0" step="1" inputmode="numeric" style="width:112px;padding:4px 8px;border:1px solid #d2d2d7;border-radius:8px;font-size:13px;" aria-label="Số GAERU Xu muốn dùng"></div><p class="checkout-loyalty-note" data-loyalty-note role="status" hidden style="margin:0 0 6px;font-size:12px;color:#b45309;line-height:1.45;"></p></section>
-      <p class="summary-total"><span>Tổng cộng</span><strong data-checkout-total><span class="vnd-amount">${formatPrice(total)}</span> + phí giao hàng</strong></p>
-      <p class="prototype-note" data-checkout-shipping-help>Phí giao hàng tính sau khi chọn địa chỉ giao hàng và điều kiện áp dụng tại thời điểm đặt đơn.</p>
+      <p class="summary-total"><span>Tổng cộng</span><strong data-checkout-total><span class="vnd-amount">${formatPrice(total)}</span>${freeNationwide ? "" : " + phí giao hàng"}</strong></p>
+      <p class="prototype-note" data-checkout-shipping-help>${escapeHtml(shippingHelp)}</p>
     </aside>
 `;
 
@@ -1565,23 +1589,25 @@ async function renderCheckout() {
   let currentNetProductTotal = total;
   let syncPaymentHelp = () => {};
   const shippingHelpEl = root.querySelector("[data-checkout-shipping-help]");
+  const shippingNoticeEl = root.querySelector("[data-checkout-shipping-notice]");
   const updateShippingTotal = () => {
     const cityVal = String(form.elements.city.value || "").trim();
-    const fee = cityVal ? window.GAERUCheckout.shippingFee(shippingRates, cityVal) : undefined;
+    const waitingForAddress = !cityVal && !freeNationwide;
+    const fee = freeNationwide ? 0 : window.GAERUCheckout.shippingFee(shippingRates, cityVal);
     updateLoyaltyDiscount(fee);
     const netProductTotal = Math.max(0, total - bundleDiscount - voucherDiscount - loyaltyDiscount);
     currentCheckoutFee = fee;
     currentNetProductTotal = netProductTotal;
     const shipEl = root.querySelector("[data-checkout-shipping]");
     if (shipEl) {
-      if (!cityVal) shipEl.textContent = "Tính sau khi chọn địa chỉ";
+      if (waitingForAddress) shipEl.textContent = "Tính sau khi chọn địa chỉ";
       else if (fee === undefined) shipEl.textContent = "Chưa hỗ trợ tuyến này";
       else if (fee === 0) shipEl.textContent = "Miễn phí (0 ₫)";
       else shipEl.textContent = formatPrice(fee);
     }
     const checkoutTotalEl = root.querySelector("[data-checkout-total]");
     if (checkoutTotalEl) {
-      if (!cityVal) {
+      if (waitingForAddress) {
         checkoutTotalEl.innerHTML = `<span class="vnd-amount">${escapeHtml(formatPrice(netProductTotal))}</span> + phí giao hàng`;
       } else if (fee === undefined) {
         checkoutTotalEl.innerHTML = `Chưa hỗ trợ giao tới địa chỉ này`;
@@ -1590,10 +1616,19 @@ async function renderCheckout() {
       }
     }
     if (shippingHelpEl) {
-      if (!cityVal) shippingHelpEl.textContent = "Phí giao hàng tính sau khi chọn địa chỉ giao hàng và điều kiện áp dụng tại thời điểm đặt đơn.";
+      if (freeNationwide) shippingHelpEl.textContent = shippingHelp;
+      else if (waitingForAddress) shippingHelpEl.textContent = shippingHelp;
       else if (fee === undefined) shippingHelpEl.textContent = "Địa chỉ hiện chưa thuộc tuyến giao hàng đang phục vụ. Vui lòng chọn khu vực khác hoặc liên hệ GAERU.";
       else if (fee === 0) shippingHelpEl.textContent = "Áp dụng miễn phí giao hàng cho tuyến đã chọn.";
       else shippingHelpEl.textContent = "Phí giao hàng áp dụng cho tuyến đã chọn theo bảng phí của GAERU.";
+    }
+    if (shippingNoticeEl) {
+      const message = freeNationwide ? "Miễn phí giao hàng toàn quốc."
+        : waitingForAddress ? "Chọn tỉnh/thành phố và phường/xã để xem phí giao hàng."
+        : fee === undefined ? "Chưa hỗ trợ giao tới địa chỉ này."
+        : fee === 0 ? "Miễn phí giao hàng cho tuyến đã chọn."
+        : `Phí giao hàng cho tuyến đã chọn: ${formatPrice(fee)}.`;
+      shippingNoticeEl.textContent = " " + message;
     }
     syncPaymentHelp();
   };
@@ -1962,10 +1997,11 @@ function renderMiniCart() {
   cartHeading?.classList.remove("is-empty");
   root.innerHTML = rows.map(({ variantId, quantity, product, variant }) => `
     <article class="mini-cart-item">
-      <a class="mini-cart-image" href="/san-pham/${encodeURIComponent(product.slug)}"><img src="${escapeHtml(product.imageUrl)}" alt="" loading="lazy" decoding="async"></a>
+      <a class="mini-cart-image" href="/san-pham/${encodeURIComponent(product.slug)}">${variantThumbnailMarkup(product, variant, { width: 82, height: 82, alt: `${product.name} · ${variantDisplayLabel(variant)}` })}</a>
       <div class="mini-cart-info">
         <a class="mini-cart-name" href="/san-pham/${encodeURIComponent(product.slug)}">${escapeHtml(product.name)}</a>
         <span class="mini-cart-price">${escapeHtml(variantDisplayLabel(variant))} · ${formatPrice(variant.priceVnd)}</span>
+        ${variantOptionImageMarkup(product, variant)}
         <div class="mini-quantity" aria-label="Số lượng ${escapeHtml(product.name)}">
           <button type="button" data-mini-quantity="decrease" data-product="${escapeHtml(variantId)}" aria-label="Giảm số lượng ${escapeHtml(product.name)}" ${quantity <= 1 ? "disabled" : ""}>−</button>
           <span>${quantity}</span>
@@ -2122,7 +2158,7 @@ function bindGlobalControls() {
           <div class="qc-pill-list" role="group" aria-label="${escapeHtml(g.name)}">
             ${g.values.map((val) => {
               const anyInStock = activeVariants.some((v) => v.options?.[g.name] === val && Number(v.stockQuantity) > 0);
-              return `<button type="button" class="qc-pill-btn${anyInStock ? "" : " is-oos"}" data-qc-opt-group="${escapeHtml(g.name)}" data-qc-opt-value="${escapeHtml(val)}" aria-pressed="false">${escapeHtml(qcDisplayLabel(val))}</button>`;
+              return `<button type="button" class="qc-pill-btn${anyInStock ? "" : " is-oos"}" data-qc-opt-group="${escapeHtml(g.name)}" data-qc-opt-value="${escapeHtml(val)}" aria-pressed="false">${optionChoiceImageMarkup(product,g.name,val)}${escapeHtml(qcDisplayLabel(val))}</button>`;
             }).join("")}
           </div>
         </div>
@@ -2252,6 +2288,7 @@ function bindGlobalControls() {
 
             <div class="qc-options-section">
               ${optionsMarkup}
+              <div data-qc-option-images></div>
               <label class="visually-hidden">
                 Chọn phiên bản
                 <select data-quick-variant>
@@ -2370,6 +2407,8 @@ function bindGlobalControls() {
         : (minOrig === maxOrig ? formatPrice(minOrig) : `${formatPrice(minOrig)} – ${formatPrice(maxOrig)}`);
 
       if (picker) picker.value = isSelected ? v.id : "";
+      const optionImages = dialog.querySelector("[data-qc-option-images]");
+      if (optionImages) optionImages.innerHTML = isSelected ? variantOptionImageMarkup(product,v) : "";
 
       // Update main stage image & thumbnail highlight
       if (updateImage && stageImg) {

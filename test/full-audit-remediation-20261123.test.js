@@ -400,6 +400,7 @@ test('2026-11-24 Wave 9: Premium quick-add-to-cart modal renders images, prices,
     clearTimeout
   };
   vm.createContext(ctx);
+  require('./helpers/storefront-artwork.cjs')(ctx,commerceSrc);
   const bindStart = commerceSrc.indexOf('function bindGlobalControls(');
   const bindEnd = commerceSrc.indexOf('function updateSaleCountdowns()', bindStart);
   vm.runInContext(commerceSrc.slice(bindStart, bindEnd) + '\nbindGlobalControls();', ctx);

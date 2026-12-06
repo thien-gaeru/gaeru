@@ -14,6 +14,7 @@ function catalogContext() {
   vm.runInContext(shell.slice(shell.indexOf('const SHELL_SEARCH_CATEGORY_ALIASES'), shell.indexOf('let semanticSearchTimer;')), context);
   vm.runInContext(commerce.slice(0, commerce.indexOf('async function fetchCsrfToken')), context);
   vm.runInContext(commerce.slice(commerce.indexOf('function getPriceLabel('), commerce.indexOf('function renderHomeProducts(')), context);
+  vm.runInContext(commerce.slice(commerce.indexOf('function safeProductImage('), commerce.indexOf('async function loadAndRenderBundles(')), context);
   return context;
 }
 const catalog = [

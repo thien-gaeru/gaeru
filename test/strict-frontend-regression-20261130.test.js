@@ -69,6 +69,7 @@ function fixture(groupName, includeIndependent = false) {
     setTimeout: () => 0, clearTimeout() {}, location: { assign() {} }
   };
   vm.createContext(context);
+  require('./helpers/storefront-artwork.cjs')(context,source);
   vm.runInContext(source.slice(groupingStart, groupingEnd) + source.slice(bindStart, bindEnd) + '\nbindGlobalControls();', context);
   const click = element => element.dispatchEvent(new window.Event('click', { bubbles: true }));
   return { document, window, click, product, groupName, secondGroup, values, sizes,

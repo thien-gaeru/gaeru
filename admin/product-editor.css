@@ -597,3 +597,15 @@ body:has(dialog.gaeru-center-popup[open]) .gaeru-action-notices {
   }
 }
 #batch-album-input{flex:1 1 220px;min-width:0;min-height:42px;padding:8px 10px;border:1px dashed #cbd5e1;border-radius:10px;background:#fff;color:#1e293b;cursor:pointer}
+
+/* Photos are assigned independently to option values and complete variants. */
+.option-value-cell{display:flex;flex-direction:column;gap:10px;align-items:stretch;min-width:0;padding:12px;border:1px solid #d2d2d7;border-radius:12px;background:#fff}
+.option-value-input{display:flex;align-items:center;gap:6px;min-width:0}
+.option-value-input input{min-width:0;flex:1}
+.option-value-cell .option-value-input button{position:static;flex:0 0 36px;width:36px;height:36px}
+.choice-photo-editor{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-width:0}
+.choice-photo-editor label{flex:1 1 100%;font-size:12px;overflow-wrap:anywhere;min-width:0}
+.choice-photo-editor select{width:100%;min-width:0}
+.choice-photo-editor [data-choice-upload]{position:static;width:auto;height:auto;min-height:40px;padding:8px;font-size:12px}
+.choice-photo-editor .variant-thumb{width:52px;height:52px;object-fit:contain;margin:0}
+.option-tag-photo{display:block;width:36px;height:36px;object-fit:contain;margin-bottom:4px}

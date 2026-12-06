@@ -33,10 +33,10 @@ async function createMigratedPool(t) {
   return pool;
 }
 
-test('Phương án A & T07: checkout never displays 0 ₫ before address selection, distinguishes free / paid / unsupported routes, and T03 clamps GAERU Xu for online 1,000 ₫ floor', async () => {
+test('T07: checkout follows nationwide-free or regional admin rates and T03 preserves the online payment floor', async () => {
   const source = fs.readFileSync(path.join(root, 'commerce.js'), 'utf8').replace(/bindGlobalControls\(\);\s*initializeStore\(\);\s*$/, '');
 
-  async function mountCheckout({ shippingRates, paymentMethods = ['cod', 'momo'], loyaltyBalance = 50000, voucherDiscount = 0 }) {
+  async function mountCheckout({ shippingRates, paymentMethods = ['cod', 'momo'], loyaltyBalance = 50000, voucherDiscount = 0, shippingNote = 'Phí giao hàng được tính theo địa chỉ giao hàng và điều kiện áp dụng tại thời điểm đặt đơn.' }) {
     const { document, window } = parseHTML('<html><head></head><body><section id="checkout-content"></section></body></html>');
     const rootEl = document.querySelector('#checkout-content');
     const htmlProp = Object.getOwnPropertyDescriptor(window.Element.prototype, 'innerHTML');
@@ -74,7 +74,7 @@ test('Phương án A & T07: checkout never displays 0 ₫ before address selecti
       Event: window.Event,
       fetch: async (url) => {
         if (url === '/api/settings/public') {
-          return { ok: true, status: 200, json: async () => ({ ordersEnabled: true, shippingRates, shippingNote: 'Miễn phí vận chuyển toàn quốc', paymentMethods }) };
+          return { ok: true, status: 200, json: async () => ({ ordersEnabled: true, shippingRates, shippingNote, paymentMethods }) };
         }
         if (url === '/api/csrf') return { ok: true, status: 200, json: async () => ({ csrfToken: 'tok' }) };
         if (url === '/api/customer/loyalty') return { ok: true, status: 200, json: async () => ({ loyalty: { pointsBalance: loyaltyBalance } }) };
@@ -93,11 +93,13 @@ test('Phương án A & T07: checkout never displays 0 ₫ before address selecti
     return { document, window, rootEl, form: rootEl.querySelector('#checkout-form') };
   }
 
-  // Case 1: Live-like {"Toàn quốc": 0} — BEFORE selecting city, MUST NOT show 0 ₫ or promise nationwide freeship
+  // Nationwide zero is already definitive before the customer selects an address.
   const c1 = await mountCheckout({ shippingRates: { 'Toàn quốc': 0 }, paymentMethods: ['momo', 'cod'], loyaltyBalance: 50000, voucherDiscount: 80000 });
-  assert.equal(c1.rootEl.querySelector('[data-checkout-shipping]').textContent, 'Tính sau khi chọn địa chỉ');
-  assert.match(c1.rootEl.querySelector('[data-checkout-total]').textContent, /\+ phí giao hàng/);
-  assert.doesNotMatch(c1.rootEl.querySelector('[data-checkout-shipping-help]').textContent, /Miễn phí giao hàng toàn quốc/i);
+  assert.equal(c1.rootEl.querySelector('[data-checkout-shipping]').textContent, 'Miễn phí (0 ₫)');
+  assert.equal(c1.rootEl.querySelector('[data-checkout-total]').textContent.trim(), '100.000 ₫');
+  assert.match(c1.rootEl.querySelector('[data-checkout-shipping-help]').textContent, /Miễn phí giao hàng toàn quốc/i);
+  assert.doesNotMatch(c1.rootEl.querySelector('[data-checkout-shipping-help]').textContent, /tính theo địa chỉ/i);
+  assert.match(c1.rootEl.querySelector('[data-checkout-shipping-notice]').textContent, /Miễn phí giao hàng toàn quốc/i);
 
   // After selecting Ninh Bình -> confirmed free (0 ₫)
   c1.form.elements.city.value = 'Ninh Bình';
@@ -136,15 +138,34 @@ test('Phương án A & T07: checkout never displays 0 ₫ before address selecti
 
   // Case 2: Regional rates — unsupported route never falls back to 0 ₫
   const c2 = await mountCheckout({ shippingRates: { 'Hà Nội': 0, 'Đà Nẵng': 25000 } });
+  assert.equal(c2.rootEl.querySelector('[data-checkout-shipping]').textContent, 'Tính sau khi chọn địa chỉ');
+  assert.match(c2.rootEl.querySelector('[data-checkout-total]').textContent, /\+ phí giao hàng/);
+  assert.match(c2.rootEl.querySelector('[data-checkout-shipping-notice]').textContent, /Chọn tỉnh/);
   c2.form.elements.city.value = 'Đà Nẵng';
   c2.form.elements.city.dispatchEvent(new c2.window.Event('change', { bubbles: true }));
   assert.equal(c2.rootEl.querySelector('[data-checkout-shipping]').textContent, '25.000 ₫');
   assert.equal(c2.rootEl.querySelector('[data-checkout-total]').textContent.trim(), '125.000 ₫');
+  assert.match(c2.rootEl.querySelector('[data-checkout-shipping-notice]').textContent, /25.000/);
+
+  c2.form.elements.city.value = 'Hà Nội';
+  c2.form.elements.city.dispatchEvent(new c2.window.Event('change', { bubbles: true }));
+  assert.equal(c2.rootEl.querySelector('[data-checkout-shipping]').textContent, 'Miễn phí (0 ₫)');
+  assert.equal(c2.rootEl.querySelector('[data-checkout-total]').textContent.trim(), '100.000 ₫');
+  assert.match(c2.rootEl.querySelector('[data-checkout-shipping-notice]').textContent, /Miễn phí.*tuyến đã chọn/);
 
   c2.form.elements.city.value = 'Cà Mau';
   c2.form.elements.city.dispatchEvent(new c2.window.Event('change', { bubbles: true }));
   assert.equal(c2.rootEl.querySelector('[data-checkout-shipping]').textContent, 'Chưa hỗ trợ tuyến này');
   assert.match(c2.rootEl.querySelector('[data-checkout-total]').textContent, /Chưa hỗ trợ/);
+
+  // A paid regional override prevents a nationwide-free promise before selection.
+  const c3 = await mountCheckout({ shippingRates: { 'Toàn quốc': 0, 'Hà Nội': 30000 } });
+  assert.equal(c3.rootEl.querySelector('[data-checkout-shipping]').textContent, 'Tính sau khi chọn địa chỉ');
+  assert.doesNotMatch(c3.rootEl.querySelector('[data-checkout-shipping-notice]').textContent, /Miễn phí/);
+
+  const c4 = await mountCheckout({ shippingRates: { 'Toàn quốc': 0 }, shippingNote: 'Phí giao hàng được tính theo địa chỉ giao hàng và điều kiện áp dụng tại thời điểm đặt đơn. Gọi trước khi giao hàng.' });
+  assert.match(c4.rootEl.querySelector('[data-checkout-shipping-help]').textContent, /Gọi trước khi giao hàng/);
+  assert.doesNotMatch(c4.rootEl.querySelector('[data-checkout-shipping-help]').textContent, /tính theo địa chỉ/);
 });
 
 test('T10: Viettel Post and SPX waybill payloads explicitly include co-inspection flag and SKU summary', async () => {

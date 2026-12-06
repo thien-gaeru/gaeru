@@ -8,6 +8,25 @@
   for(const label of labels){const match=String(label).match(/(?:^|\s)([12])\s*(?:micro|mic)(?=\s|$|[-·])/iu);if(match)return {url:curated['gaeru-k9'],micCount:Number(match[1])};}
   return fallback;
  }
+ function orderImages(product,variant){
+  const artwork=variantImage(product,variant);
+  const main={url:artwork.micCount===1||artwork.micCount===2?artwork.url:(product.imageUrl||image(product)),micCount:artwork.micCount};
+  if(main.url==='/assets/brand/gaeru-logo.webp'&&variant?.imageUrl)main.url=variant.imageUrl;
+  const key=value=>String(value||'').replace(/^https?:\/\/(?:www\.)?gaeru\.com(?=\/)/i,'').replace(/^assets\//,'/assets/').split(/[?#]/)[0];
+  const seen=new Set([main.url,product.imageUrl].filter(Boolean).map(key)),selected=[];
+  const add=(url,details)=>{if(typeof url!=='string'||!url||seen.has(key(url)))return;seen.add(key(url));selected.push({url,...details});};
+  for(const g of product.optionGroups||[]){
+   const value=variant?.options?.[g.name];
+   const url=optionImage(product,g.name,value);
+   if(url)add(url,{kind:'option',group:g.name,value});
+  }
+  add(variant?.imageUrl,{kind:'variant'});
+  return {main,selected};
+ }
+ function optionImage(product,name,value){
+  const g=(product.optionGroups||[]).find(group=>group.name===name);
+  return g&&Array.isArray(g.values)&&g.values.includes(value)&&g.images&&Object.hasOwn(g.images,value)&&typeof g.images[value]==='string'?g.images[value]:'';
+ }
  const sizeFor=hero=>hero==='thumb'?'74px':(hero?'(max-width: 760px) calc(100vw - 40px), (max-width: 1120px) 640px, 900px':'(max-width: 760px) calc(100vw - 40px), (max-width: 1120px) 460px, 560px');
  function sourceSet(url,hero=false){const rows=variants[url];if(rows)return (hero==='thumb'?rows.slice(0,1):rows).map(v=>v.url+'?format=webp '+v.width+'w').join(', ')+(hero==='thumb'?'':', '+url+'?format=webp '+rows[0].sourceWidth+'w');if(/^\/assets\/products\/m3-description\/(?:1|2|3|4|6|7|8|9|10|11|12)\.webp$/.test(url))return [480,800].map(w=>url+'?w='+w+'&format=webp '+w+'w').join(', ')+', '+url+'?format=webp 842w';if(/^\/api\/catalog-images\/[0-9a-f-]{36}(?:\?v=[a-zA-Z0-9-]+)?$/.test(url))return (hero==='thumb'?[160]:[480,800,1200,1600]).map(w=>url+(url.includes('?')?'&':'?')+(w===160?'w=160&format=webp':'format=webp&w='+w)+' '+w+'w').join(', ');return '';}
  function avifSourceSet(url,hero=false){const rows=variants[url];if(rows)return [...(hero==='thumb'?rows.slice(0,1):rows).filter(v=>v.avifUrl).map(v=>v.avifUrl+' '+v.width+'w'),...(hero==='thumb'?[]:[url.replace(/\.webp$/i,'.avif')+' '+rows[0].sourceWidth+'w'])].join(', ');if(/^\/assets\/products\/m3-description\/(?:1|2|3|4|6|7|8|9|10|11|12)\.webp$/.test(url)){const base=url.slice(0,-5);return [480,800].map(w=>base+'-w'+w+'.avif '+w+'w').concat(base+'.avif 842w').join(', ');}if(/^\/api\/catalog-images\/[0-9a-f-]{36}(?:\?v=[a-zA-Z0-9-]+)?$/.test(url))return (hero==='thumb'?[160]:[480,800,1200,1600]).map(w=>url+(url.includes('?')?'&':'?')+(w===160?'w=160&format=avif':'format=avif&w='+w)+' '+w+'w').join(', ');if(/^\/assets\/(?:products|news|brand)\/[a-zA-Z0-9/_-]+\.webp$/i.test(url))return url.slice(0,-5)+'.avif';return '';}
@@ -19,5 +38,5 @@
  function sync(){if(motion.matches){index=0;paint();}const run=visible&&!paused&&!motion.matches&&!doc.hidden;if(!run&&timer!==null){win.clearInterval(timer);timer=null;}if(run&&timer===null)timer=win.setInterval(()=>{index=(index+1)%frames.length;paint();},4200);}
  const observer=win.IntersectionObserver?new win.IntersectionObserver(rows=>{visible=rows.some(r=>r.isIntersecting);sync();},{threshold:.15}):null;observer?.observe(root);button.addEventListener('click',()=>{paused=!paused;paint();sync();});doc.addEventListener('visibilitychange',sync);motion.addEventListener?.('change',sync);paint();return {destroy(){if(timer!==null)win.clearInterval(timer);observer?.disconnect();doc.removeEventListener('visibilitychange',sync);motion.removeEventListener?.('change',sync);delete root.dataset.mounted;}};
  }
- return {image,variantImage,mountStory,attributes,picture,updateImage};
+ return {image,variantImage,orderImages,optionImage,mountStory,attributes,picture,updateImage};
 });

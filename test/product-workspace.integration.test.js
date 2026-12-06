@@ -187,4 +187,41 @@ test('product workspace saves variant combinations atomically, protects history 
    assert.equal((await api(legacyPath)).data.product.description, revision);
  });
 
+ await t.test('option photos round-trip independently of gallery and stay private unless a matching variant is published',async()=>{
+  const photos=[];
+  for(const color of ['#f44336','#2196f3','#4caf50']){
+   const bytes=await require('sharp')({create:{width:20,height:20,channels:3,background:color}}).png().toBuffer();
+   const fd=new FormData();fd.append('image',new Blob([bytes],{type:'image/png'}),'option.png');
+   const result=await api('/api/gaeru_ceo/catalog-images','POST',fd);assert.equal(result.status,201);photos.push(result.data.imageUrl);
+  }
+  const [kit,connector,combo]=photos;
+  const payload={product:{...initial.product,slug:'option-photo-fixture',active:false},gallery:[url],groups:[
+   {name:'Bộ micro',values:['1 Micro'],images:{'1 Micro':kit}},
+   {name:'Chân cắm',values:['Type-C'],images:{'Type-C':connector}}
+  ],variants:[{...initial.variants[0],sku:'OPTION-PHOTO',options:{'Bộ micro':'1 Micro','Chân cắm':'Type-C'},imageUrl:combo}]};
+  let result=await api('/api/gaeru_ceo/product-workspace','POST',payload);assert.equal(result.status,201,JSON.stringify(result.data));let item=result.data;
+  assert.deepEqual(item.groups,payload.groups);assert.deepEqual(item.gallery,[url]);
+  for(const photo of photos)assert.equal((await api(photo)).status,404);
+  item.product.active=true;result=await api('/api/gaeru_ceo/product-workspace','POST',item);assert.equal(result.status,200,JSON.stringify(result.data));item=result.data;
+  for(const photo of photos)assert.equal((await api(photo)).status,200,photo);
+  const detail=(await api('/api/products/option-photo-fixture')).data.product;assert.deepEqual(detail.optionGroups,payload.groups);
+  const legacy=structuredClone(item);for(const g of legacy.groups)delete g.images;
+  result=await api('/api/gaeru_ceo/product-workspace','POST',legacy);assert.equal(result.status,200);item=result.data;assert.deepEqual(item.groups,payload.groups);
+  const invalid=structuredClone(item);invalid.groups[0].images.Unknown=kit;assert.equal((await api('/api/gaeru_ceo/product-workspace','POST',invalid)).status,400);
+  invalid.groups[0].images={'1 Micro':'javascript:alert(1)'};assert.equal((await api('/api/gaeru_ceo/product-workspace','POST',invalid)).status,400);
+  invalid.groups[0].images={'1 Micro':'/api/catalog-images/00000000-0000-4000-8000-000000000001'};assert.equal((await api('/api/gaeru_ceo/product-workspace','POST',invalid)).status,400);
+  assert.deepEqual((await api('/api/gaeru_ceo/product-workspace/'+item.id)).data.groups,item.groups);
+  item.groups[0].images={};result=await api('/api/gaeru_ceo/product-workspace','POST',item);assert.equal(result.status,200);item=result.data;
+  assert.equal((await api(kit)).status,404);assert.equal((await api(connector)).status,200);
+  item.groups[0].images={'1 Micro':kit};item.product.active=false;result=await api('/api/gaeru_ceo/product-workspace','POST',item);assert.equal(result.status,200);item=result.data;
+  for(const photo of photos)assert.equal((await api(photo+'?w=160&format=webp')).status,404);
+  item.product.active=true;result=await api('/api/gaeru_ceo/product-workspace','POST',item);assert.equal(result.status,200);item=result.data;
+  await pool.query('UPDATE product_variants SET active=false WHERE product_id=$1',[item.id]);require('../src/cache').flushAllCache();
+  for(const photo of photos)assert.equal((await api(photo)).status,404);
+  await pool.query('UPDATE product_variants SET active=true WHERE product_id=$1',[item.id]);require('../src/cache').flushAllCache();
+  assert.equal((await api(connector)).status,200);
+  const current=(await api('/api/gaeru_ceo/product-workspace/'+item.id)).data;
+  assert.equal((await api('/api/gaeru_ceo/products/'+item.id,'DELETE',{version:current.version,confirmation:'DELETE_PRODUCT'})).status,204);
+  for(const photo of photos)assert.equal((await api(photo)).status,404);
+ });
 });
