@@ -563,6 +563,7 @@ function normalizeShellSearchText(value) {
     .replace(/\bmicro[\s-]*usb\b/g, "microusb")
     .replace(/\b(?:usb|type)[\s-]*c\b/g, "usbc")
     .replace(/\busb[\s-]*a\b/g, "usba")
+    .replace(/\b3[\s.]*5\s*mm\b/g, "35mm")
     .replace(/\b(?:mic|microphone)\b/g, "micro")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
@@ -570,11 +571,55 @@ function normalizeShellSearchText(value) {
 
 // Search aliases describe verified connector labels and device port generations,
 // never treating a remote's charging port as a microphone receiver port.
-const shellSearchPortTokens = new Set(["usbc", "usba", "microusb", "lightning"]);
+const shellSearchPortTokens = new Set(["usbc", "usba", "microusb", "lightning", "35mm"]);
 function shellSearchSku(value) { return normalizeShellSearchText(value).replace(/\s/g, ""); }
 function isAdapterSearchProduct(product) {
   const label = normalizeShellSearchText([product?.slug, product?.name, product?.cardTitle].join(" "));
   return /\b(?:dau chuyen|adapter|bo chuyen)\b/.test(label);
+}
+function parseQueryMicCount(needle) {
+  const cleaned = String(needle || "").replace(/\biphone\s*(?:1[0-9]|[78]|x[rs]?|se)\b/g, " ");
+  const patterns = [
+    /\b(?:bo\s+)?([12])\s+micro\b/,
+    /\bmicro\s+([12])\s+bo\b/,
+    /\b([12])\s+bo\s+micro\b/,
+    /\bbo\s+micro\s+([12])\b/
+  ];
+  for (const rx of patterns) {
+    const m = rx.exec(cleaned);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+function extractExplicitVariantMicCount(variant, isMic) {
+  const text = normalizeShellSearchText([variant?.name, ...Object.values(variant?.options || {})].join(" "));
+  const fromText = parseQueryMicCount(text);
+  if (fromText !== null) return fromText;
+  if (isMic && variant?.sku) {
+    const skuMatch = /([12])m(?:$|[^a-z0-9])/i.exec(String(variant.sku).trim());
+    if (skuMatch) return Number(skuMatch[1]);
+  }
+  return null;
+}
+function inferProductDefaultMicCount(product, variants, isMic) {
+  if (!isMic) return null;
+  if (variants.some((v) => extractExplicitVariantMicCount(v, true) !== null)) return null;
+  const text = normalizeShellSearchText([product?.name, product?.cardTitle, product?.description, product?.desc, product?.cardSummary, product?.descriptor].join(" "));
+  const hasOne = /\b(?:bo\s+)?1\s+micro\b|\bmicro\s+1\s+bo\b|\b1\s+bo\s+micro\b/.test(text);
+  const hasTwo = /\b(?:bo\s+)?2\s+micro\b|\bmicro\s+2\s+bo\b|\b2\s+bo\s+micro\b/.test(text);
+  if (hasTwo && !hasOne) return 2;
+  if (hasOne && !hasTwo) return 1;
+  return null;
+}
+function collectSegmentPorts(segment, isAdapterSide) {
+  const ports = [];
+  if (!segment) return ports;
+  if (/\busbc\b/.test(segment)) ports.push("usbc");
+  if (/\blightning\b/.test(segment)) ports.push("lightning");
+  if (/\bmicrousb\b/.test(segment)) ports.push("microusb");
+  if (/\busba\b/.test(segment) || (isAdapterSide && /\busb\b/.test(segment))) ports.push("usba");
+  if (/\b35mm\b/.test(segment)) ports.push("35mm");
+  return ports;
 }
 function parseDevicePortIntent(needle) {
   if (!/\biphone\b/.test(needle)) return null;
@@ -602,11 +647,13 @@ function inspectProductConnectors(product) {
   const variants = (product?.variants || []).filter((variant) => variant.active !== false);
   const isAdapter = isAdapterSearchProduct(product);
   const isMic = product?.category === "audio" && !isAdapter;
+  const productDefaultMicCount = inferProductDefaultMicCount(product, variants, isMic);
   let hasNativeLightning = false;
   let hasAdapterLightning = false;
   let hasNativeUsbC = false;
   let hasAdapterUsbC = false;
   const portSegments = [];
+  const variantMetas = [];
   for (const variant of variants) {
     const options = Object.entries(variant.options || {});
     const connectorOptions = options
@@ -616,18 +663,34 @@ function inspectProductConnectors(product) {
     const audioName = product?.category === "audio" && !/\b(?:sac|remote)\b/.test(normVarName) ? variant.name : "";
     const connText = normalizeShellSearchText([audioName, ...connectorOptions].join(" "));
     if (connText) portSegments.push(connText);
-    const mentionsAdapter = /\b(?:chuyen|adapter|sang)\b/.test(connText);
-    if (connText.includes("lightning")) {
-      if (mentionsAdapter || isAdapter) hasAdapterLightning = true;
-      else hasNativeLightning = true;
-    }
-    if (connText.includes("usbc")) {
-      if (isAdapter) hasAdapterUsbC = true;
-      else if (!mentionsAdapter) hasNativeUsbC = true;
-    }
+    const splitParts = connText ? connText.split(/\b(?:chuyen|adapter|sang)\b/) : [""];
+    const nativeSegment = isAdapter ? "" : splitParts[0];
+    const adapterSegment = isAdapter ? connText : splitParts.slice(1).join(" ");
+    const nativePorts = collectSegmentPorts(nativeSegment, false);
+    const adapterPorts = collectSegmentPorts(adapterSegment, true);
+    if (nativePorts.includes("lightning")) hasNativeLightning = true;
+    if (adapterPorts.includes("lightning")) hasAdapterLightning = true;
+    if (nativePorts.includes("usbc")) hasNativeUsbC = true;
+    if (adapterPorts.includes("usbc")) hasAdapterUsbC = true;
+    const explicitMicCount = extractExplicitVariantMicCount(variant, isMic);
+    const micCount = explicitMicCount !== null ? explicitMicCount : productDefaultMicCount;
+    const inStock = (variant.stockQuantity !== undefined || variant.stock !== undefined)
+      ? Number(variant.stockQuantity ?? variant.stock) > 0
+      : (variant.inStock !== undefined ? Boolean(variant.inStock) : (product?.inStock !== false));
+    variantMetas.push({
+      variant,
+      sku: shellSearchSku(variant.sku || ""),
+      nativePorts,
+      adapterPorts,
+      micCount,
+      inStock,
+      portText: connText,
+      text: normalizeShellSearchText([variant.name, variant.sku, ...Object.values(variant.options || {})].join(" "))
+    });
   }
   return {
     variants,
+    variantMetas,
     isAdapter,
     isMic,
     hasNativeLightning,
@@ -636,6 +699,33 @@ function inspectProductConnectors(product) {
     hasAdapterUsbC,
     portText: portSegments.join(" ")
   };
+}
+function matchesRequiredVariant(vMeta, { exactSku = "", requiredPorts = [], requiredMicCount = null, allowAdapter = true, freeTokens = [], productHay = "" } = {}) {
+  if (exactSku && vMeta.sku !== exactSku) return false;
+  if (requiredMicCount !== null && vMeta.micCount !== requiredMicCount) return false;
+  for (const port of requiredPorts) {
+    const hasNative = vMeta.nativePorts.includes(port);
+    const hasAdapter = allowAdapter && vMeta.adapterPorts.includes(port);
+    if (!hasNative && !hasAdapter) return false;
+  }
+  if (freeTokens.length) {
+    const combined = `${productHay} ${vMeta.text}`;
+    if (!freeTokens.every((token) => combined.includes(token))) return false;
+  }
+  return true;
+}
+function compareVariantCompatibility(a, b, preferredPort) {
+  const rank = (m) => {
+    if (preferredPort === "lightning") return m.nativePorts.includes("lightning") ? 2 : m.adapterPorts.includes("lightning") ? 1 : 0;
+    if (preferredPort === "usbc") return m.nativePorts.includes("usbc") ? 2 : m.adapterPorts.includes("usbc") ? 1 : 0;
+    if (preferredPort === "both") {
+      if (m.nativePorts.includes("lightning") || m.nativePorts.includes("usbc")) return 2;
+      if (m.adapterPorts.includes("lightning") || m.adapterPorts.includes("usbc")) return 1;
+      return 0;
+    }
+    return 1;
+  };
+  return (rank(b) - rank(a)) || (Number(b.inStock) - Number(a.inStock));
 }
 function findExactSkuMatch(product, query) {
   const skuNeedle = shellSearchSku(query);
@@ -646,13 +736,27 @@ function findExactSkuMatch(product, query) {
 function inspectCatalogSearch(catalog, query) {
   const list = Array.isArray(catalog) ? catalog : [];
   const needle = normalizeShellSearchText(query);
-  if (!needle) return { products: list, accessories: [], guidance: "", deviceIntent: null, exactSkuBySlug: new Map(), variantNotesBySlug: new Map() };
+  if (!needle) {
+    return {
+      products: list,
+      accessories: [],
+      guidance: "",
+      deviceIntent: null,
+      exactSkuBySlug: new Map(),
+      variantNotesBySlug: new Map(),
+      matchedVariantsBySlug: new Map(),
+      bestVariantBySlug: new Map()
+    };
+  }
   const tokens = needle.split(" ");
   const skuNeedle = shellSearchSku(query);
   const deviceIntent = parseDevicePortIntent(needle);
   const asksForMic = tokens.includes("micro");
+  const requiredMicCount = parseQueryMicCount(needle);
   const exactSkuBySlug = new Map();
   const variantNotesBySlug = new Map();
+  const matchedVariantsBySlug = new Map();
+  const bestVariantBySlug = new Map();
 
   const nonDeviceTokens = deviceIntent
     ? tokens.filter((t) => !/^(?:iphone|14|15|16|17|18|19|13|12|11|10|x|xr|xs|se|8|7|pro|max|plus|mini|cho|dung|cua)$/.test(t))
@@ -665,58 +769,88 @@ function inspectCatalogSearch(catalog, query) {
   if (isAudioDeviceQuery) {
     const scoredMics = [];
     const accessories = [];
+    const explicitPorts = nonDeviceTokens.filter((t) => shellSearchPortTokens.has(t));
+    const requiredPorts = [...new Set([
+      ...(deviceIntent.preferredPort === "lightning" ? ["lightning"] : deviceIntent.preferredPort === "usbc" ? ["usbc"] : []),
+      ...explicitPorts
+    ])];
+    const freeTokens = nonDeviceTokens.filter((t) => {
+      if (shellSearchPortTokens.has(t)) return false;
+      if (requiredMicCount !== null && (t === "bo" || t === String(requiredMicCount) || t === "micro")) return false;
+      return true;
+    });
     list.forEach((product, order) => {
       const meta = inspectProductConnectors(product);
       const exactVar = findExactSkuMatch(product, query);
       if (exactVar) exactSkuBySlug.set(product.slug, exactVar);
-      const hay = normalizeShellSearchText([
+      const productHay = normalizeShellSearchText([
         product.name, product.cardTitle, product.slug, product.sku, product.description, product.desc,
         product.cardSummary, product.category, product.descriptor, ...(Array.isArray(product.tags) ? product.tags : []),
-        SHELL_SEARCH_CATEGORY_ALIASES[product.category] || "",
-        meta.variants.map((v) => [v.name, v.sku, ...Object.values(v.options || {})].join(" ")).join(" ")
+        SHELL_SEARCH_CATEGORY_ALIASES[product.category] || ""
       ].join(" "));
       if (meta.isAdapter) {
-        if ((deviceIntent.preferredPort === "lightning" || deviceIntent.preferredPort === "both") && meta.hasAdapterLightning) {
+        if (requiredMicCount === null && (deviceIntent.preferredPort === "lightning" || deviceIntent.preferredPort === "both") && meta.hasAdapterLightning && !freeTokens.some((t) => t !== "micro" && !productHay.includes(t))) {
           accessories.push(product);
         }
         return;
       }
-      if (!meta.isMic) return;
-      if (nonDeviceTokens.length && !nonDeviceTokens.every((token) => (shellSearchPortTokens.has(token) ? meta.portText : hay).includes(token))) {
-        return;
-      }
+      if (!meta.isMic || !meta.variantMetas.length) return;
+      const matchedMetas = meta.variantMetas
+        .filter((vMeta) => {
+          if (deviceIntent.preferredPort === "both") {
+            const hasIphonePort = vMeta.nativePorts.includes("lightning") || vMeta.nativePorts.includes("usbc") || vMeta.adapterPorts.includes("lightning");
+            if (!hasIphonePort) return false;
+          }
+          return matchesRequiredVariant(vMeta, {
+            requiredPorts,
+            requiredMicCount,
+            allowAdapter: deviceIntent.preferredPort !== "usbc",
+            freeTokens,
+            productHay
+          });
+        })
+        .sort((a, b) => compareVariantCompatibility(a, b, deviceIntent.preferredPort));
+      if (!matchedMetas.length) return;
+      matchedVariantsBySlug.set(product.slug, matchedMetas.map((m) => m.variant));
+      bestVariantBySlug.set(product.slug, matchedMetas[0].variant);
+      const hasNativeL = matchedMetas.some((m) => m.nativePorts.includes("lightning"));
+      const hasAdapterL = matchedMetas.some((m) => m.adapterPorts.includes("lightning"));
+      const hasNativeC = matchedMetas.some((m) => m.nativePorts.includes("usbc"));
+      const allOutOfStock = matchedMetas.every((m) => !m.inStock);
+      const stockSuffix = allOutOfStock ? " · Tạm hết hàng" : "";
       let score = 0;
       if (deviceIntent.preferredPort === "lightning") {
-        if (meta.hasNativeLightning) {
+        if (hasNativeL) {
           score = 300;
-          variantNotesBySlug.set(product.slug, "Ưu tiên: có đầu thu Lightning cắm trực tiếp (cũng có bộ Type-C kèm đầu chuyển)");
-        } else if (meta.hasAdapterLightning) {
+          variantNotesBySlug.set(product.slug, (hasAdapterL ? "Ưu tiên: có đầu thu Lightning cắm trực tiếp (cũng có bộ Type-C kèm đầu chuyển)" : "Ưu tiên: có đầu thu Lightning cắm trực tiếp") + stockSuffix);
+        } else if (hasAdapterL) {
           score = 150;
-          variantNotesBySlug.set(product.slug, "Lưu ý: cần chọn phiên bản kèm đầu chuyển Lightning (adapter)");
+          variantNotesBySlug.set(product.slug, "Lưu ý: cần chọn phiên bản kèm đầu chuyển Lightning (adapter)" + stockSuffix);
         } else {
           return;
         }
       } else if (deviceIntent.preferredPort === "usbc") {
-        if (meta.hasNativeUsbC) {
+        if (hasNativeC) {
           score = 300;
-          variantNotesBySlug.set(product.slug, "Đầu thu USB-C cắm trực tiếp cho iPhone 15+");
+          variantNotesBySlug.set(product.slug, "Đầu thu USB-C cắm trực tiếp cho iPhone 15+" + stockSuffix);
         } else {
           return;
         }
       } else {
-        if (meta.hasNativeLightning && meta.hasNativeUsbC) {
+        if (hasNativeL && hasNativeC) {
           score = 320;
-          variantNotesBySlug.set(product.slug, "Có cả phiên bản đầu thu Lightning (iPhone ≤ 14) và USB-C (iPhone 15+)");
-        } else if (meta.hasNativeUsbC) {
+          variantNotesBySlug.set(product.slug, "Có cả phiên bản đầu thu Lightning (iPhone ≤ 14) và USB-C (iPhone 15+)" + stockSuffix);
+        } else if (hasNativeC) {
           score = 220;
-          variantNotesBySlug.set(product.slug, meta.hasAdapterLightning ? "Đầu thu USB-C (iPhone 15+); bản kèm đầu chuyển dùng cho Lightning" : "Đầu thu USB-C cho iPhone 15+");
-        } else if (meta.hasNativeLightning) {
+          variantNotesBySlug.set(product.slug, (hasAdapterL ? "Đầu thu USB-C (iPhone 15+); bản kèm đầu chuyển dùng cho Lightning" : "Đầu thu USB-C cho iPhone 15+") + stockSuffix);
+        } else if (hasNativeL) {
           score = 210;
-          variantNotesBySlug.set(product.slug, "Đầu thu Lightning cho iPhone 14 trở xuống");
+          variantNotesBySlug.set(product.slug, "Đầu thu Lightning cho iPhone 14 trở xuống" + stockSuffix);
         } else {
           return;
         }
       }
+      if (allOutOfStock) score -= 20;
       scoredMics.push({ product, order, score });
     });
     scoredMics.sort((a, b) => b.score - a.score || a.order - b.order);
@@ -726,22 +860,63 @@ function inspectCatalogSearch(catalog, query) {
       guidance: deviceIntent.guidance,
       deviceIntent,
       exactSkuBySlug,
-      variantNotesBySlug
+      variantNotesBySlug,
+      matchedVariantsBySlug,
+      bestVariantBySlug
     };
   }
+
+  const requestedPorts = tokens.filter((token) => shellSearchPortTokens.has(token));
+  const hasHardVariantConstraint = requestedPorts.length > 0 || requiredMicCount !== null;
+  const freeConstraintTokens = tokens.filter((t) => {
+    if (shellSearchPortTokens.has(t)) return false;
+    if (requiredMicCount !== null && (t === "bo" || t === String(requiredMicCount) || t === "micro")) return false;
+    return true;
+  });
 
   const matched = list.map((product, order) => {
     const meta = inspectProductConnectors(product);
     const exactVar = findExactSkuMatch(product, query);
-    if (exactVar) exactSkuBySlug.set(product.slug, exactVar);
+    if (exactVar) {
+      exactSkuBySlug.set(product.slug, exactVar);
+      matchedVariantsBySlug.set(product.slug, [exactVar]);
+      bestVariantBySlug.set(product.slug, exactVar);
+    }
     const skuValues = [product.sku, ...meta.variants.map((variant) => variant.sku)];
     // The lightweight index exposes all SKUs in tags; older cached indexes
     // remain searchable until refreshed with variant metadata.
     const tags = Array.isArray(product.tags) ? product.tags : [];
     const exactSku = Boolean(exactVar) || [...skuValues, ...tags].some((value) => value && shellSearchSku(value) === skuNeedle);
-    const variantText = meta.variants.map((variant) => [variant.name, variant.sku, ...Object.values(variant.options || {})].join(" ")).join(" ");
-    const hay = normalizeShellSearchText([product.name, product.cardTitle, product.slug, product.sku, product.description, product.desc, product.cardSummary, product.category, product.descriptor, ...tags, SHELL_SEARCH_CATEGORY_ALIASES[product.category] || "", variantText].join(" "));
-    const matches = exactSku || tokens.every((token) => (shellSearchPortTokens.has(token) ? meta.portText : hay).includes(token));
+    const productHay = normalizeShellSearchText([product.name, product.cardTitle, product.slug, product.sku, product.description, product.desc, product.cardSummary, product.category, product.descriptor, ...tags, SHELL_SEARCH_CATEGORY_ALIASES[product.category] || ""].join(" "));
+    let matches = false;
+    if (exactSku) {
+      matches = true;
+    } else if (hasHardVariantConstraint) {
+      if (meta.variantMetas.length > 0) {
+        const matchedMetas = meta.variantMetas
+          .filter((vMeta) => matchesRequiredVariant(vMeta, {
+            requiredPorts: requestedPorts,
+            requiredMicCount,
+            allowAdapter: true,
+            freeTokens: freeConstraintTokens,
+            productHay
+          }))
+          .sort((a, b) => compareVariantCompatibility(a, b, requestedPorts[0] || ""));
+        if (matchedMetas.length > 0) {
+          matches = true;
+          matchedVariantsBySlug.set(product.slug, matchedMetas.map((m) => m.variant));
+          bestVariantBySlug.set(product.slug, matchedMetas[0].variant);
+        }
+      } else if (!requestedPorts.length && requiredMicCount !== null) {
+        // Without variant metadata, never assert port compatibility; only match unambiguous product-level mic kits
+        const inferred = inferProductDefaultMicCount(product, [], meta.isMic);
+        matches = inferred === requiredMicCount && freeConstraintTokens.every((token) => productHay.includes(token));
+      }
+    } else {
+      const variantText = meta.variants.map((variant) => [variant.name, variant.sku, ...Object.values(variant.options || {})].join(" ")).join(" ");
+      const hay = normalizeShellSearchText(`${productHay} ${variantText}`);
+      matches = tokens.every((token) => (shellSearchPortTokens.has(token) ? meta.portText : hay).includes(token));
+    }
     const title = normalizeShellSearchText(product.name);
     let score = exactSku ? 1000 : title === needle ? 200 : title.startsWith(needle) ? 100 : 0;
     if (asksForMic && !exactSku) {
@@ -758,7 +933,9 @@ function inspectCatalogSearch(catalog, query) {
     guidance: "",
     deviceIntent: null,
     exactSkuBySlug,
-    variantNotesBySlug
+    variantNotesBySlug,
+    matchedVariantsBySlug,
+    bestVariantBySlug
   };
 }
 function searchCatalogProducts(catalog, query) {
@@ -769,6 +946,7 @@ window.GAERUCatalogSearch = Object.freeze({
   search: searchCatalogProducts,
   inspect: inspectCatalogSearch,
   findExactSkuMatch,
+  parseMicCount: parseQueryMicCount,
   isAdapter: isAdapterSearchProduct,
   hasPortQuery: (query) => normalizeShellSearchText(query).split(" ").some((token) => shellSearchPortTokens.has(token)),
   hasDevicePortQuery: (query) => Boolean(parseDevicePortIntent(normalizeShellSearchText(query))),
@@ -876,21 +1054,28 @@ searchInput?.addEventListener("input", () => {
     }
     const inspection = inspectShellSearch(query);
     const matches = inspection.products.slice(0, 4);
+    const loadedCatalog = window.GAERUStore?.products;
+    const searchCatalog = loadedCatalog?.length ? loadedCatalog : (edgeSearchIndex || []);
+    const structuredQuery =
+      window.GAERUCatalogSearch.hasPortQuery(query) ||
+      window.GAERUCatalogSearch.hasDevicePortQuery(query) ||
+      window.GAERUCatalogSearch.hasExactSku(searchCatalog, query);
+    const hasResults = matches.length > 0 || inspection.accessories.length > 0;
+    const shouldSemantic = query.length >= 4 && matches.length < 2 && !structuredQuery;
+    const noResultsMarkup = '<p class="search-no-results">Không tìm thấy sản phẩm phù hợp. Thử “micro” hoặc “gimbal”.</p>';
+
     searchQuicklinks.hidden = true;
-    if (matches.length > 0 || inspection.accessories.length > 0) {
+    if (hasResults) {
       searchResults.innerHTML = renderSearchResultRows(matches, [], false, inspection);
-    } else if (query.length < 4) {
-      searchResults.innerHTML = '<p class="search-no-results">Không tìm thấy sản phẩm phù hợp. Thử “micro” hoặc “gimbal”.</p>';
-      return;
-    } else {
+    } else if (shouldSemantic) {
       searchResults.innerHTML = '<p class="search-no-results">Đang tìm gợi ý thông minh GAERU AI…</p>';
+    } else {
+      searchResults.innerHTML = noResultsMarkup;
     }
 
     // Tier 3.1: Semantic storefront search rescue for natural-language queries or sparse lexical hits
-    const loadedCatalog = window.GAERUStore?.products;
-    const searchCatalog = loadedCatalog?.length ? loadedCatalog : edgeSearchIndex || [];
-    const structuredQuery = window.GAERUCatalogSearch.hasPortQuery(query) || window.GAERUCatalogSearch.hasDevicePortQuery(query) || window.GAERUCatalogSearch.hasExactSku(searchCatalog, query);
-    if (query.length >= 4 && matches.length < 2 && !structuredQuery) {
+    if (!shouldSemantic) return;
+    if (shouldSemantic) {
       semanticSearchTimer = window.setTimeout(() => {
         if (searchInput.value.trim() !== query) return;
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -902,7 +1087,7 @@ searchInput?.addEventListener("input", () => {
           shellSemanticSearchRequest = null;
           clearTimeout(request.deadline);
           // Existing lexical links remain usable, including keyboard focus.
-          if (matches.length === 0) {
+          if (!hasResults) {
             searchResults.innerHTML = '<p class="search-no-results">Chưa thể tải gợi ý tìm kiếm. Vui lòng thử lại hoặc chọn liên kết mua sắm bên dưới.</p><a class="search-result" href="/cua-hang">Mua sắm trực tuyến</a>';
           }
         };
@@ -933,10 +1118,10 @@ searchInput?.addEventListener("input", () => {
               }
             }
             const articles = Array.isArray(data.articles) ? data.articles : [];
-            if (mergedProducts.length > 0 || articles.length > 0) {
-              searchResults.innerHTML = renderSearchResultRows(mergedProducts, articles, matches.length === 0 && Boolean(data.semantic));
-            } else if (matches.length === 0) {
-              searchResults.innerHTML = '<p class="search-no-results">Không tìm thấy sản phẩm phù hợp. Thử “micro” hoặc “gimbal”.</p>';
+            if (mergedProducts.length > 0 || inspection.accessories.length > 0 || articles.length > 0) {
+              searchResults.innerHTML = renderSearchResultRows(mergedProducts, articles, matches.length === 0 && Boolean(data.semantic), inspection);
+            } else if (!hasResults) {
+              searchResults.innerHTML = noResultsMarkup;
             }
           })
           .catch(showFailure)

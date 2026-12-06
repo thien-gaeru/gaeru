@@ -688,7 +688,12 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           name: p.name,
           slug: p.slug,
           sku: p.variants?.[0]?.sku || p.sku || '',
-          variants: (p.variants || []).filter(v => v.active).map(v => ({ name: v.name, sku: v.sku, options: v.options })),
+          variants: (p.variants || []).filter(v => v.active).map(v => ({
+            name: v.name,
+            sku: v.sku,
+            options: v.options,
+            inStock: Number(v.stockQuantity ?? v.stock ?? 0) > 0
+          })),
           desc: p.cardSummary || p.descriptor || p.description || '',
           price: p.variants?.[0]?.priceVnd || p.priceVnd || 0,
           originalPrice: p.variants?.[0]?.originalPriceVnd || p.originalPriceVnd || 0,
@@ -774,8 +779,46 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         newsVecs = nv;
       }
 
+      const normRawQ = normalizeVi(rawQ)
+        .replace(/\bmicro[\s-]*usb\b/g, 'microusb')
+        .replace(/\b(?:usb|type)[\s-]*c\b/g, 'usbc')
+        .replace(/\busb[\s-]*a\b/g, 'usba')
+        .replace(/\b3[\s.]*5\s*mm\b/g, '35mm')
+        .replace(/\b(?:mic|microphone)\b/g, 'micro');
+      const cleanedForMic = normRawQ.replace(/\biphone\s*(?:1[0-9]|[78]|x[rs]?|se)\b/g, ' ');
+      const micCountMatch = /\b(?:bo\s+)?([12])\s+micro\b|\bmicro\s+([12])\s+bo\b|\b([12])\s+bo\s+micro\b|\bbo\s+micro\s+([12])\b/.exec(cleanedForMic);
+      const requiredMicCount = micCountMatch ? Number(micCountMatch[1] || micCountMatch[2] || micCountMatch[3] || micCountMatch[4]) : null;
+      const isIphoneQuery = /\biphone\b/.test(normRawQ);
+      const isIphone15Plus = /\biphone\s*(?:15|16|17|18|19)\b/.test(normRawQ);
+      const isIphoneLightning = /\biphone\s*(?:14|13|12|11|x|xr|xs|se|8|7)\b/.test(normRawQ);
+      const asksForMic = /\bmicro\b/.test(normRawQ);
+      const queryPorts = ['usbc', 'lightning', 'microusb', 'usba', '35mm'].filter(tok => new RegExp(`\\b${tok}\\b`).test(normRawQ));
+      if (isIphone15Plus && !queryPorts.includes('usbc')) queryPorts.push('usbc');
+      if (isIphoneLightning && !queryPorts.includes('lightning')) queryPorts.push('lightning');
+
+      const extractSemVariantMic = (v, isMicProd, fallbackMic) => {
+        const vt = normalizeVi(`${v.name || ''} ${Object.values(v.options || {}).join(' ')}`).replace(/\b(?:mic|microphone)\b/g, 'micro');
+        const m = /\b(?:bo\s+)?([12])\s+micro\b|\bmicro\s+([12])\s+bo\b|\b([12])\s+bo\s+micro\b/.exec(vt);
+        if (m) return Number(m[1] || m[2] || m[3]);
+        if (isMicProd && v.sku) {
+          const sm = /([12])m(?:$|[^a-z0-9])/i.exec(String(v.sku).trim());
+          if (sm) return Number(sm[1]);
+        }
+        return fallbackMic;
+      };
+      const collectSemPorts = (seg, isAdapterSide) => {
+        const out = [];
+        if (/\busbc\b/.test(seg)) out.push('usbc');
+        if (/\blightning\b/.test(seg)) out.push('lightning');
+        if (/\bmicrousb\b/.test(seg)) out.push('microusb');
+        if (/\busba\b/.test(seg) || (isAdapterSide && /\busb\b/.test(seg))) out.push('usba');
+        if (/\b35mm\b/.test(seg)) out.push('35mm');
+        return out;
+      };
+
       const scoredProducts = (catalog || []).map(p => {
         const isAdapter = /\b(?:dau[\s-]*chuyen|adapter|bo[\s-]*chuyen)\b/i.test(`${p.slug || ''} ${normalizeVi(p.name || '')}`);
+        const isMic = p.category === 'audio' && !isAdapter;
         const variants = (p.variants || []).filter(v => v && v.active !== false);
         const variantConnText = normalizeVi(variants.map(v => `${v.name || ''} ${Object.values(v.options || {}).join(' ')}`).join(' '));
         const hay = `${p.name || ''} ${p.slug || ''} ${p.category || ''} ${p.descriptor || ''} ${p.cardSummary || ''} ${(CATEGORY_SEARCH_KEYWORDS[p.category] || []).join(' ')} ${variantConnText}`;
@@ -783,34 +826,70 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         const pVec = prodVecs.get(String(p.slug));
         const sem = (qVec && pVec) ? Math.max(0, cosineSimilarity(qVec, pVec)) : 0;
         let score = (sem >= 0.24) ? (lex * 0.55 + sem * 0.85) : lex;
-        const normRawQ = normalizeVi(rawQ);
-        const isIphoneQuery = /\biphone\b/.test(normRawQ);
-        const asksForMic = /\b(?:mic|micro|microphone)\b/.test(normRawQ);
         if (asksForMic) {
-          if (p.category === 'audio' && !isAdapter) score += 0.25;
+          if (isMic) score += 0.25;
           else if (isAdapter) score -= 0.35;
         }
-        if (isIphoneQuery && asksForMic && !(p.category === 'audio' && !isAdapter)) {
+        const anyExplicitMic = variants.some(v => extractSemVariantMic(v, isMic, null) !== null);
+        let fallbackMic = null;
+        if (isMic && !anyExplicitMic) {
+          const pNorm = normalizeVi(`${p.name || ''} ${p.description || ''} ${p.cardSummary || ''} ${p.descriptor || ''}`).replace(/\b(?:mic|microphone)\b/g, 'micro');
+          const has1 = /\b(?:bo\s+)?1\s+micro\b|\bmicro\s+1\s+bo\b/.test(pNorm);
+          const has2 = /\b(?:bo\s+)?2\s+micro\b|\bmicro\s+2\s+bo\b/.test(pNorm);
+          if (has2 && !has1) fallbackMic = 2;
+          else if (has1 && !has2) fallbackMic = 1;
+        }
+        const variantMetas = variants.map(v => {
+          const connOpts = Object.entries(v.options || {})
+            .filter(([k]) => /\b(?:cong|chan|phan loai)\b/.test(normalizeVi(k)))
+            .map(([, val]) => val);
+          const vNormName = normalizeVi(v.name || '');
+          const audioName = p.category === 'audio' && !/\b(?:sac|remote)\b/.test(vNormName) ? (v.name || '') : '';
+          const connText = normalizeVi(`${audioName} ${connOpts.join(' ')}`)
+            .replace(/\bmicro[\s-]*usb\b/g, 'microusb')
+            .replace(/\b(?:usb|type)[\s-]*c\b/g, 'usbc')
+            .replace(/\busb[\s-]*a\b/g, 'usba')
+            .replace(/\b3[\s.]*5\s*mm\b/g, '35mm');
+          const parts = connText ? connText.split(/\b(?:chuyen|adapter|sang)\b/) : [''];
+          const nativePorts = isAdapter ? [] : collectSemPorts(parts[0], false);
+          const adapterPorts = collectSemPorts(isAdapter ? connText : parts.slice(1).join(' '), true);
+          return {
+            nativePorts,
+            adapterPorts,
+            micCount: extractSemVariantMic(v, isMic, fallbackMic)
+          };
+        });
+        const matchesHardOnSameVariant = (vMeta, allowAdapterForPort = true) => {
+          if (requiredMicCount !== null && vMeta.micCount !== requiredMicCount) return false;
+          for (const port of queryPorts) {
+            const ok = vMeta.nativePorts.includes(port) || (allowAdapterForPort && vMeta.adapterPorts.includes(port));
+            if (!ok) return false;
+          }
+          return true;
+        };
+        if (isIphoneQuery && asksForMic && !isMic) {
           score = 0;
-        } else if (isIphoneQuery && p.category === 'audio' && !isAdapter) {
-          const isIphone15Plus = /\biphone\s*(?:15|16|17|18|19)\b/.test(normRawQ);
-          const isIphoneLightning = /\biphone\s*(?:14|13|12|11|x|xr|xs|se|8|7)\b/.test(normRawQ);
-          const hasNativeLightning = variants.some(v => {
-            const t = normalizeVi(`${v.name || ''} ${Object.values(v.options || {}).join(' ')}`);
-            return t.includes('lightning') && !/\b(?:chuyen|adapter|sang)\b/.test(t);
+        } else if (isIphoneQuery && isMic) {
+          const matchedVars = variantMetas.filter(m => {
+            if (!isIphone15Plus && !isIphoneLightning) {
+              if (!m.nativePorts.includes('lightning') && !m.nativePorts.includes('usbc') && !m.adapterPorts.includes('lightning')) return false;
+            }
+            return matchesHardOnSameVariant(m, !isIphone15Plus);
           });
-          const hasAdapterLightning = variants.some(v => {
-            const t = normalizeVi(`${v.name || ''} ${Object.values(v.options || {}).join(' ')}`);
-            return t.includes('lightning') && /\b(?:chuyen|adapter|sang)\b/.test(t);
-          });
-          const hasNativeUsbC = variants.some(v => {
-            const t = normalizeVi(`${v.name || ''} ${Object.values(v.options || {}).join(' ')}`);
-            return /\b(?:type[\s-]*c|usb[\s-]*c)\b/.test(t) && !/\b(?:chuyen|adapter|sang|sac|remote)\b/.test(t);
-          });
-          if (isIphone15Plus) score = hasNativeUsbC ? Math.max(score, 0.9) : 0;
-          else if (isIphoneLightning) score = hasNativeLightning ? Math.max(score, 0.95) : hasAdapterLightning ? Math.max(score, 0.65) : 0;
-          else if (hasNativeLightning && hasNativeUsbC) score = Math.max(score, 0.95);
-          else if (hasNativeUsbC || hasNativeLightning) score = Math.max(score, 0.75);
+          if (!matchedVars.length) {
+            score = 0;
+          } else {
+            const hasNativeL = matchedVars.some(m => m.nativePorts.includes('lightning'));
+            const hasAdapterL = matchedVars.some(m => m.adapterPorts.includes('lightning'));
+            const hasNativeC = matchedVars.some(m => m.nativePorts.includes('usbc'));
+            if (isIphone15Plus) score = hasNativeC ? Math.max(score, 0.9) : 0;
+            else if (isIphoneLightning) score = hasNativeL ? Math.max(score, 0.95) : hasAdapterL ? Math.max(score, 0.65) : 0;
+            else if (hasNativeL && hasNativeC) score = Math.max(score, 0.95);
+            else if (hasNativeC || hasNativeL) score = Math.max(score, 0.75);
+          }
+        } else if (queryPorts.length > 0 || requiredMicCount !== null) {
+          const matchedVars = variantMetas.filter(m => matchesHardOnSameVariant(m, true));
+          if (!matchedVars.length) score = 0;
         }
         return { p, lex, sem, score };
       }).filter(x => x.score >= 0.20 && (x.lex >= 0.20 || x.sem >= 0.28 || x.score >= 0.65))
