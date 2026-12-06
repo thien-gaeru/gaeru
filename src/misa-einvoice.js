@@ -187,6 +187,7 @@ async function retryPendingInvoices(pool, config = {}, { fetcher, limit = 50 } =
         `SELECT o.id AS "orderId", 0 AS attempts, o.order_number AS "orderNumber"
          FROM orders o
          WHERE o.status = 'completed' AND o.payment_status = 'paid'
+           AND COALESCE(o.is_test, false) = false
            AND o.return_completed_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM misa_einvoices m WHERE m.order_id = o.id)
            AND NOT EXISTS (SELECT 1 FROM misa_einvoice_retry_queue q WHERE q.order_id = o.id)

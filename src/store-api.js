@@ -1493,12 +1493,6 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       if (!parsed.success) {
         return res.status(400).json({ error: "Thông tin đặt hàng chưa hợp lệ.", details: parsed.error.issues });
       }
-      if (req.paymentChannels && !req.paymentChannels.methods.includes(parsed.data.paymentMethod)) {
-        return res.status(503).json({ error: "Phương thức thanh toán đã chọn hiện chưa khả dụng." });
-      }
-      if (!req.paymentChannels && ["bank_transfer", "momo"].includes(parsed.data.paymentMethod)) {
-        return res.status(503).json({ error: "Kênh thanh toán chưa được cấu hình trên máy chủ." });
-      }
 
       const runtimeEnv = config?.NODE_ENV || process.env.NODE_ENV;
       const isTestAllowed = runtimeEnv !== "production" && config?.ALLOW_TEST_ORDERS !== false && Boolean(
@@ -1510,6 +1504,25 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         return res.status(403).json({ error: "Chế độ đơn TEST chỉ khả dụng trên môi trường staging/kiểm thử." });
       }
       const isTestOrder = parsed.data.isTest === true && isTestAllowed;
+      if (isTestOrder) {
+        if (parsed.data.paymentMethod !== "cod") {
+          return res.status(409).json({
+            error: "Chế độ đơn TEST chỉ hỗ trợ phương thức COD mô phỏng; không cho phép gọi cổng thanh toán trực tuyến hoặc tạo lệnh chuyển khoản thật."
+          });
+        }
+        if (parsed.data.voucherCode || Number(parsed.data.loyaltyPointsToRedeem || 0) > 0) {
+          return res.status(409).json({
+            error: "Đơn TEST không được tiêu thụ voucher hoặc GAERU Xu thật của khách hàng."
+          });
+        }
+      }
+
+      if (req.paymentChannels && !req.paymentChannels.methods.includes(parsed.data.paymentMethod)) {
+        return res.status(503).json({ error: "Phương thức thanh toán đã chọn hiện chưa khả dụng." });
+      }
+      if (!req.paymentChannels && ["bank_transfer", "momo"].includes(parsed.data.paymentMethod)) {
+        return res.status(503).json({ error: "Kênh thanh toán chưa được cấu hình trên máy chủ." });
+      }
       const buildShippingQuoteSnapshot = (calcObj) => ({
         routeCity: parsed.data.customer.city,
         routeAddress: parsed.data.customer.address,
@@ -2104,7 +2117,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
 
           const orderPrefix = isTestOrder ? "TEST" : "GR";
           const orderNumber = `${orderPrefix}-${vietnamYyyyMmDd()}-${require("node:crypto").randomBytes(5).toString("hex").toUpperCase()}`;
-          const preEnrolledLocal = checkoutAccounts
+          const preEnrolledLocal = (checkoutAccounts && !isTestOrder)
             ? await require("./checkout-account").prepareCustomer(client, parsed.data.customer, calc.activeCustomerId)
             : null;
           const inserted = await client.query(
@@ -2130,7 +2143,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             );
             createdOrder.shippingCarrierName = calc.shippingSelection.name;
           }
-          if (calc.promotion) {
+          if (calc.promotion && !isTestOrder) {
             await require("./marketing").redeem(client, calc.promotion, calc.activeCustomerId, createdOrder.id);
             createdOrder.discountVnd = calc.promotion.discountVnd;
             createdOrder.voucherCode = calc.promotion.voucher.code;
@@ -2140,12 +2153,14 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             createdOrder.discountVnd = (createdOrder.discountVnd || 0) + calc.bundleDiscountVnd;
             createdOrder.bundleDiscountVnd = calc.bundleDiscountVnd;
           }
-          await tryMarkCartRecovered(client, {
-            orderId: createdOrder.id,
-            email: parsed.data.customer.email,
-            customerId: calc.activeCustomerId
-          });
-          if (calc.activeCustomerId) {
+          if (!isTestOrder) {
+            await tryMarkCartRecovered(client, {
+              orderId: createdOrder.id,
+              email: parsed.data.customer.email,
+              customerId: calc.activeCustomerId
+            });
+          }
+          if (calc.activeCustomerId && !isTestOrder) {
             if (calc.effectivePointsToRedeem > 0) {
               const { redeemPoints } = require("./loyalty-api");
               const redemption = await redeemPoints(client, {
@@ -2163,7 +2178,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               }
             }
           }
-          if (checkoutAccounts) {
+          if (checkoutAccounts && !isTestOrder) {
             await require("./checkout-account").enroll(client, createdOrder, parsed.data.customer, calc.activeCustomerId, preEnrolledLocal);
           }
 
@@ -2209,7 +2224,9 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             });
           }
 
-          await consumeCustomerCart(client,calc.activeCustomerId,calc.prepared,parsed.data.cartSource);
+          if (!isTestOrder) {
+            await consumeCustomerCart(client,calc.activeCustomerId,calc.prepared,parsed.data.cartSource);
+          }
 
           await audit(client, {
             actor: { username: "customer", source: "customer" },
@@ -2236,36 +2253,40 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       }
 
       const createdOrderId = order?.order?.id || order?.id;
-      invalidateTags(['orders', ...(createdOrderId ? [`order:${createdOrderId}`] : []), 'stock']);
-      try {
-        const { publishAdminEvent } = require('./realtime-sse');
-        publishAdminEvent('order:new', {
-          orderId: order?.order?.id,
-          orderNumber: order?.order?.orderNumber,
-          totalVnd: order?.order?.totalVnd,
-          customerName: order?.order?.customerName || parsed.data.customer.name
-        });
-        publishAdminEvent('notification:refresh', {});
-      } catch (_) {}
+      invalidateTags(['orders', ...(createdOrderId ? [`order:${createdOrderId}`] : []), ...(!isTestOrder ? ['stock'] : [])]);
+      if (!isTestOrder) {
+        try {
+          const { publishAdminEvent } = require('./realtime-sse');
+          publishAdminEvent('order:new', {
+            orderId: order?.order?.id,
+            orderNumber: order?.order?.orderNumber,
+            totalVnd: order?.order?.totalVnd,
+            customerName: order?.order?.customerName || parsed.data.customer.name
+          });
+          publishAdminEvent('notification:refresh', {});
+        } catch (_) {}
+      }
       if (req.session) {
         req.session.placedOrders = Array.isArray(req.session.placedOrders)
           ? [...new Set([...req.session.placedOrders, order.order.orderNumber])]
           : [order.order.orderNumber];
       }
       const responsePayload = checkoutResponse(order);
-      try {
-        const o = order?.order || {};
-        const totalText = Number.isFinite(Number(o.totalVnd))
-          ? `${new Intl.NumberFormat('vi-VN').format(Number(o.totalVnd))} ₫`
-          : '';
-        require('./admin-notifications').notifyAdminPushBackground(pool, config || {}, {
-          requiredPermissions: ['orders.read'],
-          title: `🛒 Đơn hàng mới ${o.orderNumber || ''}`.trim(),
-          body: [o.customerName, totalText].filter(Boolean).join(' · ') || 'Có đơn hàng mới cần xác nhận.',
-          target: 'orders',
-          tag: o.id ? `order:${o.id}` : 'gaeru-order-new'
-        });
-      } catch (_) {}
+      if (!isTestOrder) {
+        try {
+          const o = order?.order || {};
+          const totalText = Number.isFinite(Number(o.totalVnd))
+            ? `${new Intl.NumberFormat('vi-VN').format(Number(o.totalVnd))} ₫`
+            : '';
+          require('./admin-notifications').notifyAdminPushBackground(pool, config || {}, {
+            requiredPermissions: ['orders.read'],
+            title: `🛒 Đơn hàng mới ${o.orderNumber || ''}`.trim(),
+            body: [o.customerName, totalText].filter(Boolean).join(' · ') || 'Có đơn hàng mới cần xác nhận.',
+            target: 'orders',
+            tag: o.id ? `order:${o.id}` : 'gaeru-order-new'
+          });
+        } catch (_) {}
+      }
 
       res.status(201).json(responsePayload);
     } catch (error) {

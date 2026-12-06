@@ -387,3 +387,144 @@ test('ORD-03: deterministic concurrency barrier blocks test-flag while waybill a
   assert.equal(unknownRes.status, 409, JSON.stringify(unknownJson));
   assert.match(unknownJson.error || '', /đang tạo hoặc chờ đối soát vận đơn/i);
 });
+
+test('ORD-02: fail-closed TEST isolation blocks online payment, voucher, Xu, cart/customer mutation, and gateway reconciliation', async (t) => {
+  const pool = await createSerializedPool(t);
+  const { reconcilePrepaidOrder } = require('../src/payment-channels');
+  const wh = (await pool.query("SELECT id FROM warehouses WHERE code='MAIN' LIMIT 1")).rows[0]
+    || (await pool.query("INSERT INTO warehouses(code,name,active) VALUES('MAIN','Kho chính',true) RETURNING id")).rows[0];
+  await pool.query("INSERT INTO store_settings(setting_key, setting_value) VALUES('orders_enabled','true'::jsonb),('shipping_rates','{\"Toàn quốc\":0}'::jsonb),('payment_methods','[\"cod\",\"bank_transfer\",\"momo\"]'::jsonb) ON CONFLICT (setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value");
+
+  const prod = (await pool.query("INSERT INTO products(slug,name,category,active) VALUES('gaeru-m3','GAERU M3','audio',true) RETURNING id")).rows[0];
+  const variant = (await pool.query("INSERT INTO product_variants(product_id,sku,name,price_vnd,stock_quantity,active) VALUES($1,'M3-01','Chân Type C',590000,10,true) RETURNING id", [prod.id])).rows[0];
+  await pool.query("INSERT INTO warehouse_stock(warehouse_id,variant_id,quantity) VALUES($1,$2,10)", [wh.id, variant.id]);
+
+  // Seed customer with loyalty points, saved cart item, and abandoned cart
+  const custPass = 'Cust-ord02-2026!';
+  const cust = (await pool.query(
+    "INSERT INTO customers(email,full_name,phone,password_hash,active,email_verified_at) VALUES('ord02-cust@example.test','Khách ORD02','0908889999',$1,true,now()) RETURNING id",
+    [bcrypt.hashSync(custPass, 4)]
+  )).rows[0];
+  await pool.query("INSERT INTO customer_loyalty(customer_id, points_balance) VALUES($1, 50000) ON CONFLICT (customer_id) DO UPDATE SET points_balance=50000", [cust.id]);
+  await pool.query("INSERT INTO customer_cart_items(customer_id, variant_id, quantity) VALUES($1, $2, 1)", [cust.id, variant.id]);
+  await pool.query(
+    "INSERT INTO abandoned_carts(email, customer_id, items, subtotal_vnd, recovery_token, recovery_token_hash) VALUES('ord02-cust@example.test', $1, $2::jsonb, 590000, 'tok-ord02-abandoned', 'hash-ord02-abandoned')",
+    [cust.id, JSON.stringify([{ variantId: variant.id, quantity: 1 }])]
+  );
+  await pool.query(
+    "INSERT INTO marketing_vouchers(code, title, kind, amount, min_spend_vnd, starts_at, ends_at, total_limit, active) VALUES('ORD02SAVE', 'Test Voucher', 'fixed', 50000, 100000, now() - interval '1 day', now() + interval '7 days', 5, true)"
+  );
+
+  let gatewayFetchCalls = 0;
+  const stageConfig = {
+    NODE_ENV: 'test',
+    ALLOW_TEST_ORDERS: true,
+    STORE_ORDERS_ENABLED: true,
+    SESSION_SECRET: 'ord02-session-secret-at-least-32-chars',
+    PUBLIC_BASE_URL: 'https://gaeru.example'
+  };
+  const app = createApp({
+    pool,
+    sessionStore: new session.MemoryStore(),
+    config: stageConfig,
+    paymentFetcher: async () => { gatewayFetchCalls++; return { ok: true, json: async () => ({}) }; }
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((r) => server.close(r)));
+  const base = 'http://127.0.0.1:' + server.address().port;
+
+  // Log in as customer
+  let cookie = '';
+  const c1 = await fetch(base + '/api/csrf');
+  cookie = mergeCookies(cookie, c1);
+  let { csrfToken } = await c1.json();
+  const cLogin = await fetch(base + '/api/customer-auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': csrfToken, Cookie: cookie },
+    body: JSON.stringify({ email: 'ord02-cust@example.test', password: custPass })
+  });
+  assert.equal(cLogin.status, 200, await cLogin.clone().text());
+  cookie = mergeCookies(cookie, cLogin);
+  const c2 = await fetch(base + '/api/csrf', { headers: { Cookie: cookie } });
+  cookie = mergeCookies(cookie, c2);
+  ({ csrfToken } = await c2.json());
+
+  const postOrder = (body) => fetch(base + '/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': csrfToken, Cookie: cookie },
+    body: JSON.stringify(body)
+  });
+
+  const basePayload = {
+    isTest: true,
+    customer: { name: 'Khách ORD02', email: 'ord02-cust@example.test', phone: '0908889999', address: '99 Nguyen Hue', city: 'TP. Hồ Chí Minh' },
+    paymentMethod: 'cod',
+    items: [{ variantId: variant.id, quantity: 1 }]
+  };
+
+  // 1. Online payment (momo) & bank_transfer MUST be blocked fail-closed (409) before any gateway/intent call
+  const momoRes = await postOrder({ ...basePayload, paymentMethod: 'momo' });
+  assert.equal(momoRes.status, 409);
+  assert.equal(gatewayFetchCalls, 0);
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM checkout_payment_intents')).rows[0].c), 0);
+
+  const btRes = await postOrder({ ...basePayload, paymentMethod: 'bank_transfer' });
+  assert.equal(btRes.status, 409);
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM payment_attempts')).rows[0].c), 0);
+
+  // 2. Real voucher & GAERU Xu MUST be blocked fail-closed (409) before any ledger/usage write
+  const vRes = await postOrder({ ...basePayload, voucherCode: 'ORD02SAVE' });
+  assert.equal(vRes.status, 409);
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM voucher_redemptions')).rows[0].c), 0);
+
+  const xuRes = await postOrder({ ...basePayload, loyaltyPointsToRedeem: 10000 });
+  assert.equal(xuRes.status, 409);
+  assert.equal(Number((await pool.query('SELECT points_balance FROM customer_loyalty WHERE customer_id=$1', [cust.id])).rows[0].points_balance), 50000);
+
+  // 3. Valid lightweight COD TEST order MUST NOT consume customer cart, recover abandoned cart, or deduct stock
+  const okTestRes = await postOrder({ ...basePayload, cartSource: 'cart' });
+  assert.equal(okTestRes.status, 201, await okTestRes.clone().text());
+  const okTestOrder = (await okTestRes.json()).order;
+  assert.match(okTestOrder.orderNumber, /^TEST-/);
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM customer_cart_items WHERE customer_id=$1', [cust.id])).rows[0].c), 1, 'TEST order must not consume customer cart');
+  assert.equal((await pool.query('SELECT recovered_at FROM abandoned_carts WHERE customer_id=$1', [cust.id])).rows[0].recovered_at, null, 'TEST order must not mark abandoned cart recovered');
+  assert.equal(Number((await pool.query('SELECT stock_quantity FROM product_variants WHERE id=$1', [variant.id])).rows[0].stock_quantity), 10);
+
+  // 4. Guest TEST order MUST NOT auto-enroll a real customer account or create email outbox rows
+  const gCsrfRes = await fetch(base + '/api/csrf');
+  const gCookie = mergeCookies('', gCsrfRes);
+  const { csrfToken: gTok } = await gCsrfRes.json();
+  const guestTestRes = await fetch(base + '/api/orders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': gTok, Cookie: gCookie },
+    body: JSON.stringify({
+      isTest: true,
+      customer: { name: 'Guest QA', email: 'guest-never-enroll@example.test', phone: '0907778888', address: '10 Tran Phu', city: 'Hà Nội' },
+      paymentMethod: 'cod',
+      items: [{ variantId: variant.id, quantity: 1 }]
+    })
+  });
+  assert.equal(guestTestRes.status, 201, await guestTestRes.clone().text());
+  const guestTestOrder = (await guestTestRes.json()).order;
+  assert.equal(Number((await pool.query("SELECT COUNT(*)::int AS c FROM customers WHERE email='guest-never-enroll@example.test'")).rows[0].c), 0);
+  assert.equal(Number((await pool.query('SELECT COUNT(*)::int AS c FROM order_email_outbox WHERE order_id=$1', [guestTestOrder.id])).rows[0].c), 0);
+
+  // 5. Gateway payment reconciliation MUST reject any TEST order
+  const fakeTestOrderNum = 'TEST-20261206-CB01';
+  await pool.query(
+    `INSERT INTO orders(order_number, customer_name, email, phone, address, city, payment_method, payment_status, status, subtotal_vnd, shipping_fee_vnd, total_vnd, is_test)
+     VALUES($1, 'Fake CB', 'cb@example.test', '0901113333', '10 ABC', 'Hà Nội', 'bank_transfer', 'pending', 'pending', 590000, 0, 590000, true)`,
+    [fakeTestOrderNum]
+  );
+  const recon = await reconcilePrepaidOrder(pool, {
+    provider: 'bank_transfer',
+    orderNumber: fakeTestOrderNum,
+    amountVnd: 590000,
+    successful: true,
+    actor: { username: 'owner', role: 'owner' }
+  });
+  assert.equal(recon.matched, false);
+  assert.equal(recon.code, '09');
+  assert.equal((await pool.query('SELECT payment_status FROM orders WHERE order_number=$1', [fakeTestOrderNum])).rows[0].payment_status, 'pending');
+});
