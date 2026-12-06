@@ -941,11 +941,41 @@ function inspectCatalogSearch(catalog, query) {
 function searchCatalogProducts(catalog, query) {
   return inspectCatalogSearch(catalog, query).products;
 }
+function resolveSearchDisplayVariant(product, inspection) {
+  const slug = product?.slug;
+  if (!slug || !inspection) return null;
+  const exact = inspection.exactSkuBySlug?.get?.(slug);
+  if (exact?.sku && exact.active !== false) {
+    return { variant: exact, kind: "exact" };
+  }
+  if (isAdapterSearchProduct(product)) return null;
+  const candidates = (inspection.matchedVariantsBySlug?.get?.(slug) || [])
+    .filter((variant) => variant?.sku && variant.active !== false);
+  const unique = new Map(candidates.map((variant) => [shellSearchSku(variant.sku), variant]));
+  if (unique.size !== 1) return null;
+  const candidate = [...unique.values()][0];
+  const best = inspection.bestVariantBySlug?.get?.(slug);
+  if (!best?.sku || shellSearchSku(best.sku) !== shellSearchSku(candidate.sku)) return null;
+  if (Array.isArray(product.variants) && product.variants.length > 0) {
+    const belongs = product.variants.some((variant) => variant?.active !== false && shellSearchSku(variant?.sku) === shellSearchSku(candidate.sku));
+    if (!belongs) return null;
+  }
+  return { variant: candidate, kind: "compatible" };
+}
+function searchProductHref(product, inspection) {
+  const base = "/san-pham/" + encodeURIComponent(product.slug);
+  const match = resolveSearchDisplayVariant(product, inspection);
+  return match?.variant?.sku
+    ? base + "?sku=" + encodeURIComponent(match.variant.sku)
+    : base;
+}
 window.GAERUCatalogSearch = Object.freeze({
   normalize: normalizeShellSearchText,
   search: searchCatalogProducts,
   inspect: inspectCatalogSearch,
   findExactSkuMatch,
+  resolveDisplayVariant: resolveSearchDisplayVariant,
+  productHref: searchProductHref,
   parseMicCount: parseQueryMicCount,
   isAdapter: isAdapterSearchProduct,
   hasPortQuery: (query) => normalizeShellSearchText(query).split(" ").some((token) => shellSearchPortTokens.has(token)),
@@ -985,14 +1015,8 @@ function cancelShellSearch() {
   }
 }
 
-function searchProductHref(product, exactSkuBySlug) {
-  const matchedVariant = exactSkuBySlug?.get?.(product.slug);
-  return '/san-pham/' + encodeURIComponent(product.slug) + (matchedVariant?.sku ? '?sku=' + encodeURIComponent(matchedVariant.sku) : '');
-}
-
 function renderSearchResultRows(matches, articles = [], isSemantic = false, inspection = null) {
   let html = '';
-  const exactSkuBySlug = inspection?.exactSkuBySlug;
   const variantNotesBySlug = inspection?.variantNotesBySlug;
   const separateAccessories = inspection?.accessories?.length
     ? new Set(inspection.accessories.map((item) => item.slug))
@@ -1010,12 +1034,23 @@ function renderSearchResultRows(matches, articles = [], isSemantic = false, insp
   if (primaryMatches.length > 0) {
     html += '<p class="search-results-label">' + (isSemantic ? 'Gợi ý thông minh GAERU AI' : 'Sản phẩm phù hợp') + '</p>' + primaryMatches.map((product) => {
       const note = variantNotesBySlug?.get?.(product.slug);
-      const matchedVariant = exactSkuBySlug?.get?.(product.slug);
-      const subtitle = matchedVariant
-        ? 'SKU ' + matchedVariant.sku + (matchedVariant.name ? ' · ' + matchedVariant.name : '')
+      const match = resolveSearchDisplayVariant(product, inspection);
+      const isOos = Boolean(match?.variant) && (
+        match.variant.inStock === false ||
+        (match.variant.stockQuantity != null && Number(match.variant.stockQuantity) <= 0)
+      );
+      const oosLabel = isOos && !/hết hàng/i.test(String(note || '')) ? 'Tạm hết hàng' : '';
+      const subtitle = match
+        ? [
+            (match.kind === 'exact' ? 'SKU ' : 'Phiên bản phù hợp · ') + match.variant.sku,
+            match.variant.name || '',
+            note || '',
+            oosLabel
+          ].filter(Boolean).join(' · ')
         : (note || product.desc || product.description || '');
+      const href = searchProductHref(product, inspection);
       return (
-        '<a class="search-result" href="' + searchProductHref(product, exactSkuBySlug) + '">' +
+        '<a class="search-result" href="' + escapeShellHtml(href) + '">' +
           (product.imageUrl ? '<img src="' + escapeShellHtml(product.imageUrl) + '" alt="" width="62" height="56" loading="lazy" decoding="async">' : '') +
           '<span><strong>' + escapeShellHtml(product.name) + '</strong><small>' + escapeShellHtml(subtitle) + '</small></span>' +
           '<b aria-hidden="true">›</b>' +
@@ -1024,13 +1059,16 @@ function renderSearchResultRows(matches, articles = [], isSemantic = false, insp
     }).join('');
   }
   if (accessoryMatches.length > 0) {
-    html += '<p class="search-results-label">Phụ kiện chuyển đổi riêng</p>' + accessoryMatches.slice(0, 2).map((product) => (
-      '<a class="search-result" href="' + searchProductHref(product, exactSkuBySlug) + '">' +
-        (product.imageUrl ? '<img src="' + escapeShellHtml(product.imageUrl) + '" alt="" width="62" height="56" loading="lazy" decoding="async">' : '') +
-        '<span><strong>' + escapeShellHtml(product.name) + '</strong><small>' + escapeShellHtml(product.desc || product.description || '') + '</small></span>' +
-        '<b aria-hidden="true">›</b>' +
-      '</a>'
-    )).join('');
+    html += '<p class="search-results-label">Phụ kiện chuyển đổi riêng</p>' + accessoryMatches.slice(0, 2).map((product) => {
+      const href = searchProductHref(product, inspection);
+      return (
+        '<a class="search-result" href="' + escapeShellHtml(href) + '">' +
+          (product.imageUrl ? '<img src="' + escapeShellHtml(product.imageUrl) + '" alt="" width="62" height="56" loading="lazy" decoding="async">' : '') +
+          '<span><strong>' + escapeShellHtml(product.name) + '</strong><small>' + escapeShellHtml(product.desc || product.description || '') + '</small></span>' +
+          '<b aria-hidden="true">›</b>' +
+        '</a>'
+      );
+    }).join('');
   }
   if (Array.isArray(articles) && articles.length > 0) {
     html += '<p class="search-results-label">Hướng dẫn &amp; Bài viết liên quan</p>' + articles.slice(0, 3).map((art) => (

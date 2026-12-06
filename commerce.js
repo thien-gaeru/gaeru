@@ -421,7 +421,8 @@ function productCard(product, compact = false, cardOptions = {}) {
   const cardImage = window.GAERUProductArtwork?.image(product) || product.imageUrl;
   const matchedSku = typeof cardOptions?.matchedSku === "string" ? cardOptions.matchedSku.trim() : "";
   const searchNote = typeof cardOptions?.searchNote === "string" ? cardOptions.searchNote.trim() : "";
-  const pUrl = `/san-pham/${encodeURIComponent(product.slug)}${matchedSku ? `?sku=${encodeURIComponent(matchedSku)}` : ""}`;
+  const rawUrl = `/san-pham/${encodeURIComponent(product.slug)}${matchedSku ? `?sku=${encodeURIComponent(matchedSku)}` : ""}`;
+  const pUrl = escapeHtml(rawUrl);
   const isK9 = product.slug === "gaeru-k9" || product.slug === "k9";
   const isG1Ultra = product.slug === "gaeru-g1-ultra" || product.slug === "g1-ultra";
   const cardClass = compact
@@ -638,10 +639,14 @@ function renderCatalog() {
     const filteredAccessories = (inspection.accessories || []).filter(categoryFilter);
     const accessorySlugs = new Set(filteredAccessories.map((p) => p.slug));
     const matching = inspection.products.filter((product) => categoryFilter(product) && (!accessorySlugs.size || !accessorySlugs.has(product.slug)));
-    grid.innerHTML = matching.map((product) => productCard(product, false, {
-      matchedSku: inspection.exactSkuBySlug?.get?.(product.slug)?.sku || "",
-      searchNote: inspection.variantNotesBySlug?.get?.(product.slug) || ""
-    })).join("");
+    grid.innerHTML = matching.map((product) => {
+      const resolved = window.GAERUCatalogSearch?.resolveDisplayVariant?.(product, inspection);
+      const matchedSku = resolved?.variant?.sku || inspection.exactSkuBySlug?.get?.(product.slug)?.sku || "";
+      return productCard(product, false, {
+        matchedSku,
+        searchNote: inspection.variantNotesBySlug?.get?.(product.slug) || ""
+      });
+    }).join("");
     count.textContent = `${matching.length} sản phẩm`;
     if (guidanceEl) {
       guidanceEl.textContent = inspection.guidance || "";

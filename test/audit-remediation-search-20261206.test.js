@@ -235,3 +235,155 @@ test('SRCH-02: rapid typing A -> B -> C cancels stale requests and accessory-onl
   assert.doesNotMatch(f.text(), /Stale Item/);
   assert.match(f.text(), /Không tìm thấy sản phẩm phù hợp/);
 });
+
+test('SRCH-03: resolveDisplayVariant unit matrix covers exact, unique compatible, ambiguous, OOS, adapter, stale metadata, and XSS', () => {
+  const { inspect, resolveDisplayVariant, productHref } = loadSearchModule();
+
+  // 1. Exact SKU match -> exact link
+  const rExact = inspect(SPLIT_K9_CATALOG, 'K9IP1M');
+  const k9 = SPLIT_K9_CATALOG[0];
+  assert.equal(resolveDisplayVariant(k9, rExact)?.kind, 'exact');
+  assert.equal(resolveDisplayVariant(k9, rExact)?.variant.sku, 'K9IP1M');
+  assert.equal(productHref(k9, rExact), '/san-pham/gaeru-k9?sku=K9IP1M');
+
+  // 2. iPhone 14 + 1 micro -> uniquely resolves K9IP1M
+  const r14One = inspect(SPLIT_K9_CATALOG, 'micro iPhone 14 bộ 1 micro');
+  assert.equal(resolveDisplayVariant(k9, r14One)?.kind, 'compatible');
+  assert.equal(resolveDisplayVariant(k9, r14One)?.variant.sku, 'K9IP1M');
+  assert.equal(productHref(k9, r14One), '/san-pham/gaeru-k9?sku=K9IP1M');
+
+  // 3. iPhone 14 + 2 micro -> K9 excluded; M3 uniquely resolves M3-G4 (adapter)
+  const r14Two = inspect(SPLIT_K9_CATALOG, 'micro iPhone 14 bộ 2 micro');
+  const m3 = SPLIT_K9_CATALOG[1];
+  assert.equal(r14Two.products.some((p) => p.slug === 'gaeru-k9'), false);
+  assert.equal(resolveDisplayVariant(m3, r14Two)?.variant.sku, 'M3-G4');
+  assert.equal(productHref(m3, r14Two), '/san-pham/gaeru-m3?sku=M3-G4');
+
+  // 4. iPhone 15 + 2 micro -> K9 uniquely resolves K9TC2M; M3 has 2 USB-C SKUs (M3-01 & M3-G4) so M3 stays product-level (no auto-select)
+  const r15Two = inspect(SPLIT_K9_CATALOG, 'micro iPhone 15 bộ 2 micro');
+  assert.equal(productHref(k9, r15Two), '/san-pham/gaeru-k9?sku=K9TC2M');
+  assert.equal(r15Two.matchedVariantsBySlug.get('gaeru-m3').length, 2);
+  assert.equal(productHref(m3, r15Two), '/san-pham/gaeru-m3', 'M3 has 2 compatible USB-C variants (M3-01 & M3-G4) and must not auto-select');
+
+  // 5. Multiple matching SKUs (ambiguous) -> MUST NOT auto-select any SKU
+  const multiSkuCatalog = [
+    {
+      slug: 'gaeru-k9',
+      name: 'GAERU K9',
+      category: 'audio',
+      description: 'Micro không dây cài áo',
+      variants: [
+        { sku: 'K9TC1M', name: 'Chân Type C · Bộ 1 Micro', active: true, stockQuantity: 5, options: { 'Loại Chân Cắm': 'Chân Type C', 'Lựa chọn': 'Bộ 1 Micro' } },
+        { sku: 'K9TC2M', name: 'Chân Type C · Bộ 2 Micro', active: true, stockQuantity: 5, options: { 'Loại Chân Cắm': 'Chân Type C', 'Lựa chọn': 'Bộ 2 Micro' } },
+        { sku: 'K9IP1M', name: 'Chân Lightning · Bộ 1 Micro', active: true, stockQuantity: 5, options: { 'Loại Chân Cắm': 'Chân Lightning', 'Lựa chọn': 'Bộ 1 Micro' } },
+        { sku: 'K9TC1M-G4', name: 'Chân Type C + Chuyển Lightning · Bộ 1 Micro', active: true, stockQuantity: 5, options: { 'Loại Chân Cắm': 'Chân Type C + Chuyển Lightning', 'Lựa chọn': 'Bộ 1 Micro' } }
+      ]
+    }
+  ];
+  const r15Multi = inspect(multiSkuCatalog, 'micro iPhone 15');
+  assert.equal(resolveDisplayVariant(multiSkuCatalog[0], r15Multi), null, '2 matching USB-C variants must not auto-select');
+  assert.equal(productHref(multiSkuCatalog[0], r15Multi), '/san-pham/gaeru-k9');
+  const r14OneMulti = inspect(multiSkuCatalog, 'micro iPhone 14 bộ 1 micro');
+  assert.equal(resolveDisplayVariant(multiSkuCatalog[0], r14OneMulti), null, 'Native + adapter candidates must not auto-select');
+  assert.equal(productHref(multiSkuCatalog[0], r14OneMulti), '/san-pham/gaeru-k9');
+
+  // 6. Out-of-stock exact SKU still resolves cleanly (product page shows OOS state)
+  const oosCatalog = [{
+    ...k9,
+    variants: [{ ...k9.variants[0], stockQuantity: 0 }]
+  }];
+  const rOosExact = inspect(oosCatalog, 'K9IP1M');
+  assert.equal(productHref(oosCatalog[0], rOosExact), '/san-pham/gaeru-k9?sku=K9IP1M');
+
+  // 7. Stale catalog cache with missing variants -> never fabricates SKU
+  const staleCatalog = [{ slug: 'gaeru-k9', name: 'GAERU K9', category: 'audio', description: 'Micro thu âm', variants: [] }];
+  const rStale = inspect(staleCatalog, 'micro');
+  assert.equal(resolveDisplayVariant(staleCatalog[0], rStale), null);
+  assert.equal(productHref(staleCatalog[0], rStale), '/san-pham/gaeru-k9');
+
+  // 8. Adapter accessory is never given an auto-inferred SKU on mic query, but exact SKU "G4" still works
+  const rMicIphone14 = inspect(SPLIT_K9_CATALOG, 'micro iPhone 14');
+  const adapterProd = SPLIT_K9_CATALOG[2];
+  assert.equal(resolveDisplayVariant(adapterProd, rMicIphone14), null);
+  assert.equal(productHref(adapterProd, rMicIphone14), '/san-pham/dau-chuyen-doi-micro-gaeru');
+  const rExactG4 = inspect(SPLIT_K9_CATALOG, 'G4');
+  assert.equal(productHref(adapterProd, rExactG4), '/san-pham/dau-chuyen-doi-micro-gaeru?sku=G4');
+});
+
+test('SRCH-03 (DOM): rendered links carry unique compatible SKU, respect OOS/ambiguous/rapid switch, preserve accessories/articles, and escape XSS', async () => {
+  const f = createShellUiFixture(async () => ({
+    ok: true,
+    json: async () => ({
+      products: [{ slug: 'gaeru-p185', name: 'GAERU P185', desc: 'Gậy selfie chống rung' }],
+      articles: [{ slug: 'chon-chan-cam', title: 'Phân biệt chân cắm', excerpt: 'Hướng dẫn chọn cổng' }],
+      semantic: true
+    })
+  }));
+
+  // 1. Unique compatible query -> DOM <a> has ?sku=K9IP1M and compatible label
+  f.type('micro iPhone 14 bộ 1 micro');
+  await f.tick(100);
+  let links = [...f.document.querySelectorAll('#search-results a.search-result')];
+  assert.equal(links.length, 1);
+  assert.equal(links[0].getAttribute('href'), '/san-pham/gaeru-k9?sku=K9IP1M');
+  assert.match(links[0].textContent, /Phiên bản phù hợp · K9IP1M/);
+  assert.match(links[0].textContent, /cắm trực tiếp/i);
+
+  // 2. Rapidly switch query A -> B: DOM must NOT keep K9IP1M from query A
+  f.type('micro iPhone 15 bộ 2 micro');
+  await f.tick(100);
+  links = [...f.document.querySelectorAll('#search-results a.search-result')];
+  const hrefs = links.map((a) => a.getAttribute('href'));
+  assert.deepEqual(hrefs, ['/san-pham/gaeru-k9?sku=K9TC2M', '/san-pham/gaeru-m3']);
+  assert.doesNotMatch(f.text(), /K9IP1M/);
+
+  // 3. Query with separate accessory section preserves product-level accessory URL (no fabricated SKU)
+  f.type('micro iPhone 14');
+  await f.tick(100);
+  const accLink = [...f.document.querySelectorAll('#search-results a.search-result')]
+    .find((a) => a.getAttribute('href')?.startsWith('/san-pham/dau-chuyen-doi-micro-gaeru'));
+  assert.ok(accLink);
+  assert.equal(accLink.getAttribute('href'), '/san-pham/dau-chuyen-doi-micro-gaeru');
+
+  // 4. Semantic rescue with articles keeps product-level link for semantic-only product & intact article link
+  f.type('quay ngoai troi chong rung');
+  await f.tick(350);
+  const semLinks = [...f.document.querySelectorAll('#search-results a.search-result')];
+  assert.ok(semLinks.some((a) => a.getAttribute('href') === '/san-pham/gaeru-p185'));
+  assert.ok(semLinks.some((a) => a.getAttribute('href') === '/tin-tuc/chon-chan-cam'));
+
+  // 5. Out-of-stock exact SKU renders link + Tạm hết hàng label
+  const oosFixture = createShellUiFixture(async () => ({ ok: true, json: async () => ({ products: [], articles: [] }) }), [{
+    ...SPLIT_K9_CATALOG[0],
+    variants: [{ ...SPLIT_K9_CATALOG[0].variants[0], stockQuantity: 0 }]
+  }]);
+  oosFixture.type('K9IP1M');
+  await oosFixture.tick(100);
+  const oosLink = oosFixture.document.querySelector('#search-results a.search-result');
+  assert.equal(oosLink.getAttribute('href'), '/san-pham/gaeru-k9?sku=K9IP1M');
+  assert.match(oosLink.textContent, /Tạm hết hàng/);
+
+  // 6. XSS regression: malicious product name / SKU / variant name must be escaped and URL-encoded safely
+  const xssCatalog = [{
+    slug: 'gaeru-xss',
+    name: 'GAERU <img src=x onerror=alert(1)>',
+    category: 'audio',
+    description: 'Micro không dây',
+    variants: [{
+      sku: 'XSS" onclick="alert(1)',
+      name: '<b>Chân Lightning · Bộ 1 Micro</b>',
+      active: true,
+      stockQuantity: 3,
+      options: { 'Loại Chân Cắm': 'Chân Lightning', 'Lựa chọn': 'Bộ 1 Micro' }
+    }]
+  }];
+  const xssFixture = createShellUiFixture(async () => ({ ok: true, json: async () => ({ products: [], articles: [] }) }), xssCatalog);
+  xssFixture.type('micro iPhone 14 bộ 1 micro');
+  await xssFixture.tick(100);
+  const xssRoot = xssFixture.document.querySelector('#search-results');
+  assert.equal(xssRoot.querySelectorAll('img[onerror], b[onclick], script').length, 0, 'Zero injected XSS nodes');
+  const xssLink = xssRoot.querySelector('a.search-result');
+  assert.ok(xssLink);
+  assert.equal(xssLink.getAttribute('onclick'), null, 'Href attribute must not break out into onclick handler');
+  assert.equal(xssLink.getAttribute('href'), '/san-pham/gaeru-xss?sku=' + encodeURIComponent('XSS" onclick="alert(1)'));
+});
