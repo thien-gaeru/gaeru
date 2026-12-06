@@ -1584,5 +1584,3 @@ img.variant-thumbnail-image[data-k9-mic-count="1"] { clip-path: inset(0 50% 0 0)
 .variant-option-label { min-width:0; overflow-wrap:anywhere; }
 
 .product-choice-buttons .option-choice-image,.qc-pill-btn .option-choice-image{display:block;width:40px;height:40px;object-fit:contain;margin:0 auto 6px}
-[data-selected-option-images]{display:flex;flex-wrap:wrap;gap:12px;margin:8px 0}
-[data-selected-option-images] .variant-option-photo{width:64px;height:64px;flex-basis:64px}

@@ -946,7 +946,7 @@ function renderProduct() {
   const availableGroups = window.GAERUVariantChoices?.groups(variants,product.optionGroups)||[];
   const optionGroups = canUseVariantGroups(variants, availableGroups) ? availableGroups : [];
   const visualOptions=optionGroups.length?optionGroups.map(g=>`<div class="product-choice-group"><p>${escapeHtml(g.name)}</p><div class="product-choice-buttons" role="group" aria-label="${escapeHtml(g.name)}">${g.values.map(value=>`<button type="button" data-option-group="${escapeHtml(g.name)}" data-option-value="${escapeHtml(value)}" aria-pressed="false">${optionChoiceImageMarkup(product,g.name,value)}${escapeHtml(formatDisplayLabel(value))}</button>`).join("")}</div></div>`).join(""):`<div class="product-variant-grid">${variants.map(v=>`<button class="product-variant-card" type="button" data-visual-variant="${escapeHtml(v.id)}" aria-pressed="false">${escapeHtml(variantDisplayLabel(v))}<small>${formatPrice(v.priceVnd)}${v.stockQuantity?"":" · Hết hàng"}</small></button>`).join("")}</div>`;
-  const variantField = variants.length ? `${visualOptions}<div data-selected-option-images></div><label class="variant-select-label variant-select-internal" for="product-variant">Phiên bản
+  const variantField = variants.length ? `${visualOptions}<label class="variant-select-label variant-select-internal" for="product-variant">Phiên bản
       <select id="product-variant">
         <option value="" disabled selected>Chọn phiên bản</option>
         ${variants.map((variant) => {
@@ -1067,7 +1067,7 @@ function renderProduct() {
     const buyNow=root.querySelector("[data-buy-now]");buyNow.dataset.buyNow=variant.id;buyNow.disabled=variant.stockQuantity===0;
     root.querySelectorAll("[data-option-group]").forEach(b=>b.setAttribute("aria-pressed",String(variant.options?.[b.dataset.optionGroup]===b.dataset.optionValue)));
     root.querySelectorAll("[data-visual-variant]").forEach(b=>b.setAttribute("aria-pressed",String(variant.id===b.dataset.visualVariant)));
-    const image=root.querySelector("[data-product-main-image]"),art=window.GAERUProductArtwork?.variantImage?.(product,variant)||{url:variant.imageUrl||product.imageUrl};if(window.GAERUProductArtwork?.updateImage)window.GAERUProductArtwork.updateImage(image,safeProductImage(art.url),{micCount:art.micCount});else image.src=safeProductImage(art.url);const selectedImages=root.querySelector("[data-selected-option-images]");if(selectedImages)selectedImages.innerHTML=variantOptionImageMarkup(product,variant);image.alt=variantDisplayLabel(variant)+" · "+product.name;root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(art.micCount!==1&&b.dataset.galleryImage===art.url))); updateAllBundleCards(variant.id);
+    const image=root.querySelector("[data-product-main-image]"),art=window.GAERUProductArtwork?.variantImage?.(product,variant)||{url:variant.imageUrl||product.imageUrl};if(window.GAERUProductArtwork?.updateImage)window.GAERUProductArtwork.updateImage(image,safeProductImage(art.url),{micCount:art.micCount});else image.src=safeProductImage(art.url);image.alt=variantDisplayLabel(variant)+" · "+product.name;root.querySelectorAll("[data-gallery-image]").forEach(b=>b.setAttribute("aria-pressed",String(art.micCount!==1&&b.dataset.galleryImage===art.url))); updateAllBundleCards(variant.id);
     if (!suppressUrlSync && variant.sku && typeof history !== "undefined" && typeof history.pushState === "function" && typeof location !== "undefined") {
       try {
         const nextUrl = new URL(location.href);
@@ -1111,8 +1111,6 @@ function renderProduct() {
     if (buyNow) { buyNow.dataset.buyNow = ""; buyNow.disabled = true; }
     root.querySelectorAll("[data-option-group]").forEach((b) => b.setAttribute("aria-pressed", "false"));
     root.querySelectorAll("[data-visual-variant]").forEach((b) => b.setAttribute("aria-pressed", "false"));
-    const selectedImages = root.querySelector("[data-selected-option-images]");
-    if (selectedImages) selectedImages.replaceChildren();
     const image = root.querySelector("[data-product-main-image]");
     if (image) {
       if (window.GAERUProductArtwork?.updateImage) window.GAERUProductArtwork.updateImage(image, safeProductImage(product.imageUrl));
@@ -2288,7 +2286,6 @@ function bindGlobalControls() {
 
             <div class="qc-options-section">
               ${optionsMarkup}
-              <div data-qc-option-images></div>
               <label class="visually-hidden">
                 Chọn phiên bản
                 <select data-quick-variant>
@@ -2407,8 +2404,6 @@ function bindGlobalControls() {
         : (minOrig === maxOrig ? formatPrice(minOrig) : `${formatPrice(minOrig)} – ${formatPrice(maxOrig)}`);
 
       if (picker) picker.value = isSelected ? v.id : "";
-      const optionImages = dialog.querySelector("[data-qc-option-images]");
-      if (optionImages) optionImages.innerHTML = isSelected ? variantOptionImageMarkup(product,v) : "";
 
       // Update main stage image & thumbnail highlight
       if (updateImage && stageImg) {
