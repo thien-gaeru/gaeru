@@ -78,19 +78,22 @@ async function warmHotImagesInBackground(pool, products) {
       const mediaUrls = Array.isArray(p.descriptionMedia)
         ? p.descriptionMedia.filter(m => m && m.type === 'image').map(m => m.url)
         : [];
-      const urls = [p.imageUrl, ...(p.gallery || []), ...(p.variants || []).map(v => v.imageUrl), ...mediaUrls].filter(Boolean);
+      const optionImageUrls = Array.isArray(p.optionGroups)
+        ? p.optionGroups.flatMap(g => (g && g.images && typeof g.images === 'object') ? Object.values(g.images) : [])
+        : [];
+      const urls = [p.imageUrl, ...(p.gallery || []), ...(p.variants || []).map(v => v.imageUrl), ...optionImageUrls, ...mediaUrls].filter(Boolean);
       for (const rawUrl of urls) {
         const match = /^\/api\/catalog-images\/([0-9a-f-]{36})(?:\?|$)/i.exec(String(rawUrl));
         if (match) catalogIds.add(match[1]);
       }
     }
-    for (const id of [...catalogIds].slice(0, 64)) {
+    for (const id of [...catalogIds].slice(0, 96)) {
       const canonical = '/api/catalog-images/' + id;
       const row = await getCachedImageRow(
         pool,
         'catalog:' + id,
         async () => (await pool.query(
-          `SELECT content,mime_type FROM catalog_images WHERE id=$1 AND EXISTS(SELECT 1 FROM products p LEFT JOIN product_presentations m ON m.product_id=p.id WHERE p.active=true AND p.deleted_at IS NULL AND (p.image_url=$2 OR m.gallery @> $3::jsonb OR m.description_media @> $4::jsonb OR EXISTS(SELECT 1 FROM product_variants v WHERE v.product_id=p.id AND v.active=true AND v.image_url=$2)))`,
+          `SELECT content,mime_type FROM catalog_images WHERE id=$1 AND EXISTS(SELECT 1 FROM products p LEFT JOIN product_presentations m ON m.product_id=p.id WHERE p.active=true AND p.deleted_at IS NULL AND (p.image_url=$2 OR m.gallery @> $3::jsonb OR m.description_media @> $4::jsonb OR EXISTS(SELECT 1 FROM product_variants v WHERE v.product_id=p.id AND v.active=true AND v.image_url=$2) OR EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(m.option_groups)='array' THEN m.option_groups ELSE '[]'::jsonb END) AS g(value) CROSS JOIN LATERAL jsonb_each_text(CASE WHEN jsonb_typeof(g.value->'images')='object' THEN g.value->'images' ELSE '{}'::jsonb END) AS choice(value_name,image_url) WHERE choice.image_url=$2 AND jsonb_typeof(g.value->'values')='array' AND g.value->'values' ? choice.value_name AND EXISTS(SELECT 1 FROM product_variants v WHERE v.product_id=p.id AND v.active=true AND v.options->>(g.value->>'name')=choice.value_name))))`,
           [id, canonical, JSON.stringify([canonical]), JSON.stringify([{ type: 'image', url: canonical }])]
         )).rows[0]
       );

@@ -204,3 +204,64 @@ test('IMG-02: stageImage prioritizes explicit K9 SKU artwork without crop, prese
  assert.equal(sBad.url,'/assets/products/k9.webp');
  assert.equal(sBad.micCount,1);
 });
+
+test('IMG-02B & IMG-01B: quick-choose fallback preserves fallbackMicCount without infinite retry, resets qcPreferredOpt on picker change, and boot warmup includes option_groups images',()=>{
+ const commerceSrc=source;
+ const qcCss=fs.readFileSync(require.resolve('../quick-purchase.css'),'utf8');
+ const warmupSrc=fs.readFileSync(require.resolve('../src/lib/cache-warmup.js'),'utf8');
+
+ // IMG-02B: applyQcStage accepts fallbackMicCount, syncs thumb aria on fallback, and picker resets qcPreferredOpt
+ assert.match(commerceSrc,/const applyQcStage = \(url, altText, micCount = null, fallbackUrl = "", fallbackMicCount = null\)/);
+ assert.match(commerceSrc,/art\.fallbackUrl \? art\.fallbackMicCount : null/);
+ assert.match(commerceSrc,/setStageMicCount\(stageImg, fallbackMicCount\)/);
+ assert.match(commerceSrc,/picker\.onchange = \(\) => \{\s*qcPreferredOpt = null;/);
+ assert.match(qcCss,/\.quick-cart-premium \.qc-stage-img\[data-k9-mic-count="1"\]\s*\{[^}]*clip-path:\s*inset\(0 50% 0 0\)/);
+
+ // Simulate runtime DOM fallback & stale-token guard on stage image
+ const {document}=parseHTML('<div id="qc"><img class="qc-stage-img" src=""><button data-qc-thumb="/assets/products/k9.webp" aria-pressed="false"></button></div>');
+ const stageImg=document.querySelector('.qc-stage-img');
+ const thumbBtn=document.querySelector('[data-qc-thumb]');
+ let qcStageToken=0;
+ const setStageMicCount=(img,mc)=>{if(mc===1||mc===2)img.dataset.k9MicCount=String(mc);else delete img.dataset.k9MicCount;};
+ const applyStage=(url,mc,fbUrl,fbMc)=>{
+  const token=String(++qcStageToken);
+  stageImg.dataset.stageToken=token;
+  delete stageImg.dataset.fallbackTried;
+  setStageMicCount(stageImg,mc);
+  stageImg.onerror=fbUrl&&fbUrl!==url?()=>{
+   if(stageImg.dataset.stageToken!==token||stageImg.dataset.fallbackTried==='1')return;
+   stageImg.dataset.fallbackTried='1';
+   stageImg.onerror=null;
+   setStageMicCount(stageImg,fbMc);
+   stageImg.src=fbUrl;
+   thumbBtn.setAttribute('aria-pressed',String(fbMc!==1&&thumbBtn.dataset.qcThumb===fbUrl));
+  }:null;
+  stageImg.src=url;
+ };
+
+ // I02-04: 1-mic K9 SKU image 404 -> falls back to k9.webp with k9MicCount="1" and one-shot guard
+ applyStage('/api/catalog-images/00000000-0000-4000-8000-000000000011',null,'/assets/products/k9.webp',1);
+ assert.equal(stageImg.dataset.k9MicCount,undefined);
+ const firstOnError=stageImg.onerror;
+ firstOnError();
+ assert.equal(stageImg.src,'/assets/products/k9.webp');
+ assert.equal(stageImg.dataset.k9MicCount,'1');
+ assert.equal(stageImg.onerror,null);
+ assert.equal(thumbBtn.getAttribute('aria-pressed'),'false');
+ // Calling stale error handler again is a no-op
+ firstOnError();
+ assert.equal(stageImg.dataset.fallbackTried,'1');
+
+ // I02-07: Rapid switch before old SKU errors -> old onerror cannot overwrite new SKU
+ applyStage('/api/catalog-images/00000000-0000-4000-8000-000000000011',null,'/assets/products/k9.webp',1);
+ const staleHandler=stageImg.onerror;
+ applyStage('/api/catalog-images/00000000-0000-4000-8000-000000000012',null,'/assets/products/k9.webp',2);
+ staleHandler();
+ assert.equal(stageImg.src,'/api/catalog-images/00000000-0000-4000-8000-000000000012');
+ assert.equal(stageImg.dataset.k9MicCount,undefined);
+
+ // IMG-01B: cache-warmup includes optionGroups images both in URL extraction and SQL EXISTS guard
+ assert.match(warmupSrc,/p\.optionGroups/);
+ assert.match(warmupSrc,/m\.option_groups/);
+ assert.match(warmupSrc,/warmPublicImage\(row,\s*supportedServeWidths\)/);
+});

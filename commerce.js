@@ -1108,6 +1108,7 @@ function renderProduct() {
       image.onerror = null;
       if (window.GAERUProductArtwork?.updateImage) window.GAERUProductArtwork.updateImage(image, fallbackUrl, { micCount: fallbackMicCount });
       else image.src = fallbackUrl;
+      root.querySelectorAll("[data-gallery-image]").forEach((b) => b.setAttribute("aria-pressed", String(fallbackMicCount !== 1 && b.dataset.galleryImage === fallbackUrl)));
     } : null;
     if (window.GAERUProductArtwork?.updateImage) window.GAERUProductArtwork.updateImage(image, url, { micCount });
     else image.src = url;
@@ -2474,23 +2475,31 @@ function bindGlobalControls() {
 
     let qcPreferredOpt = null;
     let qcStageToken = 0;
-    const applyQcStage = (url, altText, micCount = null, fallbackUrl = "") => {
+    const setStageMicCount = (img, micCount) => {
+      if (!img?.dataset) return;
+      if (micCount === 1 || micCount === 2) img.dataset.k9MicCount = String(micCount);
+      else delete img.dataset.k9MicCount;
+    };
+    const syncQcThumbAria = (activeUrl, activeMicCount) => {
+      dialog.querySelectorAll("[data-qc-thumb]").forEach((btn) => {
+        btn.setAttribute("aria-pressed", String(activeMicCount !== 1 && btn.dataset.qcThumb === activeUrl));
+      });
+    };
+    const applyQcStage = (url, altText, micCount = null, fallbackUrl = "", fallbackMicCount = null) => {
       if (!stageImg || !url) return;
       const token = String(++qcStageToken);
       if (stageImg.dataset) {
         stageImg.dataset.stageToken = token;
         delete stageImg.dataset.fallbackTried;
-        if (micCount === 1 || micCount === 2) stageImg.dataset.k9MicCount = String(micCount);
-        else delete stageImg.dataset.k9MicCount;
       }
+      setStageMicCount(stageImg, micCount);
       stageImg.onerror = fallbackUrl && fallbackUrl !== url ? () => {
         if (stageImg.dataset?.stageToken !== token || stageImg.dataset?.fallbackTried === "1") return;
-        if (stageImg.dataset) {
-          stageImg.dataset.fallbackTried = "1";
-          delete stageImg.dataset.k9MicCount;
-        }
+        if (stageImg.dataset) stageImg.dataset.fallbackTried = "1";
         stageImg.onerror = null;
+        setStageMicCount(stageImg, fallbackMicCount);
         stageImg.src = fallbackUrl;
+        syncQcThumbAria(fallbackUrl, fallbackMicCount);
       } : null;
       if (stageImg.getAttribute("src") !== url) {
         stageImg.classList.add("is-swapping");
@@ -2500,9 +2509,7 @@ function bindGlobalControls() {
       } else {
         stageImg.alt = altText;
       }
-      dialog.querySelectorAll("[data-qc-thumb]").forEach((btn) => {
-        btn.setAttribute("aria-pressed", String(micCount !== 1 && btn.dataset.qcThumb === url));
-      });
+      syncQcThumbAria(url, micCount);
     };
     const syncUi = (updateImage = true, forceCover = false) => {
       const v = selectedVariant;
@@ -2538,7 +2545,8 @@ function bindGlobalControls() {
             art.url,
             isSelected ? `${product.name} · ${v.name}` : product.name,
             art.micCount,
-            art.fallbackUrl || mainCoverImg
+            art.fallbackUrl || mainCoverImg,
+            art.fallbackUrl ? art.fallbackMicCount : null
           );
         }
       }
@@ -2761,6 +2769,7 @@ function bindGlobalControls() {
 
     if (picker) {
       picker.onchange = () => {
+        qcPreferredOpt = null;
         const next = activeVariants.find((item) => item.id === picker.value);
         selectedVariant = next || null;
         if (next && next.options) {

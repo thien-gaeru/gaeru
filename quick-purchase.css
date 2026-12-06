@@ -262,6 +262,14 @@
   opacity: 0.55;
   transform: scale(0.97);
 }
+.quick-cart-premium .qc-stage-img[data-k9-mic-count="1"] {
+  clip-path: inset(0 50% 0 0);
+  transform: translateX(20%);
+}
+.quick-cart-premium .qc-stage-img[data-k9-mic-count="1"].is-swapping {
+  opacity: 0.55;
+  transform: translateX(20%) scale(0.97);
+}
 .quick-cart-premium .qc-stage-bar {
   display: flex;
   align-items: center;
