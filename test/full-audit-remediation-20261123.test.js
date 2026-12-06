@@ -48,7 +48,7 @@ test('2026-11-23 Full Audit Wave 3: Backend RMA notifications, batch exchange qu
 
   assert.match(noticeFeedJs, /FROM order_after_sales a JOIN orders o ON o\.id=a\.order_id WHERE a\.status IN \('requested','approved'\)/);
   assert.match(rmaExchangeJs, /async function readIssuesBatch\(client, caseIds\)/);
-  assert.match(afterSalesJs, /rmaExchange\.readIssuesBatch\(pool,/);
+  assert.match(afterSalesJs, /rmaExchange\.readIssuesBatch\((?:pool|readClient),/);
   assert.match(retentionJs, /position\(convert_to\(\$1,'UTF8'\) in content\)>0/);
   assert.match(hotIndexesSql, /idx_order_after_sales_order_id_created/);
   assert.match(hotIndexesSql, /idx_orders_lower_email/);

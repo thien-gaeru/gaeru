@@ -264,9 +264,75 @@ async function planEarnReversal(client, { customerId, orderId, earnedTotal, reta
   };
 }
 
+const REDEEM_POLICY_VERSION = 'gaeru-xu-1b-2a-3a-20261207';
+
+function resolveRedemptionExpiry(redeemEntries = [], nowMs = Date.now()) {
+  const entries = Array.isArray(redeemEntries) ? redeemEntries : [];
+  if (!entries.length) {
+    return { state: 'unknown', expiryAt: null, source: 'missing_snapshot' };
+  }
+  // Inspect latest redemption cycle entry (supports restoration re-redemption cycles cleanly)
+  const latest = entries[entries.length - 1];
+  const snapshot = latest?.calculation_snapshot;
+  if (!snapshot || snapshot.kind !== 'redeem') {
+    return { state: 'unknown', expiryAt: null, source: 'missing_snapshot' };
+  }
+  if (snapshot.expiryAtRedemption === null || snapshot.expiryAtRedemption === undefined) {
+    return { state: 'unknown', expiryAt: null, source: 'missing_expiry_in_snapshot' };
+  }
+  const expiryMs = Date.parse(snapshot.expiryAtRedemption);
+  if (!Number.isFinite(expiryMs)) {
+    return { state: 'unknown', expiryAt: null, source: 'invalid_snapshot' };
+  }
+  return {
+    state: expiryMs <= nowMs ? 'expired' : 'active',
+    expiryAt: new Date(expiryMs).toISOString(),
+    source: 'redemption_snapshot'
+  };
+}
+
+function classifyRedemptionRefundExpiry({
+  redeemResolution,
+  originalExpiresAt = null,
+  legacyExpiredFlag = false,
+  nowMs = Date.now()
+}) {
+  if (redeemResolution?.source === 'redemption_snapshot') {
+    return {
+      pastOriginalExpiry: redeemResolution.state === 'expired',
+      state: redeemResolution.state,
+      source: 'redemption_snapshot',
+      snapshotExpiryAt: redeemResolution.expiryAt
+    };
+  }
+  const origExpMs = originalExpiresAt ? Date.parse(originalExpiresAt) : NaN;
+  if (Number.isFinite(origExpMs) && origExpMs <= nowMs) {
+    return {
+      pastOriginalExpiry: true,
+      state: 'expired',
+      source: 'legacy_account_expiry',
+      snapshotExpiryAt: null
+    };
+  }
+  if (legacyExpiredFlag) {
+    return {
+      pastOriginalExpiry: true,
+      state: 'expired',
+      source: 'legacy_ledger_estimate',
+      snapshotExpiryAt: null
+    };
+  }
+  return {
+    pastOriginalExpiry: false,
+    state: redeemResolution?.source === 'invalid_snapshot' ? 'unknown' : 'active',
+    source: redeemResolution?.source === 'invalid_snapshot' ? 'invalid_snapshot' : 'legacy_estimate',
+    snapshotExpiryAt: null
+  };
+}
+
 async function previewEarnClawback(client, { customerId, orderId, lock = false, retainedEarnBaseVnd = null, revokeEarnOnly = false }) {
   if (!customerId || !orderId) {
-    return { earnToRevoke: 0, recoverableFromBalance: 0, shortfallPoints: 0, currentBalance: 0, pendingRedeemRefund: 0, alreadyRevoked: false };
+    return { earnToRevoke: 0, recoverableFromBalance: 0, shortfallPoints: 0, currentBalance: 0, pendingRedeemRefund: 0, alreadyRevoked: false, redeemRefundPastExpiry: false, redeemRefundExpiryState: 'active', redeemRefundExpirySource: 'none' };
   }
   const revokeCheck = await client.query(
     'SELECT 1 FROM customer_loyalty_ledger WHERE event_key = $1 LIMIT 1',
@@ -290,7 +356,7 @@ async function previewEarnClawback(client, { customerId, orderId, lock = false, 
   const earnToRevoke = reversal.pointsToRevoke;
   const pendingRedeemRefund = Math.max(0, Number(orderAgg?.totalRedeemed || 0) - Number(orderAgg?.totalRefunded || 0));
   if (earnToRevoke <= 0 && pendingRedeemRefund <= 0) {
-    return { earnToRevoke: 0, recoverableFromBalance: 0, shortfallPoints: 0, currentBalance: 0, pendingRedeemRefund: 0, alreadyRevoked: earnAlreadyRevoked };
+    return { earnToRevoke: 0, recoverableFromBalance: 0, shortfallPoints: 0, currentBalance: 0, pendingRedeemRefund: 0, alreadyRevoked: earnAlreadyRevoked, redeemRefundPastExpiry: false, redeemRefundExpiryState: 'active', redeemRefundExpirySource: 'none' };
   }
 
   let currentBalance = 0;
@@ -305,12 +371,18 @@ async function previewEarnClawback(client, { customerId, orderId, lock = false, 
     originalExpiresAt = row?.expiresAt ?? null;
   }
 
-  let redeemRefundPastExpiry = false;
+  let redeemExpiryDecision = { pastOriginalExpiry: false, state: 'active', source: 'none', snapshotExpiryAt: null };
   if (pendingRedeemRefund > 0) {
-    const origExpMs = originalExpiresAt ? new Date(originalExpiresAt).getTime() : NaN;
-    if (Number.isFinite(origExpMs) && origExpMs <= Date.now()) {
-      redeemRefundPastExpiry = true;
-    } else if (!originalExpiresAt && currentBalance === 0 && orderAgg?.lastRedeemedAt) {
+    const redeemEntries = (await client.query(
+      `SELECT id, points, created_at, calculation_snapshot
+       FROM customer_loyalty_ledger
+       WHERE order_id = $1 AND type = 'redeem'
+       ORDER BY created_at ASC, id ASC`,
+      [orderId]
+    )).rows;
+    const redeemResolution = resolveRedemptionExpiry(redeemEntries);
+    let legacyExpiredFlag = false;
+    if (redeemResolution.source !== 'redemption_snapshot' && !originalExpiresAt && currentBalance === 0 && orderAgg?.lastRedeemedAt) {
       const expiredCheck = (await client.query(
         `SELECT (
            $2::timestamptz <= now() - interval '12 months'
@@ -332,9 +404,15 @@ async function previewEarnClawback(client, { customerId, orderId, lock = false, 
          ) AS expired`,
         [customerId, orderAgg.lastRedeemedAt]
       )).rows[0];
-      redeemRefundPastExpiry = Boolean(expiredCheck?.expired);
+      legacyExpiredFlag = Boolean(expiredCheck?.expired);
     }
+    redeemExpiryDecision = classifyRedemptionRefundExpiry({
+      redeemResolution,
+      originalExpiresAt,
+      legacyExpiredFlag
+    });
   }
+  const redeemRefundPastExpiry = redeemExpiryDecision.pastOriginalExpiry;
   const effectivePendingRedeemRefund = revokeEarnOnly ? 0 : pendingRedeemRefund;
 
   if (earnToRevoke <= 0) {
@@ -345,6 +423,8 @@ async function previewEarnClawback(client, { customerId, orderId, lock = false, 
       currentBalance,
       pendingRedeemRefund: effectivePendingRedeemRefund,
       redeemRefundPastExpiry,
+      redeemRefundExpiryState: redeemExpiryDecision.state,
+      redeemRefundExpirySource: redeemExpiryDecision.source,
       alreadyRevoked: earnAlreadyRevoked
     };
   }
@@ -352,7 +432,193 @@ async function previewEarnClawback(client, { customerId, orderId, lock = false, 
   const effectiveBalance = currentBalance + effectivePendingRedeemRefund;
   const recoverableFromBalance = Math.min(effectiveBalance, earnToRevoke);
   const shortfallPoints = Math.max(0, earnToRevoke - recoverableFromBalance);
-  return { earnToRevoke, recoverableFromBalance, shortfallPoints, currentBalance, pendingRedeemRefund: effectivePendingRedeemRefund, redeemRefundPastExpiry, alreadyRevoked: earnAlreadyRevoked };
+  return {
+    earnToRevoke,
+    recoverableFromBalance,
+    shortfallPoints,
+    currentBalance,
+    pendingRedeemRefund: effectivePendingRedeemRefund,
+    redeemRefundPastExpiry,
+    redeemRefundExpiryState: redeemExpiryDecision.state,
+    redeemRefundExpirySource: redeemExpiryDecision.source,
+    alreadyRevoked: earnAlreadyRevoked
+  };
+}
+
+async function previewEarnClawbackBatch(client, items = []) {
+  const output = new Map();
+  const validItems = [];
+  const seenKeys = new Set();
+  for (const item of items) {
+    if (!item?.customerId || !item?.orderId) continue;
+    const key = `${item.customerId}:${item.orderId}:${item.revokeEarnOnly ? '1' : '0'}:${item.retainedEarnBaseVnd ?? 'full'}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    validItems.push({ ...item, _key: key });
+  }
+  if (!validItems.length) return output;
+
+  const fullOnlyItems = validItems.filter(it => it.retainedEarnBaseVnd === null || it.retainedEarnBaseVnd === undefined);
+  const partialItems = validItems.filter(it => it.retainedEarnBaseVnd !== null && it.retainedEarnBaseVnd !== undefined);
+
+  if (fullOnlyItems.length > 0) {
+    const orderIds = [...new Set(fullOnlyItems.map(it => it.orderId))];
+    const customerIds = [...new Set(fullOnlyItems.map(it => it.customerId))];
+    const [ledgerRes, loyaltyRes] = await Promise.all([
+      client.query(
+        `SELECT id, order_id, customer_id, type, points, event_key, created_at, calculation_snapshot
+         FROM customer_loyalty_ledger
+         WHERE order_id = ANY($1::uuid[])
+         ORDER BY order_id, created_at ASC, id ASC`,
+        [orderIds]
+      ),
+      client.query(
+        `SELECT customer_id,
+                CASE WHEN expires_at IS NOT NULL AND expires_at <= now() THEN 0 ELSE points_balance END AS "pointsBalance",
+                expires_at AS "expiresAt"
+         FROM customer_loyalty
+         WHERE customer_id = ANY($1::uuid[])`,
+        [customerIds]
+      )
+    ]);
+
+    const rowsByOrder = new Map();
+    for (const row of ledgerRes.rows) {
+      const list = rowsByOrder.get(row.order_id);
+      if (list) list.push(row);
+      else rowsByOrder.set(row.order_id, [row]);
+    }
+    const loyaltyByCustomer = new Map(loyaltyRes.rows.map(r => [r.customer_id, r]));
+
+    // Identify only legacy items that need a batched expire-ledger fallback check
+    const legacyExpireChecks = [];
+    const prepared = [];
+    const nowMs = Date.now();
+    for (const item of fullOnlyItems) {
+      const rows = rowsByOrder.get(item.orderId) || [];
+      const fullKey = `refund-earn:${item.orderId}`;
+      const partialPrefix = `refund-earn-partial:${item.orderId}:`;
+      const earnAlreadyRevoked = rows.some(r => r.event_key === fullKey);
+      let earnedOnOrder = 0;
+      let totalRedeemed = 0;
+      let totalRefunded = 0;
+      let lastRedeemedAt = null;
+      const redeemEntries = [];
+      let partialReversed = 0;
+
+      for (const r of rows) {
+        if (r.type === 'earn') earnedOnOrder += Math.abs(Number(r.points || 0));
+        if (r.type === 'redeem') {
+          totalRedeemed += Math.abs(Number(r.points || 0));
+          redeemEntries.push(r);
+          if (!lastRedeemedAt || new Date(r.created_at) > new Date(lastRedeemedAt)) {
+            lastRedeemedAt = r.created_at;
+          }
+        }
+        if (r.type === 'refund' && String(r.event_key || '').startsWith('refund-redeem:')) {
+          totalRefunded += Number(r.points || 0);
+        }
+        if (String(r.customer_id) === String(item.customerId) && String(r.event_key || '').startsWith(partialPrefix)) {
+          const val = Number(r.calculation_snapshot?.cumulativeRevokedEarn);
+          if (Number.isSafeInteger(val) && val >= 0) partialReversed = Math.max(partialReversed, val);
+        }
+      }
+
+      const earnToRevoke = earnAlreadyRevoked ? 0 : Math.max(0, earnedOnOrder - partialReversed);
+      const pendingRedeemRefund = Math.max(0, totalRedeemed - totalRefunded);
+      const loyaltyRow = loyaltyByCustomer.get(item.customerId);
+      const currentBalance = Math.max(0, Number(loyaltyRow?.pointsBalance || 0));
+      const originalExpiresAt = loyaltyRow?.expiresAt ?? null;
+      const redeemResolution = pendingRedeemRefund > 0 ? resolveRedemptionExpiry(redeemEntries, nowMs) : null;
+
+      if (pendingRedeemRefund > 0 && redeemResolution?.source !== 'redemption_snapshot' && !originalExpiresAt && currentBalance === 0 && lastRedeemedAt) {
+        legacyExpireChecks.push({ customerId: item.customerId, lastRedeemedAt, key: item._key });
+      }
+      prepared.push({
+        item,
+        earnAlreadyRevoked,
+        earnToRevoke,
+        pendingRedeemRefund,
+        currentBalance,
+        originalExpiresAt,
+        redeemResolution
+      });
+    }
+
+    const legacyExpiredByKey = new Map();
+    if (legacyExpireChecks.length > 0) {
+      const legacyCustomerIds = [...new Set(legacyExpireChecks.map(c => c.customerId))];
+      const expireRows = (await client.query(
+        `SELECT l.customer_id, l.event_key, l.order_id, l.created_at,
+                (SELECT MAX(r2.created_at) FROM customer_loyalty_ledger r2 WHERE r2.order_id = l.order_id AND r2.type = 'redeem') AS "refRedeemAt"
+         FROM customer_loyalty_ledger l
+         WHERE l.customer_id = ANY($1::uuid[]) AND l.type = 'expire'`,
+        [legacyCustomerIds]
+      )).rows;
+      const expiresByCust = new Map();
+      for (const er of expireRows) {
+        const list = expiresByCust.get(er.customer_id);
+        if (list) list.push(er);
+        else expiresByCust.set(er.customer_id, [er]);
+      }
+      const twelveMonthsAgoMs = nowMs - (365 * 24 * 60 * 60 * 1000);
+      for (const chk of legacyExpireChecks) {
+        const redeemedMs = Date.parse(chk.lastRedeemedAt);
+        let expired = Number.isFinite(redeemedMs) && redeemedMs <= twelveMonthsAgoMs;
+        if (!expired) {
+          const custExpires = expiresByCust.get(chk.customerId) || [];
+          expired = custExpires.some(er => {
+            const ek = String(er.event_key || '');
+            if ((ek.startsWith('expire:') || !er.order_id) && Date.parse(er.created_at) >= redeemedMs) return true;
+            if (ek.startsWith('expire-on-refund:') && er.refRedeemAt && Date.parse(er.refRedeemAt) >= redeemedMs) return true;
+            return false;
+          });
+        }
+        legacyExpiredByKey.set(chk.key, expired);
+      }
+    }
+
+    for (const p of prepared) {
+      const { item, earnAlreadyRevoked, earnToRevoke, pendingRedeemRefund, currentBalance, originalExpiresAt, redeemResolution } = p;
+      if (earnToRevoke <= 0 && pendingRedeemRefund <= 0) {
+        output.set(item.orderId, {
+          earnToRevoke: 0, recoverableFromBalance: 0, shortfallPoints: 0, currentBalance: 0,
+          pendingRedeemRefund: 0, alreadyRevoked: earnAlreadyRevoked,
+          redeemRefundPastExpiry: false, redeemRefundExpiryState: 'active', redeemRefundExpirySource: 'none'
+        });
+        continue;
+      }
+      const redeemExpiryDecision = pendingRedeemRefund > 0
+        ? classifyRedemptionRefundExpiry({
+            redeemResolution,
+            originalExpiresAt,
+            legacyExpiredFlag: Boolean(legacyExpiredByKey.get(item._key)),
+            nowMs
+          })
+        : { pastOriginalExpiry: false, state: 'active', source: 'none', snapshotExpiryAt: null };
+      const effectivePendingRedeemRefund = item.revokeEarnOnly ? 0 : pendingRedeemRefund;
+      const effectiveBalance = currentBalance + effectivePendingRedeemRefund;
+      const recoverableFromBalance = earnToRevoke > 0 ? Math.min(effectiveBalance, earnToRevoke) : 0;
+      const shortfallPoints = earnToRevoke > 0 ? Math.max(0, earnToRevoke - recoverableFromBalance) : 0;
+      output.set(item.orderId, {
+        earnToRevoke,
+        recoverableFromBalance,
+        shortfallPoints,
+        currentBalance,
+        pendingRedeemRefund: effectivePendingRedeemRefund,
+        redeemRefundPastExpiry: redeemExpiryDecision.pastOriginalExpiry,
+        redeemRefundExpiryState: redeemExpiryDecision.state,
+        redeemRefundExpirySource: redeemExpiryDecision.source,
+        alreadyRevoked: earnAlreadyRevoked
+      });
+    }
+  }
+
+  for (const item of partialItems) {
+    output.set(item.orderId, await previewEarnClawback(client, { ...item, lock: false }));
+  }
+
+  return output;
 }
 
 async function earnPoints(client, { customerId, orderId, orderTotalVnd, pointsRatio, reason, actor }) {
@@ -556,21 +822,33 @@ async function redeemPoints(client, { customerId, orderId, pointsToRedeem, maxRe
 
   const newBalance = loyalty.pointsBalance + reserved - redeemAmount;
   const newLifetimeSpent = loyalty.lifetimeSpent + redeemAmount;
+  const preRedeemExpiresAt = loyalty.originalExpiresAt ?? loyalty.expiresAt ?? null;
 
-  await client.query(
+  const updatedLoyalty = (await client.query(
     `UPDATE customer_loyalty
      SET points_balance = $2, lifetime_spent = $3,
          expires_at = COALESCE(expires_at, now() + interval '12 months'),
          updated_at = now()
-     WHERE customer_id = $1`,
+     WHERE customer_id = $1
+     RETURNING expires_at`,
     [customerId, newBalance, newLifetimeSpent]
-  );
+  )).rows[0];
+
+  const effectiveExpiryAtRedemption = preRedeemExpiresAt || updatedLoyalty?.expires_at || null;
+  const redeemSnapshot = {
+    version: 2,
+    kind: 'redeem',
+    redeemedPoints: redeemAmount,
+    expiryAtRedemption: effectiveExpiryAtRedemption ? new Date(effectiveExpiryAtRedemption).toISOString() : null,
+    redeemedAt: new Date().toISOString(),
+    policyVersion: REDEEM_POLICY_VERSION
+  };
 
   const entry = await client.query(
-    `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key)
-     VALUES ($1, $2, 'redeem', $3, $4, $5, $6)
+    `INSERT INTO customer_loyalty_ledger (customer_id, order_id, type, points, balance_after, reason, event_key, calculation_snapshot)
+     VALUES ($1, $2, 'redeem', $3, $4, $5, $6, $7::jsonb)
      RETURNING *`,
-    [customerId, orderId || null, -redeemAmount, newBalance, reason || `Tiêu Xu cho đơn hàng #${orderId || ''}`, eventKey]
+    [customerId, orderId || null, -redeemAmount, newBalance, reason || `Tiêu Xu cho đơn hàng #${orderId || ''}`, eventKey, JSON.stringify(redeemSnapshot)]
   );
 
   if (actor) {
@@ -591,6 +869,8 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
 
   let refundedRedeem = 0;
   let graceExtended30Days = false;
+  let redeemRefundExpiryState = null;
+  let redeemRefundExpirySource = null;
   let revokedEarn = 0;
   let unrecoveredEarn = 0;
   let cashRecoveredEarn = 0;
@@ -632,10 +912,17 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
       if (newBalance > 2147483647) throw fail('Số dư Xu vượt giới hạn cho phép.', 409);
       const newSpent = Math.max(0, loyalty.lifetimeSpent - pointsToRefund);
 
+      const redeemEntries = (await client.query(
+        `SELECT id, points, created_at, calculation_snapshot
+         FROM customer_loyalty_ledger
+         WHERE order_id = $1 AND type = 'redeem'
+         ORDER BY created_at ASC, id ASC`,
+        [orderId]
+      )).rows;
+      const redeemResolution = resolveRedemptionExpiry(redeemEntries);
       const effectiveOrigExpiresAt = loyalty.originalExpiresAt ?? loyalty.expiresAt ?? null;
-      const origExpMs = effectiveOrigExpiresAt ? new Date(effectiveOrigExpiresAt).getTime() : NaN;
-      let alreadyPastOriginalExpiry = Number.isFinite(origExpMs) && origExpMs <= Date.now();
-      if (!alreadyPastOriginalExpiry && !effectiveOrigExpiresAt && Number(loyalty.pointsBalance || 0) === 0 && redeemAgg?.lastRedeemedAt) {
+      let legacyExpiredFlag = false;
+      if (redeemResolution.source !== 'redemption_snapshot' && !effectiveOrigExpiresAt && Number(loyalty.pointsBalance || 0) === 0 && redeemAgg?.lastRedeemedAt) {
         const expiredCheck = (await client.query(
           `SELECT (
              $2::timestamptz <= now() - interval '12 months'
@@ -657,10 +944,19 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
            ) AS expired`,
           [customerId, redeemAgg.lastRedeemedAt]
         )).rows[0];
-        alreadyPastOriginalExpiry = Boolean(expiredCheck?.expired);
+        legacyExpiredFlag = Boolean(expiredCheck?.expired);
       }
-      // Policy 1(B): Restore redeemed Xu to usable balance. If original 12-month expiry already passed,
-      // grant a 30-day grace window (never resurrecting a full +12m expiry and never shortening an active expiry).
+      const expiryDecision = classifyRedemptionRefundExpiry({
+        redeemResolution,
+        originalExpiresAt: effectiveOrigExpiresAt,
+        legacyExpiredFlag
+      });
+      const alreadyPastOriginalExpiry = expiryDecision.pastOriginalExpiry;
+      redeemRefundExpiryState = expiryDecision.state;
+      redeemRefundExpirySource = expiryDecision.source;
+      // Policy 1(B) + XU-01: Restore redeemed Xu to usable balance.
+      // - If original expiry (from redemption snapshot or legacy evidence) already passed -> grant >= 30 days grace (never shortening an active longer expiry).
+      // - If original expiry from snapshot is still active -> preserve at least that original expiry without resurrecting a full +12m expiry.
       const restoredBalance = newBalance;
 
       await client.query(
@@ -668,12 +964,13 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
          SET points_balance = $2, lifetime_spent = $3,
              expires_at = CASE
                WHEN $4::boolean THEN GREATEST(COALESCE(expires_at, now() + interval '30 days'), now() + interval '30 days')
+               WHEN $2 > 0 AND $5::timestamptz IS NOT NULL THEN GREATEST(COALESCE(expires_at, $5::timestamptz), $5::timestamptz)
                WHEN $2 > 0 THEN COALESCE(expires_at, now() + interval '12 months')
                ELSE expires_at
              END,
              updated_at = now()
          WHERE customer_id = $1`,
-        [customerId, restoredBalance, newSpent, alreadyPastOriginalExpiry]
+        [customerId, restoredBalance, newSpent, alreadyPastOriginalExpiry, expiryDecision.snapshotExpiryAt]
       );
 
       const refundReason = alreadyPastOriginalExpiry
@@ -759,6 +1056,8 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
         orderId,
         refundedRedeem,
         graceExtended30Days,
+        redeemRefundExpiryState,
+        redeemRefundExpirySource,
         revokedEarn,
         cashRecoveredEarn,
         debtAdded,
@@ -773,6 +1072,8 @@ async function refundPoints(client, { customerId, orderId, reason = 'Hoàn trả
     success: true,
     refundedRedeem,
     graceExtended30Days,
+    redeemRefundExpiryState,
+    redeemRefundExpirySource,
     revokedEarn,
     cashRecoveredEarn,
     debtAdded,
@@ -1074,7 +1375,7 @@ function createLoyaltyApi(pool) {
     }
   );
 
-  return { customer: customerRouter, admin: adminRouter, earnPoints, redeemPoints, refundPoints, previewEarnClawback, adjustPoints };
+  return { customer: customerRouter, admin: adminRouter, earnPoints, redeemPoints, refundPoints, previewEarnClawback, previewEarnClawbackBatch, adjustPoints };
 }
 
 module.exports = {
@@ -1086,7 +1387,10 @@ module.exports = {
   earnPoints,
   redeemPoints,
   refundPoints,
+  resolveRedemptionExpiry,
+  classifyRedemptionRefundExpiry,
   previewEarnClawback,
+  previewEarnClawbackBatch,
   getPendingRefundLockedEarnPoints,
   adjustPoints,
   calculateTier, DEFAULT_POLICY, readPolicy, tierBenefits, policySchema

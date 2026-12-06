@@ -53,18 +53,34 @@ function isOrderDelivered(order, shipment = null) {
 }
 
 /**
- * Determine delivery/completion timestamp of an order.
- * Anchored strictly to immutable order.delivered_at or carrier delivery evidence.
- * Returns null if no confirmed delivery timestamp exists (never shifted by mutable order.updated_at).
+ * Determine verified delivery/completion timestamp of an order (RMA-02).
+ * Anchored strictly to immutable verified delivered_at (carrier event / manual verified / legacy recorded).
+ * NEVER falls back to mutable order.updated_at, shipment.last_synced_at, or unverified sync_fallback timestamps.
  */
+function resolveVerifiedDeliveryTime(order, shipment = null) {
+  if (order?.delivered_at) {
+    if (order.delivered_at_source === 'sync_fallback') {
+      return { verified: false, deliveredAt: null, source: 'sync_fallback' };
+    }
+    const parsed = new Date(order.delivered_at);
+    if (Number.isFinite(parsed.getTime())) {
+      return { verified: true, deliveredAt: parsed, source: order.delivered_at_source || 'order_delivered_at' };
+    }
+  }
+  if (shipment?.delivered_at) {
+    if (shipment.delivered_at_source === 'sync_fallback') {
+      return { verified: false, deliveredAt: null, source: 'sync_fallback' };
+    }
+    const parsed = new Date(shipment.delivered_at);
+    if (Number.isFinite(parsed.getTime())) {
+      return { verified: true, deliveredAt: parsed, source: shipment.delivered_at_source || 'shipment_delivered_at' };
+    }
+  }
+  return { verified: false, deliveredAt: null, source: 'missing' };
+}
+
 function getOrderDeliveredAt(order, shipment = null) {
-  if (order.delivered_at || shipment?.delivered_at) {
-    return new Date(order.delivered_at || shipment.delivered_at);
-  }
-  if (shipment?.status === 'delivered' && shipment?.last_synced_at) {
-    return new Date(shipment.last_synced_at);
-  }
-  return null;
+  return resolveVerifiedDeliveryTime(order, shipment).deliveredAt;
 }
 
 /**
@@ -177,7 +193,7 @@ function addReturnWarrantyGuidance(eligibility, items) {
   };
 }
 
-const { UNSETTLED_MOMO_REFUND_STATUSES, getOrderRefundLedger } = require('./momo-refunds');
+const { UNSETTLED_MOMO_REFUND_STATUSES, getOrderRefundLedger, getOrderRefundLedgerBatch } = require('./momo-refunds');
 const unsettledMomoStates = `(${UNSETTLED_MOMO_REFUND_STATUSES.map(s => `'${s}'`).join(',')})`;
 
 async function restockReturnedItems(client, row, actor) {
@@ -340,31 +356,81 @@ function afterSalesRouter(pool) {
         return res.status(400).json({ error: 'Thư mục yêu cầu chưa hợp lệ.' });
       }
 
-      const result = await pool.query(
-        `SELECT a.*, o.order_number, o.customer_id, o.customer_name, o.phone, o.email, o.status AS order_status, o.payment_status, o.total_vnd
-         FROM order_after_sales a
-         JOIN orders o ON o.id = a.order_id
-         WHERE ($1::text = '' OR a.status = $1)
-         ORDER BY CASE WHEN a.status IN ('resolved', 'rejected') THEN 1 ELSE 0 END, a.created_at DESC
-         LIMIT 100`,
-        [status]
-      );
-      const { previewEarnClawback } = require('./loyalty-api');
+      const { previewEarnClawbackBatch } = require('./loyalty-api');
       const rmaExchange = require('./rma-exchange');
-      const issuesMap = typeof rmaExchange.readIssuesBatch === 'function'
-        ? await rmaExchange.readIssuesBatch(pool, result.rows.map(r => r.id))
-        : null;
+      const hasConnect = pool && typeof pool.connect === 'function';
+      const readClient = hasConnect ? await pool.connect() : pool;
+      let inReadTx = false;
+      let result;
+      let issuesMap = null;
+      let ledgerMap = new Map();
+      let previewMap = new Map();
+      try {
+        if (hasConnect) {
+          await readClient.query('BEGIN TRANSACTION READ ONLY');
+          inReadTx = true;
+        }
+        result = await readClient.query(
+          `SELECT a.*, o.order_number, o.customer_id, o.customer_name, o.phone, o.email, o.status AS order_status, o.payment_status, o.total_vnd
+           FROM order_after_sales a
+           JOIN orders o ON o.id = a.order_id
+           WHERE ($1::text = '' OR a.status = $1)
+           ORDER BY CASE WHEN a.status IN ('resolved', 'rejected') THEN 1 ELSE 0 END, a.created_at DESC
+           LIMIT 100`,
+          [status]
+        );
+        if (result.rows.length > 0) {
+          const uniqueOrders = result.rows.map(item => ({
+            id: item.order_id,
+            payment_status: item.payment_status,
+            total_vnd: item.total_vnd
+          }));
+          const [batchedIssues, batchedLedgers] = await Promise.all([
+            typeof rmaExchange.readIssuesBatch === 'function'
+              ? rmaExchange.readIssuesBatch(readClient, result.rows.map(r => r.id))
+              : Promise.resolve(null),
+            getOrderRefundLedgerBatch(readClient, uniqueOrders)
+          ]);
+          issuesMap = batchedIssues;
+          ledgerMap = batchedLedgers;
+
+          const previewInputs = [];
+          for (const item of result.rows) {
+            const ledger = ledgerMap.get(item.order_id);
+            if (!ledger) continue;
+            if (item.status !== 'resolved' && ledger.unsettledMomoVnd > 0) continue;
+            if (item.kind === 'return' && item.return_type !== 'exchange' && !['resolved', 'rejected'].includes(item.status) && item.customer_id) {
+              previewInputs.push({ customerId: item.customer_id, orderId: item.order_id });
+            }
+          }
+          if (previewInputs.length > 0) {
+            previewMap = await previewEarnClawbackBatch(readClient, previewInputs);
+          }
+          if (!issuesMap) {
+            issuesMap = new Map();
+            for (const item of result.rows) {
+              issuesMap.set(item.id, await rmaExchange.readIssue(readClient, item.id));
+            }
+          }
+        }
+        if (inReadTx) {
+          await readClient.query('COMMIT');
+          inReadTx = false;
+        }
+      } catch (readErr) {
+        if (inReadTx) await readClient.query('ROLLBACK').catch(() => {});
+        throw readErr;
+      } finally {
+        if (hasConnect && typeof readClient.release === 'function') readClient.release();
+      }
+
       for (const item of result.rows) {
-        item.exchange_issue = issuesMap ? (issuesMap.get(item.id) || null) : await rmaExchange.readIssue(pool, item.id);
-        const ledger = await getOrderRefundLedger(pool, {
-          id: item.order_id,
-          payment_status: item.payment_status,
-          total_vnd: item.total_vnd
-        }, { lock: false });
-        item.momo_pending_refund_vnd = String(ledger.unsettledMomoVnd);
-        item.base_collected_vnd = ledger.baseCollectedVnd;
-        item.already_refunded_vnd = ledger.succeededMomoVnd + ledger.momoClawbackVnd + ledger.manualSettledVnd;
-        if (item.status !== 'resolved' && ledger.unsettledMomoVnd > 0) {
+        item.exchange_issue = issuesMap ? (issuesMap.get(item.id) || null) : null;
+        const ledger = ledgerMap.get(item.order_id);
+        item.momo_pending_refund_vnd = String(ledger?.unsettledMomoVnd || 0);
+        item.base_collected_vnd = ledger?.baseCollectedVnd || 0;
+        item.already_refunded_vnd = (ledger?.succeededMomoVnd || 0) + (ledger?.momoClawbackVnd || 0) + (ledger?.manualSettledVnd || 0);
+        if (item.status !== 'resolved' && (ledger?.unsettledMomoVnd || 0) > 0) {
           item.gross_refundable_amount_vnd = null;
           item.refundable_amount_vnd = null;
           item.loyalty_clawback_preview_vnd = 0;
@@ -373,17 +439,17 @@ function afterSalesRouter(pool) {
           item.loyalty_debt_preview = 0;
           continue;
         }
-        const gross = ledger.grossRefundableVnd;
+        const gross = ledger?.grossRefundableVnd || 0;
         item.gross_refundable_amount_vnd = gross;
         item.loyalty_clawback_preview_vnd = Number(item.loyalty_clawback_vnd || 0);
         if (item.kind === 'return' && item.return_type !== 'exchange' && !['resolved', 'rejected'].includes(item.status)) {
           item.loyalty_clawback_preview_vnd = 0;
           item.refundable_amount_vnd = String(gross);
           if (item.customer_id) {
-            const preview = await previewEarnClawback(pool, { customerId: item.customer_id, orderId: item.order_id, lock: false });
-            item.loyalty_redeem_refund_preview = Number(preview.pendingRedeemRefund || 0);
-            item.loyalty_earn_revoke_preview = Number(preview.earnToRevoke || 0);
-            item.loyalty_debt_preview = Number(preview.shortfallPoints || 0);
+            const preview = previewMap.get(item.order_id);
+            item.loyalty_redeem_refund_preview = Number(preview?.pendingRedeemRefund || 0);
+            item.loyalty_earn_revoke_preview = Number(preview?.earnToRevoke || 0);
+            item.loyalty_debt_preview = Number(preview?.shortfallPoints || 0);
           } else {
             item.loyalty_redeem_refund_preview = 0;
             item.loyalty_earn_revoke_preview = 0;
@@ -673,6 +739,7 @@ module.exports = {
   checkReturnEligibility,
   addReturnWarrantyGuidance,
   createCustomerReturnRequest,
+  resolveVerifiedDeliveryTime,
   getOrderDeliveredAt,
   isOrderDelivered,
   RETURN_POLICY_DAYS,

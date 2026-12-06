@@ -69,25 +69,98 @@ async function resolveMomoSettings(poolOrClient, config) {
 
 const UNSETTLED_MOMO_REFUND_STATUSES = Object.freeze(['pending_provider', 'pending', 'ambiguous']);
 
+function toSafeMoneyInt(value, label = 'Số tiền hoàn') {
+  const num = Number(value || 0);
+  if (!Number.isSafeInteger(num)) {
+    throw fail(`${label} vượt giới hạn số nguyên an toàn.`, 503, 'MONEY_OVERFLOW');
+  }
+  return num;
+}
+
+function emptyRefundLedgerInputs() {
+  return {
+    existingRefunds: [],
+    settledRmaVnd: 0,
+    manualRmaClawbackVnd: 0,
+    cancellationSettledVnd: 0,
+    collectedVnd: 0,
+    rawLegacyClawbackVnd: 0
+  };
+}
+
+function calculateRefundLedger(order, inputs = emptyRefundLedgerInputs(), receivedVnd = null) {
+  const existingRefunds = Array.isArray(inputs.existingRefunds) ? inputs.existingRefunds : [];
+  let succeededMomoBig = 0n;
+  let momoClawbackBig = 0n;
+  let unsettledMomoBig = 0n;
+  let reservedMomoBig = 0n;
+  let blockingMomo = null;
+
+  for (const r of existingRefunds) {
+    const amt = BigInt(toSafeMoneyInt(r.amount_vnd, 'Số tiền hoàn MoMo'));
+    const claw = BigInt(toSafeMoneyInt(r.loyalty_clawback_vnd, 'Xu khấu trừ MoMo'));
+    if (r.status === 'succeeded') {
+      succeededMomoBig += amt;
+      momoClawbackBig += claw;
+    }
+    if (UNSETTLED_MOMO_REFUND_STATUSES.includes(r.status)) {
+      unsettledMomoBig += amt;
+    }
+    if (!blockingMomo && (r.status === 'pending_provider' || r.status === 'ambiguous')) {
+      blockingMomo = r;
+    }
+    if (r.status === 'succeeded' || r.status === 'pending') {
+      reservedMomoBig += amt + claw;
+    }
+  }
+
+  const succeededMomoVnd = toSafeMoneyInt(Number(succeededMomoBig), 'Tổng hoàn MoMo');
+  const momoClawbackVnd = toSafeMoneyInt(Number(momoClawbackBig), 'Tổng khấu trừ MoMo');
+  const unsettledMomoVnd = toSafeMoneyInt(Number(unsettledMomoBig), 'Tổng hoàn MoMo chờ xử lý');
+  const reservedMomoVnd = toSafeMoneyInt(Number(reservedMomoBig), 'Tổng hoàn MoMo đã giữ chỗ');
+
+  const settledRmaVnd = toSafeMoneyInt(inputs.settledRmaVnd, 'Tổng hoàn RMA');
+  const manualRmaClawbackVnd = toSafeMoneyInt(inputs.manualRmaClawbackVnd, 'Xu khấu trừ RMA');
+  const cancellationSettledVnd = toSafeMoneyInt(inputs.cancellationSettledVnd, 'Tổng hoàn hủy đơn');
+  const manualSettledVnd = toSafeMoneyInt(settledRmaVnd + cancellationSettledVnd, 'Tổng hoàn thủ công');
+  const collectedVnd = receivedVnd !== null
+    ? toSafeMoneyInt(receivedVnd, 'Tiền thực thu')
+    : toSafeMoneyInt(inputs.collectedVnd, 'Tiền thực thu');
+  const baseCollectedVnd = order.payment_status === 'paid'
+    ? toSafeMoneyInt(order.total_vnd, 'Tổng đơn đã thanh toán')
+    : collectedVnd;
+
+  let legacyClawbackVnd = 0;
+  if (momoClawbackVnd === 0 && manualRmaClawbackVnd === 0 && succeededMomoVnd > 0) {
+    const rawLegacy = Math.max(0, toSafeMoneyInt(inputs.rawLegacyClawbackVnd, 'Khấu trừ Xu lịch sử'));
+    const maxLegacyCap = Math.max(0, baseCollectedVnd - succeededMomoVnd - manualSettledVnd);
+    legacyClawbackVnd = Math.min(maxLegacyCap, rawLegacy);
+  }
+
+  const effectiveMomoClawbackVnd = toSafeMoneyInt(momoClawbackVnd + legacyClawbackVnd, 'Tổng khấu trừ Xu');
+  const effectiveReservedMomoVnd = toSafeMoneyInt(reservedMomoVnd + legacyClawbackVnd, 'Tổng hoàn đã giữ chỗ');
+  const grossRefundableVnd = Math.max(0, baseCollectedVnd - succeededMomoVnd - effectiveMomoClawbackVnd - manualSettledVnd);
+  return {
+    existingRefunds,
+    succeededMomoVnd,
+    momoClawbackVnd: effectiveMomoClawbackVnd,
+    unsettledMomoVnd,
+    blockingMomo,
+    reservedMomoVnd: effectiveReservedMomoVnd,
+    manualSettledVnd,
+    cancellationSettledVnd,
+    collectedVnd,
+    baseCollectedVnd,
+    grossRefundableVnd
+  };
+}
+
 async function getOrderRefundLedger(client, order, { lock = false, receivedVnd = null } = {}) {
   const existingRefunds = (await client.query(
     `SELECT id, status, amount_vnd, COALESCE(loyalty_clawback_vnd, 0)::bigint AS loyalty_clawback_vnd
      FROM momo_refunds WHERE order_id = $1 ORDER BY id ASC${lock ? ' FOR UPDATE' : ''}`,
     [order.id]
   )).rows;
-  const succeededMomoVnd = existingRefunds
-    .filter(r => r.status === 'succeeded')
-    .reduce((sum, r) => sum + Number(r.amount_vnd || 0), 0);
-  const momoClawbackVnd = existingRefunds
-    .filter(r => r.status === 'succeeded')
-    .reduce((sum, r) => sum + Number(r.loyalty_clawback_vnd || 0), 0);
-  const unsettledMomoVnd = existingRefunds
-    .filter(r => UNSETTLED_MOMO_REFUND_STATUSES.includes(r.status))
-    .reduce((sum, r) => sum + Number(r.amount_vnd || 0), 0);
-  const blockingMomo = existingRefunds.find(r => r.status === 'pending_provider' || r.status === 'ambiguous') || null;
-  const reservedMomoVnd = existingRefunds
-    .filter(r => ['succeeded', 'pending'].includes(r.status))
-    .reduce((sum, r) => sum + Number(r.amount_vnd || 0) + Number(r.loyalty_clawback_vnd || 0), 0);
   const manualRmaRow = (await client.query(
     `SELECT COALESCE(SUM(COALESCE(refund_amount_vnd, 0) + COALESCE(loyalty_clawback_vnd, 0)), 0)::bigint AS settled_rma_vnd,
             COALESCE(SUM(COALESCE(loyalty_clawback_vnd, 0)), 0)::bigint AS rma_clawback_vnd
@@ -95,20 +168,25 @@ async function getOrderRefundLedger(client, order, { lock = false, receivedVnd =
      WHERE order_id = $1 AND kind = 'return' AND status = 'resolved'`,
     [order.id]
   )).rows[0];
-  const cancellationRefund = (await client.query(
+  const cancellationRows = (await client.query(
     `SELECT amount_vnd FROM order_cancellation_refunds WHERE order_id = $1${lock ? ' FOR UPDATE' : ''}`,
     [order.id]
-  )).rows[0];
-  const cancellationSettledVnd = Number(cancellationRefund?.amount_vnd || 0);
-  const manualSettledVnd = Number(manualRmaRow?.settled_rma_vnd || 0) + cancellationSettledVnd;
-  const manualRmaClawbackVnd = Number(manualRmaRow?.rma_clawback_vnd || 0);
+  )).rows;
+  const cancellationSettledVnd = cancellationRows.reduce((sum, r) => sum + Number(r.amount_vnd || 0), 0);
   const collectedVnd = receivedVnd !== null
     ? Number(receivedVnd)
-    : Number((await client.query('SELECT COALESCE(SUM(amount_vnd),0) AS received FROM sales_receipts WHERE order_id=$1', [order.id])).rows[0]?.received || 0);
-  const baseCollectedVnd = order.payment_status === 'paid' ? Number(order.total_vnd) : collectedVnd;
+    : Number((await client.query('SELECT COALESCE(SUM(amount_vnd),0)::bigint AS received FROM sales_receipts WHERE order_id=$1', [order.id])).rows[0]?.received || 0);
+
+  const succeededMomoVnd = existingRefunds
+    .filter(r => r.status === 'succeeded')
+    .reduce((sum, r) => sum + Number(r.amount_vnd || 0), 0);
+  const momoClawbackVnd = existingRefunds
+    .filter(r => r.status === 'succeeded')
+    .reduce((sum, r) => sum + Number(r.loyalty_clawback_vnd || 0), 0);
+  const manualRmaClawbackVnd = Number(manualRmaRow?.rma_clawback_vnd || 0);
 
   // Defense-in-depth for pre-migration legacy orders where Xu clawback was only recorded in loyalty ledger / audit_events
-  let legacyClawbackVnd = 0;
+  let rawLegacyClawbackVnd = 0;
   if (momoClawbackVnd === 0 && manualRmaClawbackVnd === 0 && succeededMomoVnd > 0) {
     const legacyRow = (await client.query(
       `SELECT COALESCE(
@@ -131,26 +209,140 @@ async function getOrderRefundLedger(client, order, { lock = false, receivedVnd =
        ) AS legacy_clawback_vnd`,
       [order.id, String(order.id)]
     )).rows[0];
-    const maxLegacyCap = Math.max(0, baseCollectedVnd - succeededMomoVnd - manualSettledVnd);
-    legacyClawbackVnd = Math.min(maxLegacyCap, Math.max(0, Number(legacyRow?.legacy_clawback_vnd || 0)));
+    rawLegacyClawbackVnd = Number(legacyRow?.legacy_clawback_vnd || 0);
   }
 
-  const effectiveMomoClawbackVnd = momoClawbackVnd + legacyClawbackVnd;
-  const effectiveReservedMomoVnd = reservedMomoVnd + legacyClawbackVnd;
-  const grossRefundableVnd = Math.max(0, baseCollectedVnd - succeededMomoVnd - effectiveMomoClawbackVnd - manualSettledVnd);
-  return {
+  return calculateRefundLedger(order, {
     existingRefunds,
-    succeededMomoVnd,
-    momoClawbackVnd: effectiveMomoClawbackVnd,
-    unsettledMomoVnd,
-    blockingMomo,
-    reservedMomoVnd: effectiveReservedMomoVnd,
-    manualSettledVnd,
+    settledRmaVnd: Number(manualRmaRow?.settled_rma_vnd || 0),
+    manualRmaClawbackVnd,
     cancellationSettledVnd,
     collectedVnd,
-    baseCollectedVnd,
-    grossRefundableVnd
-  };
+    rawLegacyClawbackVnd
+  }, receivedVnd);
+}
+
+async function getOrderRefundLedgerBatch(client, orders = []) {
+  const uniqueOrders = [];
+  const seen = new Set();
+  for (const order of orders) {
+    if (!order?.id || seen.has(order.id)) continue;
+    seen.add(order.id);
+    uniqueOrders.push(order);
+  }
+  const output = new Map();
+  if (!uniqueOrders.length) return output;
+
+  const orderIds = uniqueOrders.map(o => o.id);
+  const [momoRes, rmaRes, cancelRes, receiptRes] = await Promise.all([
+    client.query(
+      `SELECT order_id, id, status, amount_vnd, COALESCE(loyalty_clawback_vnd, 0)::bigint AS loyalty_clawback_vnd
+       FROM momo_refunds
+       WHERE order_id = ANY($1::uuid[])
+       ORDER BY order_id, id ASC`,
+      [orderIds]
+    ),
+    client.query(
+      `SELECT order_id,
+              COALESCE(SUM(COALESCE(refund_amount_vnd, 0) + COALESCE(loyalty_clawback_vnd, 0)), 0)::bigint AS settled_rma_vnd,
+              COALESCE(SUM(COALESCE(loyalty_clawback_vnd, 0)), 0)::bigint AS rma_clawback_vnd
+       FROM order_after_sales
+       WHERE order_id = ANY($1::uuid[]) AND kind = 'return' AND status = 'resolved'
+       GROUP BY order_id`,
+      [orderIds]
+    ),
+    client.query(
+      `SELECT order_id, COALESCE(SUM(amount_vnd), 0)::bigint AS amount_vnd
+       FROM order_cancellation_refunds
+       WHERE order_id = ANY($1::uuid[])
+       GROUP BY order_id`,
+      [orderIds]
+    ),
+    client.query(
+      `SELECT order_id, COALESCE(SUM(amount_vnd), 0)::bigint AS received_vnd
+       FROM sales_receipts
+       WHERE order_id = ANY($1::uuid[])
+       GROUP BY order_id`,
+      [orderIds]
+    )
+  ]);
+
+  const momoByOrder = new Map();
+  for (const row of momoRes.rows) {
+    const { order_id: oid, ...refundRow } = row;
+    const list = momoByOrder.get(oid);
+    if (list) list.push(refundRow);
+    else momoByOrder.set(oid, [refundRow]);
+  }
+  const rmaByOrder = new Map(rmaRes.rows.map(r => [r.order_id, r]));
+  const cancelByOrder = new Map(cancelRes.rows.map(r => [r.order_id, Number(r.amount_vnd || 0)]));
+  const receiptByOrder = new Map(receiptRes.rows.map(r => [r.order_id, Number(r.received_vnd || 0)]));
+
+  const legacyCandidateIds = [];
+  for (const order of uniqueOrders) {
+    const refunds = momoByOrder.get(order.id) || [];
+    const succeededMomoVnd = refunds
+      .filter(r => r.status === 'succeeded')
+      .reduce((sum, r) => sum + Number(r.amount_vnd || 0), 0);
+    const momoClawbackVnd = refunds
+      .filter(r => r.status === 'succeeded')
+      .reduce((sum, r) => sum + Number(r.loyalty_clawback_vnd || 0), 0);
+    const manualRmaClawbackVnd = Number(rmaByOrder.get(order.id)?.rma_clawback_vnd || 0);
+    if (momoClawbackVnd === 0 && manualRmaClawbackVnd === 0 && succeededMomoVnd > 0) {
+      legacyCandidateIds.push(order.id);
+    }
+  }
+
+  const legacyByOrder = new Map();
+  if (legacyCandidateIds.length > 0) {
+    const legacyRows = (await client.query(
+      `WITH candidates AS (
+         SELECT unnest($1::uuid[]) AS order_id
+       ),
+       audit_legacy AS (
+         SELECT (ae.metadata->>'orderId')::uuid AS order_id,
+                MAX((ae.metadata->>'cashRecoveredEarn')::bigint) AS audit_clawback_vnd
+         FROM audit_events ae
+         WHERE ae.action = 'loyalty.refund'
+           AND ae.metadata->>'orderId' = ANY($2::text[])
+           AND COALESCE(ae.metadata->>'cashRecoveredEarn', '') ~ '^[0-9]+$'
+           AND (ae.metadata->>'cashRecoveredEarn')::bigint > 0
+         GROUP BY (ae.metadata->>'orderId')::uuid
+       ),
+       ledger_legacy AS (
+         SELECT l.order_id,
+                MAX((substring(l.reason FROM 'khấu trừ tiền hoàn: ([0-9]+) ₫'))::bigint) AS ledger_clawback_vnd
+         FROM customer_loyalty_ledger l
+         WHERE l.order_id = ANY($1::uuid[])
+           AND l.event_key = 'refund-earn:' || l.order_id::text
+           AND l.reason ~ 'khấu trừ tiền hoàn: [0-9]+ ₫'
+         GROUP BY l.order_id
+       )
+       SELECT c.order_id,
+              COALESCE(a.audit_clawback_vnd, l.ledger_clawback_vnd, 0::bigint) AS legacy_clawback_vnd
+       FROM candidates c
+       LEFT JOIN audit_legacy a ON a.order_id = c.order_id
+       LEFT JOIN ledger_legacy l ON l.order_id = c.order_id`,
+      [legacyCandidateIds, legacyCandidateIds.map(String)]
+    )).rows;
+    for (const row of legacyRows) {
+      legacyByOrder.set(row.order_id, Number(row.legacy_clawback_vnd || 0));
+    }
+  }
+
+  for (const order of uniqueOrders) {
+    const rmaRow = rmaByOrder.get(order.id);
+    output.set(order.id, calculateRefundLedger(order, {
+      existingRefunds: momoByOrder.get(order.id) || [],
+      settledRmaVnd: Number(rmaRow?.settled_rma_vnd || 0),
+      manualRmaClawbackVnd: Number(rmaRow?.rma_clawback_vnd || 0),
+      cancellationSettledVnd: cancelByOrder.get(order.id) || 0,
+      collectedVnd: receiptByOrder.get(order.id) || 0,
+      rawLegacyClawbackVnd: legacyByOrder.get(order.id) || 0
+    }));
+  }
+
+  return output;
 }
 
 async function finalizeSucceededMomoRefundEffects(client, { orderId, actor = null, refundId = null }) {
@@ -613,7 +805,9 @@ async function reconcileNextMomoRefund(pool, config, options = {}) {
 
 module.exports = {
   UNSETTLED_MOMO_REFUND_STATUSES,
+  calculateRefundLedger,
   getOrderRefundLedger,
+  getOrderRefundLedgerBatch,
   initiateMomoRefund,
   queryMomoRefundStatus,
   listMomoRefunds,

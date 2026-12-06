@@ -98,15 +98,25 @@ test('Customer After-Sales & Self-Service Return Suite', async (t) => {
     assert.equal(freshRes.policyWindowDays, 7);
     assert.ok(freshRes.daysRemaining >= 4 && freshRes.daysRemaining <= 6);
 
-    // 1b. Missing order.delivered_at but confirmed carrier delivery proof -> uses carrier timestamp
+    // 1b. Missing order.delivered_at but confirmed immutable shipment.delivered_at -> uses carrier timestamp
     const carrierRes = checkReturnEligibility(
       { status: 'completed', delivered_at: null, updated_at: new Date().toISOString() },
       null,
       null,
-      { status: 'delivered', last_synced_at: new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString() }
+      { status: 'delivered', delivered_at: new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString(), delivered_at_source: 'carrier_event' }
     );
     assert.equal(carrierRes.eligible, true);
     assert.ok(carrierRes.daysRemaining >= 3 && carrierRes.daysRemaining <= 5);
+
+    // 1b-2. RMA-02: mutable shipment.last_synced_at alone MUST NOT substitute for verified delivered_at
+    const syncOnlyRes = checkReturnEligibility(
+      { status: 'completed', delivered_at: null, updated_at: new Date().toISOString() },
+      null,
+      null,
+      { status: 'delivered', delivered_at: null, last_synced_at: new Date(Date.now() - 1 * 24 * 3600 * 1000).toISOString() }
+    );
+    assert.equal(syncOnlyRes.eligible, false);
+    assert.equal(syncOnlyRes.code, 'DELIVERY_DATE_UNVERIFIED');
 
     // 1c. Legacy completed order with NO delivered_at and NO carrier proof -> requires Care+ verification (never shifted by mutable updated_at)
     const unverifiedRes = checkReturnEligibility({

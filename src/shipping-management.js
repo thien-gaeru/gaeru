@@ -705,7 +705,35 @@ async function reconcileWaybillAttempt(client, { attemptId, reason, actor }) {
   return {message:'Đã ghi nhận đối chiếu thủ công: hãng chưa có vận đơn. Thao tác này không gửi lại; bạn có thể chủ động tạo yêu cầu mới.'};
 }
 
-async function applyCarrierDeliveryTransition(client, shipment, newNormalizedStatus, actor) {
+const VERIFIED_DELIVERY_SKEW_MS = 5 * 60 * 1000;
+
+function resolveVerifiedDeliveryEvent(shipment, {
+  normalizedStatus,
+  trackingNumber = null,
+  eventTime = null,
+  sourceVerified = false,
+  source = 'carrier_event',
+  nowMs = Date.now()
+} = {}) {
+  if (normalizedStatus !== 'delivered') return null;
+  if (!sourceVerified || !eventTime) return null;
+  if (trackingNumber && shipment?.tracking_number && String(trackingNumber).trim() !== String(shipment.tracking_number).trim()) {
+    return null;
+  }
+  const ms = eventTime instanceof Date ? eventTime.getTime() : Date.parse(String(eventTime));
+  if (!Number.isFinite(ms)) return null;
+  if (ms > nowMs + VERIFIED_DELIVERY_SKEW_MS) return null;
+  if (shipment?.created_at) {
+    const createdMs = Date.parse(shipment.created_at);
+    if (Number.isFinite(createdMs) && ms < createdMs - VERIFIED_DELIVERY_SKEW_MS) return null;
+  }
+  return {
+    deliveredAt: new Date(ms).toISOString(),
+    source: source === 'manual_verified' ? 'manual_verified' : 'carrier_event'
+  };
+}
+
+async function applyCarrierDeliveryTransition(client, shipment, newNormalizedStatus, actor, deliveryEvidence = null) {
   let updatedOrderStatus = shipment.orderStatus;
   const isTerminalBlocked = shipment.orderStatus === 'cancelled' || Boolean(shipment.orderReturnCompletedAt);
   if (isTerminalBlocked) return updatedOrderStatus;
@@ -720,18 +748,20 @@ async function applyCarrierDeliveryTransition(client, shipment, newNormalizedSta
   }
 
   if (newNormalizedStatus === 'delivered') {
+    const verifiedDeliveredAt = deliveryEvidence?.deliveredAt || null;
+    const deliverySource = deliveryEvidence?.source || (verifiedDeliveredAt ? 'carrier_event' : 'sync_fallback');
     // Tự động xác nhận hoàn thành nghiệm thu đơn hàng cho đơn đã giao thành công sau khi nhận phản hồi từ bên vận chuyển
     if (shipment.orderStatus !== 'completed') {
       updatedOrderStatus = 'completed';
       if (shipment.orderPaymentMethod === 'cod' && shipment.orderPaymentStatus !== 'paid') {
         await client.query(
-          'UPDATE orders SET status = $2, payment_status = $3, confirmed_at = COALESCE(confirmed_at, now()), delivered_at = COALESCE(delivered_at, now()), updated_at = now() WHERE id = $1',
-          [shipment.order_id, 'completed', 'paid']
+          'UPDATE orders SET status = $2, payment_status = $3, confirmed_at = COALESCE(confirmed_at, now()), delivered_at = COALESCE(delivered_at, $4::timestamptz, now()), delivered_at_source = COALESCE(delivered_at_source, $5), updated_at = now() WHERE id = $1',
+          [shipment.order_id, 'completed', 'paid', verifiedDeliveredAt, deliverySource]
         );
       } else {
         await client.query(
-          'UPDATE orders SET status = $2, confirmed_at = COALESCE(confirmed_at, now()), delivered_at = COALESCE(delivered_at, now()), updated_at = now() WHERE id = $1',
-          [shipment.order_id, 'completed']
+          'UPDATE orders SET status = $2, confirmed_at = COALESCE(confirmed_at, now()), delivered_at = COALESCE(delivered_at, $3::timestamptz, now()), delivered_at_source = COALESCE(delivered_at_source, $4), updated_at = now() WHERE id = $1',
+          [shipment.order_id, 'completed', verifiedDeliveredAt, deliverySource]
         );
       }
 
@@ -771,8 +801,8 @@ async function applyCarrierDeliveryTransition(client, shipment, newNormalizedSta
       });
     } else {
       await client.query(
-        'UPDATE orders SET delivered_at = COALESCE(delivered_at, now()), updated_at = now() WHERE id = $1',
-        [shipment.order_id]
+        'UPDATE orders SET delivered_at = COALESCE(delivered_at, $2::timestamptz, now()), delivered_at_source = COALESCE(delivered_at_source, $3), updated_at = now() WHERE id = $1',
+        [shipment.order_id, verifiedDeliveredAt, deliverySource]
       );
     }
   }
@@ -1047,9 +1077,13 @@ async function settleSingleCarrierCodInTx(client, {
       finalOrderStatus = 'completed';
       await client.query(
         `UPDATE orders
-         SET payment_status = 'paid', status = 'completed', confirmed_at = COALESCE(confirmed_at, now()), delivered_at = COALESCE(delivered_at, now()), updated_at = now()
+         SET payment_status = 'paid', status = 'completed',
+             confirmed_at = COALESCE(confirmed_at, now()),
+             delivered_at = COALESCE(delivered_at, $2::timestamptz, now()),
+             delivered_at_source = COALESCE(delivered_at_source, $3),
+             updated_at = now()
          WHERE id = $1`,
-        [orderId]
+        [orderId, shipment.delivered_at || null, shipment.delivered_at_source || 'sync_fallback']
       );
       if (shipment.orderCustomerId && Number(shipment.orderTotalVnd) > 0 && !shipment.orderReturnCompletedAt) {
         const { earnPoints } = require('./loyalty-api');
@@ -1306,7 +1340,7 @@ async function listCodSettlements(pool, { carrierId = '', settlementStatus = '',
   };
 }
 
-async function confirmCarrierPortalStatus(pool, { orderId, targetStatus, evidenceNote, actor }) {
+async function confirmCarrierPortalStatus(pool, { orderId, targetStatus, evidenceNote, deliveredAt = null, actor }) {
   if (!['delivered', 'cancelled'].includes(targetStatus)) {
     throw fail('Trạng thái đối chiếu cổng hãng chỉ hỗ trợ Đã giao hàng (delivered) hoặc Đã hủy (cancelled).', 400);
   }
@@ -1354,6 +1388,19 @@ async function confirmCarrierPortalStatus(pool, { orderId, targetStatus, evidenc
       description: `Đối chiếu thủ công từ cổng hãng (${actor?.username || 'admin'}): ${cleanNote}`
     });
 
+    const manualEvidence = targetStatus === 'delivered'
+      ? resolveVerifiedDeliveryEvent(shipment, {
+          normalizedStatus: 'delivered',
+          trackingNumber: shipment.tracking_number,
+          eventTime: deliveredAt || new Date(),
+          sourceVerified: true,
+          source: 'manual_verified'
+        })
+      : null;
+    if (targetStatus === 'delivered' && deliveredAt && !manualEvidence) {
+      throw fail('Thời điểm giao hàng xác nhận không hợp lệ (không thể nằm trong tương lai hoặc trước thời điểm tạo vận đơn).', 400);
+    }
+
     await client.query(
       `UPDATE carrier_shipments
        SET status = $2,
@@ -1361,15 +1408,17 @@ async function confirmCarrierPortalStatus(pool, { orderId, targetStatus, evidenc
            carrier_status_raw = 'manual_portal_reconciliation',
            carrier_status_desc = $3,
            tracking_history = $4,
+           delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, $5::timestamptz) ELSE delivered_at END,
+           delivered_at_source = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at_source, $6) ELSE delivered_at_source END,
            last_synced_at = now(),
            updated_at = now()
        WHERE id = $1`,
-      [shipment.id, targetStatus, cleanNote, JSON.stringify(history)]
+      [shipment.id, targetStatus, cleanNote, JSON.stringify(history), manualEvidence?.deliveredAt || null, manualEvidence?.source || null]
     );
 
     let updatedOrderStatus = shipment.orderStatus;
     if (targetStatus === 'delivered') {
-      updatedOrderStatus = await applyCarrierDeliveryTransition(client, shipment, 'delivered', actor);
+      updatedOrderStatus = await applyCarrierDeliveryTransition(client, shipment, 'delivered', actor, manualEvidence);
     }
 
     await appendAudit(client, {
@@ -1476,12 +1525,25 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
           description: trackingData.statusDescription || ''
         }];
 
+    const syncDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
+      normalizedStatus: newNormalizedStatus,
+      trackingNumber: shipment.tracking_number,
+      eventTime: incomingEventTime,
+      sourceVerified: true,
+      source: 'carrier_event'
+    });
+    const syncDeliverySource = newNormalizedStatus === 'delivered'
+      ? (syncDeliveryEvidence ? 'carrier_event' : 'sync_fallback')
+      : null;
+
     await client.query(
       `UPDATE carrier_shipments
        SET status = $2,
            status_version = status_version + 1,
            cod_settlement_status = CASE WHEN $2 = 'returned' AND cod_settlement_status <> 'settled' THEN 'not_applicable' ELSE cod_settlement_status END,
            provider_event_time = COALESCE($6::timestamptz, provider_event_time),
+           delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, $7::timestamptz) ELSE delivered_at END,
+           delivered_at_source = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at_source, $8) ELSE delivered_at_source END,
            carrier_status_raw = $3,
            carrier_status_desc = $4,
            tracking_history = $5,
@@ -1494,11 +1556,13 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
         trackingData.carrierStatusRaw,
         trackingData.statusDescription,
         JSON.stringify(history),
-        incomingEventTime ? incomingEventTime.toISOString() : null
+        incomingEventTime ? incomingEventTime.toISOString() : null,
+        syncDeliveryEvidence?.deliveredAt || null,
+        syncDeliverySource
       ]
     );
 
-    const updatedOrderStatus = await applyCarrierDeliveryTransition(client, shipment, newNormalizedStatus, actor);
+    const updatedOrderStatus = await applyCarrierDeliveryTransition(client, shipment, newNormalizedStatus, actor, syncDeliveryEvidence);
 
     await appendAudit(client, {
       actor,
@@ -1723,12 +1787,25 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
       description: webhookDesc || `Cập nhật từ Webhook ${CARRIER_NAMES[carrierId] || carrierId}`
     });
 
+    const webhookDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
+      normalizedStatus,
+      trackingNumber: shipment.tracking_number,
+      eventTime: incomingEventTime,
+      sourceVerified: true,
+      source: 'carrier_event'
+    });
+    const webhookDeliverySource = normalizedStatus === 'delivered'
+      ? (webhookDeliveryEvidence ? 'carrier_event' : 'sync_fallback')
+      : null;
+
     await client.query(
       `UPDATE carrier_shipments
        SET status = $2,
            status_version = status_version + 1,
            cod_settlement_status = CASE WHEN $2 = 'returned' AND cod_settlement_status <> 'settled' THEN 'not_applicable' ELSE cod_settlement_status END,
            provider_event_time = COALESCE($6::timestamptz, provider_event_time),
+           delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, $7::timestamptz) ELSE delivered_at END,
+           delivered_at_source = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at_source, $8) ELSE delivered_at_source END,
            carrier_status_raw = $3,
            carrier_status_desc = $4,
            tracking_history = $5,
@@ -1741,14 +1818,16 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
         String(rawStatus),
         webhookDesc || '',
         JSON.stringify(history),
-        incomingEventTime ? incomingEventTime.toISOString() : null
+        incomingEventTime ? incomingEventTime.toISOString() : null,
+        webhookDeliveryEvidence?.deliveredAt || null,
+        webhookDeliverySource
       ]
     );
 
     const nextCodSettlementStatus = (normalizedStatus === 'returned' && shipment.cod_settlement_status !== 'settled')
       ? 'not_applicable'
       : shipment.cod_settlement_status;
-    const updatedOrderStatus = await applyCarrierDeliveryTransition(client, shipment, normalizedStatus, actor);
+    const updatedOrderStatus = await applyCarrierDeliveryTransition(client, shipment, normalizedStatus, actor, webhookDeliveryEvidence);
 
     await appendAudit(client, {
       actor,
@@ -2343,6 +2422,7 @@ module.exports = {
   quoteShippingFee,
   invalidateShippingQuoteCache,
   canAdvanceCarrierStatus,
+  resolveVerifiedDeliveryEvent,
   applyCarrierDeliveryTransition,
   signGuestTrackingToken,
   verifyGuestTrackingToken

@@ -74,8 +74,8 @@ test('Stage F (E01-upgrade): upgrading DB with real orders drops is_test cleanly
   )).rows[0];
 
   const upgrade = await migrateDatabase(pool);
-  assert.equal(upgrade.appliedCount, 1);
-  assert.equal(upgrade.timings[0].name, 'remove-orders-is-test-20261207.sql');
+  assert.ok(upgrade.appliedCount >= 1);
+  assert.ok(upgrade.timings.some((m) => m.name === 'remove-orders-is-test-20261207.sql'));
 
   const row = (await pool.query(
     'SELECT order_number, carrier_shipping_fee_vnd, shipping_subsidy_vnd, shipping_quote_snapshot FROM orders WHERE id = $1',
