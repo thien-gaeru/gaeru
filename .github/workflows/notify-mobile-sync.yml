@@ -1,13 +1,7 @@
-name: Notify Mobile App on Web Changes
+name: Notify Mobile App on Web Changes (Disabled)
 
+# Disabled: mobile app deployment halted; manual-only + job guard prevent any dispatch.
 on:
-  push:
-    branches: [gaeru, main]
-    paths:
-      - 'assets/**'
-      - 'content/**'
-      - 'brand.css'
-      - 'src/**'
   workflow_dispatch:
 
 permissions: {}
@@ -15,6 +9,7 @@ permissions: {}
 jobs:
   dispatch-to-mobile:
     name: Dispatch Event to gaeru-mobile
+    if: false
     runs-on: ubuntu-latest
     steps:
       - name: Mint short-lived GitHub App token (preferred over static PAT)
