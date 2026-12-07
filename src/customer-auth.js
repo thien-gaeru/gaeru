@@ -1,4 +1,4 @@
-const { createHash, randomBytes } = require("node:crypto");
+const { createHash, randomBytes, timingSafeEqual } = require("node:crypto");
 const bcrypt = require("bcryptjs");
 const { Router } = require("express");
 const { rateLimit } = require("express-rate-limit");
@@ -7,6 +7,23 @@ const { z } = require("zod");
 const { requireCsrf } = require("./security");
 const { withTransaction } = require("./db");
 const { isDisposableEmail, isPermanentSendMailError, isValidVietnamMobile, checkCustomerPhoneStatus, checkCustomerRegEmailStatus, deliverRegistrationNotificationEmail, autoLockAccount } = require("./customer-lifecycle");
+
+function buildCustomerResetFingerprint(customer) {
+  return createHash("sha256")
+    .update(JSON.stringify({
+      email: String(customer?.email || "").trim().toLowerCase(),
+      phone: String(customer?.phone || "").trim(),
+      passwordHash: String(customer?.password_hash || "")
+    }))
+    .digest("hex");
+}
+
+function safeDigestEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  return bufA.byteLength === bufB.byteLength && timingSafeEqual(bufA, bufB);
+}
 
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync(randomBytes(24).toString("hex"), 12);
 const registrationSchema = z.object({
@@ -366,24 +383,37 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
 
       const token = randomBytes(32).toString("base64url");
       const tokenHash = createHash("sha256").update(token).digest("hex");
-      const tokenIssued = await withTransaction(pool, async (client) => {
-        // Canonical lock order (ACC-02 / AUTH-MAIL-01): account_security -> customers -> reset tokens
+      const issued = await withTransaction(pool, async (client) => {
+        // Canonical lock order (ACC-02 / ACC-03): account_security -> customers -> reset tokens
         const { lockCustomer } = require("./account-retention");
         const lockedCustomer = await lockCustomer(client, customer.id);
-        if (!lockedCustomer || !lockedCustomer.active || lockedCustomer.deleted_at) return false;
+        if (!lockedCustomer || !lockedCustomer.active || lockedCustomer.deleted_at) return null;
+        // ACC-03: Re-verify canonical contact under lock so concurrent email/phone changes cannot issue a token to stale contact.
+        const lockedEmail = String(lockedCustomer.email || "").trim().toLowerCase();
+        const phoneCandidates = loginPhoneCandidates(parsed.data.phone);
+        if (lockedEmail !== parsed.data.email || !phoneCandidates.includes(String(lockedCustomer.phone || "").trim())) {
+          return null;
+        }
+        const secRow = (await client.query(
+          "SELECT version FROM account_security WHERE account_key = $1",
+          ["customer:" + lockedCustomer.id]
+        )).rows[0];
+        const securityVersion = Number(secRow?.version || 1);
+        const credentialFingerprint = buildCustomerResetFingerprint(lockedCustomer);
         await client.query(
           `DELETE FROM customer_password_reset_tokens
            WHERE customer_id = $1 AND used_at IS NULL`,
           [lockedCustomer.id]
         );
         await client.query(
-          `INSERT INTO customer_password_reset_tokens (customer_id, token_hash, expires_at)
-           VALUES ($1, $2, now() + interval '30 minutes')`,
-          [lockedCustomer.id, tokenHash]
+          `INSERT INTO customer_password_reset_tokens
+             (customer_id, token_hash, expires_at, issued_email, security_version, credential_fingerprint)
+           VALUES ($1, $2, now() + interval '30 minutes', $3, $4, $5)`,
+          [lockedCustomer.id, tokenHash, lockedEmail, securityVersion, credentialFingerprint]
         );
-        return true;
+        return { recipientEmail: lockedCustomer.email };
       });
-      if (!tokenIssued) {
+      if (!issued) {
         return res.json({ message: "Nếu thông tin khớp với tài khoản, GAERU sẽ gửi hướng dẫn khôi phục đến email đã đăng ký." });
       }
 
@@ -394,10 +424,10 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
         await mailer.sendMail({
           from: require("./smtp-delivery").resolveFrom({ smtp: smtpConfig }),
           replyTo: require("./smtp-delivery").resolveReplyTo({ smtp: smtpConfig }),
-          to: customer.email,
+          to: issued.recipientEmail,
           subject: "Khôi phục mật khẩu tài khoản GAERU",
           text: `GAERU nhận được yêu cầu đặt lại mật khẩu. Mở liên kết dùng một lần trong vòng 30 phút: ${resetUrl.toString()}\n\nNếu bạn không yêu cầu, hãy bỏ qua email này.`,
-          html: require("./smtp-delivery").renderGaeruEmailHtml({ config: { smtp: smtpConfig }, heading: "Đặt lại mật khẩu GAERU", badge: "BẢO MẬT TÀI KHOẢN", badgeTone: "blue", preheader: "Liên kết đặt lại mật khẩu tài khoản GAERU (hiệu lực 30 phút).", leadText: "GAERU nhận được yêu cầu thiết lập lại mật khẩu cho tài khoản của bạn. Bấm nút bên dưới để tạo mật khẩu mới an toàn.", htmlBodyText: "", summaryRows: [{ label: "Email tài khoản", value: customer.email }, { label: "Hiệu lực liên kết", value: "30 phút · Dùng một lần" }], warningNote: "Nếu bạn không thực hiện yêu cầu này, hãy bỏ qua email — mật khẩu hiện tại của bạn vẫn giữ nguyên và an toàn.", actionUrl: resetUrl.toString(), actionLabel: "Đặt lại mật khẩu mới", showActionFallback: true }),
+          html: require("./smtp-delivery").renderGaeruEmailHtml({ config: { smtp: smtpConfig }, heading: "Đặt lại mật khẩu GAERU", badge: "BẢO MẬT TÀI KHOẢN", badgeTone: "blue", preheader: "Liên kết đặt lại mật khẩu tài khoản GAERU (hiệu lực 30 phút).", leadText: "GAERU nhận được yêu cầu thiết lập lại mật khẩu cho tài khoản của bạn. Bấm nút bên dưới để tạo mật khẩu mới an toàn.", htmlBodyText: "", summaryRows: [{ label: "Email tài khoản", value: issued.recipientEmail }, { label: "Hiệu lực liên kết", value: "30 phút · Dùng một lần" }], warningNote: "Nếu bạn không thực hiện yêu cầu này, hãy bỏ qua email — mật khẩu hiện tại của bạn vẫn giữ nguyên và an toàn.", actionUrl: resetUrl.toString(), actionLabel: "Đặt lại mật khẩu mới", showActionFallback: true }),
           messageId: require("./smtp-delivery").buildMessageId("reset", { smtp: smtpConfig })
         });
       } catch (error) {
@@ -437,7 +467,10 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
         if (!lockedCustomer || !lockedCustomer.active || lockedCustomer.deleted_at) return false;
 
         const tokenResult = await client.query(
-          `SELECT id, customer_id AS "customerId"
+          `SELECT id, customer_id AS "customerId",
+                  issued_email AS "issuedEmail",
+                  security_version AS "securityVersion",
+                  credential_fingerprint AS "credentialFingerprint"
            FROM customer_password_reset_tokens
            WHERE token_hash = $1 AND customer_id = $2 AND used_at IS NULL AND expires_at > now()
            FOR UPDATE`,
@@ -445,6 +478,24 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
         );
         const resetToken = tokenResult.rows[0];
         if (!resetToken) return false;
+
+        // ACC-03: Fail-closed security binding check under lock (reject legacy unbound or stale-state tokens).
+        const secRow = (await client.query(
+          "SELECT version FROM account_security WHERE account_key = $1",
+          ["customer:" + lockedCustomer.id]
+        )).rows[0];
+        const currentSecVersion = Number(secRow?.version || 1);
+        const currentEmail = String(lockedCustomer.email || "").trim().toLowerCase();
+        const currentFingerprint = buildCustomerResetFingerprint(lockedCustomer);
+        const bindingValid = Boolean(
+          resetToken.issuedEmail &&
+          String(resetToken.issuedEmail).trim().toLowerCase() === currentEmail &&
+          resetToken.securityVersion !== null &&
+          resetToken.securityVersion !== undefined &&
+          Number(resetToken.securityVersion) === currentSecVersion &&
+          safeDigestEqual(resetToken.credentialFingerprint, currentFingerprint)
+        );
+        if (!bindingValid) return false;
 
         const updateResult = await client.query(
           `UPDATE customers SET password_hash = $2, checkout_pending=false, updated_at = now()
@@ -674,4 +725,4 @@ function startCustomerSession(req, res, next, customer, accountSecurity, { redir
   });
 }
 
-module.exports = { createCustomerAuthRouter, normalizePhone, startCustomerSession };
+module.exports = { createCustomerAuthRouter, normalizePhone, startCustomerSession, buildCustomerResetFingerprint };

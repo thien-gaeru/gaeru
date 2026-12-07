@@ -169,6 +169,10 @@ test("password reset requires matching email and phone, sends a single-use link,
     connect: async () => ({
       query: async (sql, values) => {
         if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+        if (sql.includes("INSERT INTO account_security")) return { rows: [] };
+        if (sql.includes("SELECT account_key FROM account_security")) return { rows: [{ account_key: values[0] }] };
+        if (sql.includes("SELECT version FROM account_security")) return { rows: [{ version: 1 }] };
+        if (sql.includes("UPDATE account_security SET version")) return { rowCount: 1, rows: [] };
         if (sql.includes("SELECT 1 FROM customers WHERE id=$1")) return { rows: [{ 1: 1 }] };
         if (sql.includes("FROM customers WHERE id=$1 FOR UPDATE") || sql.includes("SELECT id FROM customers WHERE id = $1 FOR UPDATE")) {
           return { rows: [{ ...customer, active: true, deleted_at: null }] };
@@ -178,16 +182,25 @@ test("password reset requires matching email and phone, sends a single-use link,
           return { rows: [] };
         }
         if (sql.includes("INSERT INTO customer_password_reset_tokens")) {
-          savedTokens.set(values[1], customer.id);
+          savedTokens.set(values[1], {
+            customerId: customer.id,
+            issuedEmail: values[2] || customer.email,
+            securityVersion: values[3] ?? 1,
+            credentialFingerprint: values[4] || null
+          });
           return { rows: [] };
         }
         if (sql.includes("SELECT customer_id AS") && sql.includes("FROM customer_password_reset_tokens") && !sql.includes("FOR UPDATE")) {
           return { rows: !tokenUsed && savedTokens.has(values[0]) ? [{ customerId: customer.id }] : [] };
         }
         if (sql.includes("FROM customer_password_reset_tokens") && sql.includes("FOR UPDATE")) {
-          return { rows: !tokenUsed && savedTokens.has(values[0]) ? [{
+          const entry = savedTokens.get(values[0]);
+          return { rows: !tokenUsed && entry ? [{
             id: "22222222-2222-4222-8222-222222222222",
-            customerId: customer.id
+            customerId: entry.customerId,
+            issuedEmail: entry.issuedEmail,
+            securityVersion: entry.securityVersion,
+            credentialFingerprint: entry.credentialFingerprint
           }] : [] };
         }
         if (sql.includes("UPDATE customers SET password_hash")) {

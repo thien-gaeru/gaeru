@@ -476,9 +476,8 @@ function attachShoppingChat({publicApi,admin,pool,config,owns,wrap,limit,chunkLi
       items=rows.map(c=>({id:c.id,title:c.title,text:'Chương trình: '+c.title+'\n'+c.body.slice(0,2400)+'\nHiệu lực đến '+date(c.ends_at)+' (giờ Việt Nam).\nXem chương trình trong Tài khoản → Ví voucher & ưu đãi.'}));
     }else{
       const customerId=req.chatThread.customer_id;
-      const isBootstrapOwner=Boolean(req.admin?.source==='bootstrap'&&(req.admin?.isOwner||req.admin?.role==='owner'));
       const orderQuery=typeof req.query.q==='string'?req.query.q.trim().slice(0,64):'';
-      const orderSelect=`SELECT o.id, o.order_number, o.customer_name, o.phone, o.email, o.address, o.city,
+      const orderSelect=`SELECT o.id, o.customer_id, o.order_number, o.customer_name, o.phone, o.city,
                o.status, o.payment_method, o.payment_status, o.total_vnd, o.created_at,
                COALESCE((SELECT jsonb_agg(jsonb_build_object('name', i.product_name, 'variant', i.variant_name, 'quantity', i.quantity, 'lineTotalVnd', i.line_total_vnd))
                  FROM order_items i WHERE i.order_id = o.id), '[]'::jsonb) AS items
@@ -488,27 +487,21 @@ function attachShoppingChat({publicApi,admin,pool,config,owns,wrap,limit,chunkLi
         rows=(await pool.query(
           `${orderSelect}
            WHERE o.customer_id = $1 AND o.anonymized_at IS NULL
+             AND ($3::text = '' OR upper(o.order_number) = upper($3))
            ORDER BY o.created_at DESC, o.id DESC LIMIT 25 OFFSET $2`,
-          [customerId, (page - 1) * 25]
+          [customerId, (page - 1) * 25, orderQuery]
         )).rows;
       }else if(orderQuery){
-        // Guest threads never expose registered customers' orders; lookup only exact guest order number
+        // CHAT-PRIVACY-01: Guest threads NEVER list arbitrary unrelated orders; lookup only exact guest order number.
         rows=(await pool.query(
           `${orderSelect}
            WHERE o.customer_id IS NULL AND o.anonymized_at IS NULL AND upper(o.order_number) = upper($1)
            ORDER BY o.created_at DESC, o.id DESC LIMIT 5`,
           [orderQuery]
         )).rows;
-      }else if(isBootstrapOwner){
-        // Bootstrap owner may inspect recent guest-only orders (never registered customer orders)
-        rows=(await pool.query(
-          `${orderSelect}
-           WHERE o.customer_id IS NULL AND o.anonymized_at IS NULL
-           ORDER BY o.created_at DESC, o.id DESC LIMIT 25 OFFSET $1`,
-          [(page - 1) * 25]
-        )).rows;
       }
 
+      const { maskName, maskPhone } = require('./tracking-api');
       const statusLabels={pending:'Chờ xác nhận',confirmed:'Đã xác nhận',processing:'Đang chuẩn bị',shipped:'Đang giao hàng',completed:'Hoàn tất',cancelled:'Đã hủy'};
       const paymentLabels={pending:'Chưa thanh toán',paid:'Đã thanh toán'};
       items=rows.map(o=>{
@@ -519,15 +512,46 @@ function attachShoppingChat({publicApi,admin,pool,config,owns,wrap,limit,chunkLi
         const itemsList=(Array.isArray(o.items)&&o.items.length)
           ?o.items.map(it=>`+ ${it.name}${it.variant?' · '+it.variant:''} × ${it.quantity} (${money(it.lineTotalVnd)})`).join('\n')
           :'';
+        // CHAT-PRIVACY-01: Customer-facing default text MUST NEVER embed PII (name, phone, address, email).
         const text=`Thông tin đơn hàng ${o.order_number}:\n`+
           `- Trạng thái: ${st} (Thanh toán: ${pay})\n`+
-          `- Người nhận: ${o.customer_name||'Khách hàng'} · ${o.phone||''}\n`+
-          (o.address?`- Địa chỉ: ${o.address}${o.city?', '+o.city:''}\n`:'')+
           `- Tổng thanh toán: ${total}\n`+
           (itemsList?`- Mặt hàng:\n${itemsList}\n`:'')+
-          `Nhân viên GAERU luôn sẵn sàng hỗ trợ nếu bạn cần điều chỉnh hoặc theo dõi đơn.`;
-        return {id:o.id,title,text};
+          `Để bảo mật thông tin cá nhân, chi tiết người nhận và địa chỉ giao hàng chỉ hiển thị trong mục Tài khoản hoặc trang Tra cứu đơn đã xác minh. Nhân viên GAERU luôn sẵn sàng hỗ trợ nếu bạn cần theo dõi đơn.`;
+        return {
+          id:o.id,
+          orderNumber:o.order_number,
+          title,
+          text,
+          containsPii:false,
+          requiresConfirmation:true,
+          verifiedThreadMatch:Boolean(customerId&&o.customer_id&&String(o.customer_id)===String(customerId)),
+          internalSummary:{
+            orderNumber:o.order_number,
+            status:st,
+            paymentStatus:pay,
+            total,
+            recipientHint:maskName(o.customer_name||''),
+            phoneHint:maskPhone(o.phone||''),
+            city:o.city||''
+          }
+        };
       });
+      if(rows.length){
+        try{
+          await require('./audit').appendAudit(pool,{
+            actor:req.admin,
+            action:'shopping_chat.order_offer_lookup',
+            entityType:'shopping_chat_thread',
+            entityId:req.chatThread.id,
+            metadata:{
+              verifiedCustomerThread:Boolean(customerId),
+              orderNumbers:rows.map(r=>r.order_number),
+              count:rows.length
+            }
+          });
+        }catch(_){}
+      }
     }
     res.set('Cache-Control','no-store').json({items,page,hasMore:items.length===25});
   }));

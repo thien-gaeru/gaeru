@@ -79,6 +79,7 @@ test('Forensic Audit: safeTokenEqual resists Unicode multi-byte length differenc
   };
 
   const app = express();
+  app.use(express.json());
   const { publicApi } = createRmaApi(mockPool);
   app.use('/api', publicApi);
 
@@ -86,7 +87,11 @@ test('Forensic Audit: safeTokenEqual resists Unicode multi-byte length differenc
   const port = server.address().port;
 
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/rma/RMA-261102-TEST?token=${encodeURIComponent(unicodeToken)}`);
+    const res = await fetch(`http://127.0.0.1:${port}/api/rma/RMA-261102-TEST/lookup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: unicodeToken })
+    });
     assert.equal(res.status, 403);
     const body = await res.json();
     assert.ok(body.error);

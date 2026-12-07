@@ -262,19 +262,29 @@ function createRmaApi(pool, config = {}) {
     message: { error: 'Bạn đã thực hiện quá nhiều yêu cầu. Vui lòng thử lại sau 1 phút.' }
   });
 
-  // 1. GET /api/rma/:rmaNumber & POST /api/rma/:rmaNumber/lookup (prefer POST/header over URL query token)
+  const hasQueryCredential = (req) => Boolean(
+    req.query && (
+      Object.prototype.hasOwnProperty.call(req.query, 'token') ||
+      Object.prototype.hasOwnProperty.call(req.query, 'phone')
+    )
+  );
+
+  // 1. GET /api/rma/:rmaNumber (header/session only) & POST /api/rma/:rmaNumber/lookup (body/header/session)
+  // SEC-02: Never accept RMA capability token or phone in URL query string.
   const handleRmaLookup = async (req, res, next) => {
     try {
+      res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+      if (hasQueryCredential(req)) {
+        return res.status(400).json({
+          error: 'Không gửi mã bảo mật RMA (token) hoặc số điện thoại qua URL query string. Hãy dùng header X-RMA-Token hoặc POST /api/rma/:rmaNumber/lookup.'
+        });
+      }
       const rmaNumber = String(req.params.rmaNumber).trim().toUpperCase();
       const bearerToken = parseBearerToken(req.headers.authorization);
       const isPost = req.method === 'POST';
-      const token = String((isPost ? req.body?.token : req.query.token) || req.headers['x-rma-token'] || bearerToken || '').trim();
-      const phone = String((isPost ? req.body?.phone : req.query.phone) || '').trim();
+      const token = String((isPost ? req.body?.token : '') || req.headers['x-rma-token'] || bearerToken || '').trim();
+      const phone = String((isPost ? req.body?.phone : '') || '').trim();
 
-      res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-      if (!isPost && (req.query.token || req.query.phone)) {
-        res.set('X-GAERU-Deprecation', 'Use POST /api/rma/:rmaNumber/lookup or X-RMA-Token header instead of query params');
-      }
       if (!token && !phone && !req.session?.customer?.id && !req.admin) {
         return res.status(403).json({ error: 'Vui lòng cung cấp mã bảo mật RMA (Token) hoặc đăng nhập tài khoản để tra cứu.' });
       }
@@ -354,8 +364,15 @@ function createRmaApi(pool, config = {}) {
   // 2. POST /api/rma/:rmaNumber/inbound (Customer submits inbound waybill tracking code)
   router.post('/rma/:rmaNumber/inbound', rmaLimiter, async (req, res, next) => {
     try {
+      res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+      if (hasQueryCredential(req)) {
+        return res.status(400).json({
+          error: 'Không gửi mã bảo mật RMA (token) hoặc số điện thoại qua URL query string. Hãy truyền qua body hoặc header X-RMA-Token.'
+        });
+      }
       const rmaNumber = String(req.params.rmaNumber).trim().toUpperCase();
-      const token = String(req.body?.token || req.headers['x-rma-token'] || req.query?.token || '').trim();
+      const bearerToken = parseBearerToken(req.headers.authorization);
+      const token = String(req.body?.token || req.headers['x-rma-token'] || bearerToken || '').trim();
       if (!token && req.session?.customer && !equalCsrfTokens(req.session.csrfToken, req.get(CSRF_HEADER))) {
         return rejectCsrf(res);
       }
@@ -370,7 +387,7 @@ function createRmaApi(pool, config = {}) {
         return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Thông tin vận đơn chưa hợp lệ.' });
       }
 
-      const phone = String(req.body?.phone || req.query?.phone || '').trim();
+      const phone = String(req.body?.phone || '').trim();
       const updated = await updateRmaInboundTracking(pool, {
         rmaNumber,
         token,

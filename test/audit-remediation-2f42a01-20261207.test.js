@@ -173,10 +173,12 @@ test('ACC-02: account-setup, password-reset/complete, email-verification/complet
   )).rows[0];
   const resetToken2 = crypto.randomBytes(32).toString('hex');
   const setupToken2 = crypto.randomBytes(32).toString('hex');
+  const { buildCustomerResetFingerprint } = require('../src/customer-auth');
+  const resetFp2 = buildCustomerResetFingerprint({ email: 'reset-acc02@example.invalid', phone: '0901234002', password_hash: pendingHash });
   await pool.query(
-    `INSERT INTO customer_password_reset_tokens (customer_id, token_hash, expires_at)
-     VALUES ($1, $2, now() + interval '1 hour')`,
-    [custReset.id, sha256Hex(resetToken2)]
+    `INSERT INTO customer_password_reset_tokens (customer_id, token_hash, expires_at, issued_email, security_version, credential_fingerprint)
+     VALUES ($1, $2, now() + interval '1 hour', $3, 1, $4)`,
+    [custReset.id, sha256Hex(resetToken2), 'reset-acc02@example.invalid', resetFp2]
   );
   await pool.query(
     `INSERT INTO customer_account_setup_tokens (customer_id, token_hash, expires_at)

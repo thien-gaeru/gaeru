@@ -418,6 +418,7 @@
       try{
         await request(base+'/'+id+'/resume-ai',{method:'POST',body:JSON.stringify({})});
         await refresh();
+        scheduleFastAIRefresh();
       }catch{}finally{
         resumingAi=false;
       }
@@ -661,17 +662,69 @@
       }catch(e){target.innerHTML='<p>'+escape(e.message)+'</p><a href="/tai-khoan">Đăng nhập tài khoản</a>';}
     });
     root.querySelectorAll('[data-offer]').forEach(button=>button.onclick=async()=>{
-      const target=root.querySelector('[data-chat-reference]');let page=1;
+      const target=root.querySelector('[data-chat-reference]');let page=1;let searchQ='';
+      const isOrderOffer=button.dataset.offer==='orders';
       async function loadOffers(){
         target.hidden=false;target.textContent='Đang tải…';
         try{
-          const d=await request(base+'/'+id+'/offers?kind='+button.dataset.offer+'&page='+page);
-          const emptyNotice=button.dataset.offer==='orders'?'Chưa có đơn hàng nào phù hợp với khách này.':'Không có chương trình còn hiệu lực phù hợp với khách này.';
-          target.innerHTML='<p>Chọn để gửi nhanh hoặc xem thông tin:</p>'+(d.items.length?d.items.map((r,i)=>`<button type="button" data-offer-item="${i}">${escape(r.title)}</button>`).join(''):'<p>'+emptyNotice+'</p>')+`<div class="chat-offer-pages"><button type="button" data-offer-prev ${page===1?'disabled':''}>Trước</button><span>Trang ${page}</span><button type="button" data-offer-next ${d.hasMore?'':'disabled'}>Tiếp</button><button type="button" data-offer-close>Đóng</button></div>`;
+          const qParam=isOrderOffer&&searchQ?'&q='+encodeURIComponent(searchQ):'';
+          const d=await request(base+'/'+id+'/offers?kind='+button.dataset.offer+'&page='+page+qParam);
+          const emptyNotice=isOrderOffer
+            ?(searchQ?'Không tìm thấy đơn hàng khớp mã vừa nhập cho hội thoại này.':'Hội thoại khách chưa đăng nhập: nhập đúng mã đơn hàng cần đối chiếu để xem mẫu an toàn (không chứa thông tin cá nhân).')
+            :'Không có chương trình còn hiệu lực phù hợp với khách này.';
+          const searchBar=isOrderOffer
+            ?`<div class="chat-offer-search" style="display:flex;gap:6px;margin-bottom:8px;"><input type="text" data-offer-order-q value="${escape(searchQ)}" placeholder="Nhập mã đơn (VD: GR-...)" maxlength="64" style="flex:1;"><button type="button" data-offer-order-find>Tra cứu mã đơn</button></div>`
+            :'';
+          target.innerHTML=`<p>${isOrderOffer?'Chọn đơn hàng để xem trước mẫu an toàn trước khi gửi (không gửi ngay lập tức):':'Chọn để gửi nhanh hoặc xem thông tin:'}</p>`
+            +searchBar
+            +(d.items.length?d.items.map((r,i)=>`<button type="button" data-offer-item="${i}">${escape(r.title)}</button>`).join(''):'<p>'+emptyNotice+'</p>')
+            +`<div data-offer-preview hidden></div>`
+            +`<div class="chat-offer-pages"><button type="button" data-offer-prev ${page===1?'disabled':''}>Trước</button><span>Trang ${page}</span><button type="button" data-offer-next ${d.hasMore?'':'disabled'}>Tiếp</button><button type="button" data-offer-close>Đóng</button></div>`;
           target.querySelector('[data-offer-close]').onclick=()=>target.hidden=true;
           target.querySelector('[data-offer-prev]').onclick=()=>{page--;loadOffers();};target.querySelector('[data-offer-next]').onclick=()=>{page++;loadOffers();};
+          const findBtn=target.querySelector('[data-offer-order-find]');
+          const qInput=target.querySelector('[data-offer-order-q]');
+          if(findBtn&&qInput){
+            const triggerSearch=()=>{searchQ=qInput.value.trim();page=1;loadOffers();};
+            findBtn.onclick=triggerSearch;
+            qInput.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();triggerSearch();}};
+          }
           target.querySelectorAll('[data-offer-item]').forEach(b=>b.onclick=()=>{
-            const text=d.items[Number(b.dataset.offerItem)].text;
+            const item=d.items[Number(b.dataset.offerItem)];
+            if(!item)return;
+            // CHAT-PRIVACY-01: Order items NEVER auto-send on a single click; open preview & explicit confirmation.
+            if(isOrderOffer||item.requiresConfirmation){
+              const previewBox=target.querySelector('[data-offer-preview]');
+              if(!previewBox)return;
+              const warn=item.verifiedThreadMatch
+                ?'Hội thoại gắn tài khoản khách hàng. Mẫu gửi đi đã ẩn thông tin cá nhân.'
+                :'⚠️ Hội thoại khách chưa đăng nhập — chỉ gửi trạng thái chung, kiểm tra đúng mã đơn trước khi xác nhận.';
+              const hint=item.internalSummary
+                ?`<p style="font-size:12px;opacity:.85;">Đối chiếu nội bộ (không gửi khách): ${escape(item.internalSummary.recipientHint||'')} · ${escape(item.internalSummary.phoneHint||'')}${item.internalSummary.city?' · '+escape(item.internalSummary.city):''}</p>`
+                :'';
+              previewBox.hidden=false;
+              previewBox.innerHTML=`<div style="margin-top:8px;padding:8px;border:1px solid currentColor;border-radius:8px;">`+
+                `<p style="font-weight:600;margin:0 0 4px;">Xem trước nội dung gửi khách</p>`+
+                `<p style="font-size:12px;margin:0 0 6px;">${escape(warn)}</p>`+
+                hint+
+                `<pre style="white-space:pre-wrap;font-size:12px;margin:6px 0;">${escape(item.text)}</pre>`+
+                `<div style="display:flex;gap:6px;flex-wrap:wrap;">`+
+                  `<button type="button" data-offer-insert-draft>Chèn vào ô nhập</button>`+
+                  `<button type="button" data-offer-confirm-send>Xác nhận gửi mẫu an toàn</button>`+
+                  `<button type="button" data-offer-cancel-preview>Hủy</button>`+
+                `</div></div>`;
+              previewBox.querySelector('[data-offer-cancel-preview]').onclick=()=>{previewBox.hidden=true;previewBox.innerHTML='';};
+              previewBox.querySelector('[data-offer-insert-draft]').onclick=()=>{
+                if(form?.elements?.body){form.elements.body.value=item.text;form.elements.body.focus();}
+                target.hidden=true;actions.hidden=true;plus.setAttribute('aria-expanded','false');
+              };
+              previewBox.querySelector('[data-offer-confirm-send]').onclick=()=>{
+                target.hidden=true;actions.hidden=true;plus.setAttribute('aria-expanded','false');
+                dispatchInstantSend(item.text,[]);
+              };
+              return;
+            }
+            const text=item.text;
             target.hidden=true;actions.hidden=true;plus.setAttribute('aria-expanded','false');
             dispatchInstantSend(text,[]);
           });

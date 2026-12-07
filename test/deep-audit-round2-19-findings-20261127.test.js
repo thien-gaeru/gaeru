@@ -272,11 +272,11 @@ test('Deep Audit Round 2 (19 findings #01-#19) — full PGlite & script verifica
 
     const rmaSrv = await startRouter('/api', createRmaApi(pool, { NODE_ENV: 'test' }).publicApi);
     t.after(() => rmaSrv.close());
-    const lookupAttack = await rmaSrv.req('/api/rma/RMA-261127-TEST?phone=0000000000');
-    assert.equal(lookupAttack.status, 403, 'GET /api/rma must reject anonymized 0000000000 phone challenge');
+    const lookupAttack = await rmaSrv.req('/api/rma/RMA-261127-TEST/lookup', 'POST', { phone: '0000000000' });
+    assert.equal(lookupAttack.status, 403, 'POST /api/rma/lookup must reject anonymized 0000000000 phone challenge');
 
-    // Capability token still works legitimately
-    const lookupToken = await rmaSrv.req('/api/rma/RMA-261127-TEST?token=' + encodeURIComponent(rmaToken));
+    // Capability token still works legitimately via POST /lookup body
+    const lookupToken = await rmaSrv.req('/api/rma/RMA-261127-TEST/lookup', 'POST', { token: rmaToken });
     assert.equal(lookupToken.status, 200);
   });
 

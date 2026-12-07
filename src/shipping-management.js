@@ -1846,6 +1846,62 @@ async function applyCarrierWebhookToLockedShipmentInTx(client, shipment, {
   );
 
   if (!eventInsert.rows.length) {
+    // VT-04: Never re-run status transitions or business side effects on a duplicate event_id.
+    // However, if a provider resends the same event_id strictly to attach verified delivery evidence
+    // for an already-delivered shipment that only has weak/fallback evidence, allow a single
+    // evidence-only upgrade recorded under a distinct evidence-upgrade fingerprint.
+    if (isEvidenceUpgradeOnly) {
+      const evidenceUpgradeFingerprint = crypto
+        .createHash('sha256')
+        .update(`${fingerprintSource}\0evidence_upgrade:${webhookDeliveryEvidence.deliveredAt}`)
+        .digest('hex');
+      const evidenceInsert = await client.query(
+        `INSERT INTO carrier_webhook_events (
+           carrier_id, tracking_number, event_fingerprint, provider_event_id,
+           provider_event_time, normalized_status, raw_status, raw_payload, applied
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)
+         ON CONFLICT (carrier_id, tracking_number, event_fingerprint) DO NOTHING
+         RETURNING id`,
+        [
+          carrierId,
+          shipment.tracking_number,
+          evidenceUpgradeFingerprint,
+          providerEventId ? String(providerEventId) : null,
+          incomingEventTime ? incomingEventTime.toISOString() : null,
+          normalizedStatus,
+          String(rawStatus),
+          JSON.stringify(sanitizedPayload)
+        ]
+      );
+      if (evidenceInsert.rows.length) {
+        const upgradeHistory = Array.isArray(shipment.tracking_history) ? [...shipment.tracking_history] : [];
+        upgradeHistory.push({
+          providerEventAt: incomingEventTime ? incomingEventTime.toISOString() : null,
+          deliveredAt: webhookDeliveryEvidence.deliveredAt,
+          observedAt: new Date().toISOString(),
+          timestamp: incomingEventTime ? incomingEventTime.toISOString() : webhookDeliveryEvidence.deliveredAt,
+          status: 'delivered',
+          rawStatus: String(rawStatus),
+          description: webhookDesc || `Bổ sung thời điểm giao từ Webhook ${CARRIER_NAMES[carrierId] || carrierId}`
+        });
+        await upgradeDeliveryEvidenceInTx(client, shipment, webhookDeliveryEvidence, {
+          actor,
+          via: 'carrier_webhook',
+          history: upgradeHistory,
+          eventTime: incomingEventTime ? incomingEventTime.toISOString() : null
+        });
+        return {
+          success: true,
+          processed: true,
+          evidenceUpgraded: true,
+          sameEventIdUpgrade: true,
+          normalizedStatus: 'delivered',
+          orderStatus: shipment.orderStatus,
+          deliveredAt: webhookDeliveryEvidence.deliveredAt,
+          deliveredAtSource: webhookDeliveryEvidence.source
+        };
+      }
+    }
     return {
       success: true,
       processed: false,

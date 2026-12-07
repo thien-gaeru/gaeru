@@ -42,13 +42,84 @@ async function offerHandoff(client,id,reason,answer){
   await client.query('UPDATE shopping_chat_threads SET handoff_offered_at=now(),handoff_reason=$2,awaiting_admin=false,version=version+1,updated_at=now() WHERE id=$1',[id,reason]);
   const body=answer||'AI chưa thể tiếp tục trả lời. Chọn Gặp nhân viên để được hỗ trợ.'; await client.query("INSERT INTO shopping_chat_messages(thread_id,sender,body,request_key) VALUES($1,'ai',$2,$3)",[id,body,randomUUID()]); try{require('./realtime-sse').publishChatEvent(id,'chat:message',{threadId:id,sender:'ai',body});}catch(_){} return true;
 }
+async function loadActionableCustomerMessage(client, threadId, messageId) {
+  const msg = (await client.query(
+    `SELECT id, body, sender
+     FROM shopping_chat_messages
+     WHERE thread_id = $1 AND id = $2 AND sender = 'customer'`,
+    [threadId, messageId]
+  )).rows[0];
+  if (!msg) return null;
+  // Supersede this message if a newer customer message, any admin reply, or any real AI job reply
+  // (identified by request_key matching shopping_chat_ai_jobs.id) arrived after it.
+  // System handoff/resume notices use random UUIDs not present in shopping_chat_ai_jobs, so they
+  // do NOT block AI from answering a queued pending question after resumeAI().
+  const superseded = (await client.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM shopping_chat_messages m
+       WHERE m.thread_id = $1
+         AND m.id > $2
+         AND (
+           m.sender IN ('customer', 'admin')
+           OR (
+             m.sender = 'ai'
+             AND EXISTS (
+               SELECT 1 FROM shopping_chat_ai_jobs j
+               WHERE j.id = m.request_key AND j.thread_id = $1
+             )
+           )
+         )
+     ) AS superseded`,
+    [threadId, messageId]
+  )).rows[0]?.superseded;
+  return superseded ? null : msg;
+}
+
 async function resumeAI(client,id,reason='staff_timeout'){
   const row=(await client.query('SELECT handling_mode,status,handoff_started_at FROM shopping_chat_threads WHERE id=$1 FOR UPDATE',[id])).rows[0];
   if(!row||row.status!=='open'||row.handling_mode!=='human')return false;
   const staffReplied=(await client.query("SELECT EXISTS(SELECT 1 FROM shopping_chat_messages WHERE thread_id=$1 AND sender='admin' AND created_at>=COALESCE($2::timestamptz,'epoch'::timestamptz)) AS replied",[id,row.handoff_started_at])).rows[0]?.replied;
   if(staffReplied)return false;
+  // Find latest unanswered substantive customer question so AI actually answers it upon resume.
+  const pendingQuestion=(await client.query(
+    `SELECT m.id, m.body
+     FROM shopping_chat_messages m
+     WHERE m.thread_id = $1
+       AND m.sender = 'customer'
+       AND NOT EXISTS (
+         SELECT 1 FROM shopping_chat_messages a
+         WHERE a.thread_id = $1 AND a.sender = 'admin' AND a.id > m.id
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM shopping_chat_messages r
+         JOIN shopping_chat_ai_jobs j ON j.id = r.request_key AND j.thread_id = $1
+         WHERE r.thread_id = $1 AND r.sender = 'ai' AND r.id > m.id
+       )
+     ORDER BY m.id DESC
+     LIMIT 1`,
+    [id]
+  )).rows[0]||null;
+  const shouldRequeue=Boolean(
+    pendingQuestion &&
+    String(pendingQuestion.body||'').trim().length>0 &&
+    !requestsHuman(pendingQuestion.body)
+  );
   await client.query("UPDATE shopping_chat_threads SET handling_mode='ai',handoff_offered_at=NULL,handoff_started_at=NULL,handoff_reason=$2,awaiting_admin=false,version=version+1,updated_at=now() WHERE id=$1",[id,reason]);
-  const body='Sau 5 phút chưa có nhân viên phản hồi, trợ lý GAERU AI đã tự động kích hoạt lại để tiếp tục hỗ trợ bạn ngay lập tức. Bạn cũng có thể gọi 082.919.1080 nếu cần gặp trực tiếp.'; await client.query("INSERT INTO shopping_chat_messages(thread_id,sender,body,request_key) VALUES($1,'ai',$2,$3)",[id,body,randomUUID()]); try{require('./realtime-sse').publishChatEvent(id,'chat:message',{threadId:id,sender:'ai',body});}catch(_){}
+  if(shouldRequeue){
+    await client.query(
+      `INSERT INTO shopping_chat_ai_jobs(thread_id,message_id,status,started_at)
+       VALUES($1,$2,'pending',NULL)
+       ON CONFLICT (message_id) DO UPDATE
+         SET status='pending', started_at=NULL
+         WHERE shopping_chat_ai_jobs.status IN ('skipped','failed')`,
+      [id,pendingQuestion.id]
+    );
+  }
+  const body=shouldRequeue
+    ?'Sau 5 phút chưa có nhân viên phản hồi, trợ lý GAERU AI đã tự động kích hoạt lại và đang xử lý câu hỏi đang chờ của bạn. Bạn cũng có thể gọi 082.919.1080 nếu cần gặp trực tiếp.'
+    :'Sau 5 phút chưa có nhân viên phản hồi, trợ lý GAERU AI đã tự động kích hoạt lại. Bạn hãy gửi câu hỏi cần tư vấn tại đây (hoặc gọi 082.919.1080 nếu cần gặp trực tiếp).';
+  await client.query("INSERT INTO shopping_chat_messages(thread_id,sender,body,request_key) VALUES($1,'ai',$2,$3)",[id,body,randomUUID()]);
+  try{require('./realtime-sse').publishChatEvent(id,'chat:message',{threadId:id,sender:'ai',body});}catch(_){}
   return true;
 }
 async function resumeTimedOutHumanThreads(pool){
@@ -84,6 +155,7 @@ async function resumeTimedOutHumanThreads(pool){
       }
     }
   });
+  if(count>0)kickAIChatWorker();
   return count;
 }
 async function processAIChat(pool,config,{decisionFn,transport}={}){
@@ -99,12 +171,12 @@ async function processAIChat(pool,config,{decisionFn,transport}={}){
     const row=(await c.query("SELECT * FROM shopping_chat_ai_jobs WHERE status='pending' ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1")).rows[0];
     if(!row)return null;
     const thread=(await c.query('SELECT * FROM shopping_chat_threads WHERE id=$1',[row.thread_id])).rows[0];
-    const latest=(await c.query('SELECT id,body,sender FROM shopping_chat_messages WHERE thread_id=$1 ORDER BY id DESC LIMIT 1',[row.thread_id])).rows[0];
-    if(!thread||thread.status!=='open'||thread.handling_mode!=='ai'||(thread.handoff_offered_at&&!requestsHuman(latest?.body))||String(latest?.id)!==String(row.message_id)){
+    const targetMsg=await loadActionableCustomerMessage(c,row.thread_id,row.message_id);
+    if(!thread||thread.status!=='open'||thread.handling_mode!=='ai'||(thread.handoff_offered_at&&!requestsHuman(targetMsg?.body))||!targetMsg){
       await c.query("UPDATE shopping_chat_ai_jobs SET status='skipped' WHERE id=$1",[row.id]);return {skipped:true};
     }
     await c.query("UPDATE shopping_chat_ai_jobs SET status='running',started_at=now() WHERE id=$1",[row.id]);
-    return {...row,thread,question:latest.body};
+    return {...row,thread,question:targetMsg.body};
   });
   if(!job)return false;if(job.skipped)return true;
   let result,reason='outside_capability',loadedCatalog=[],loadedHistory=[];
@@ -150,8 +222,8 @@ async function processAIChat(pool,config,{decisionFn,transport}={}){
   let handedOffToHuman=false,publishedAiBody=null;
   await withTransaction(pool,async c=>{
     const row=(await c.query('SELECT status,handling_mode FROM shopping_chat_threads WHERE id=$1 FOR UPDATE',[job.thread_id])).rows[0];
-    const latest=(await c.query('SELECT id FROM shopping_chat_messages WHERE thread_id=$1 ORDER BY id DESC LIMIT 1',[job.thread_id])).rows[0];
-    if(row?.status!=='open'||row.handling_mode!=='ai'||String(latest?.id)!==String(job.message_id)){
+    const stillActionable=await loadActionableCustomerMessage(c,job.thread_id,job.message_id);
+    if(row?.status!=='open'||row.handling_mode!=='ai'||!stillActionable){
       await c.query("UPDATE shopping_chat_ai_jobs SET status='skipped' WHERE id=$1",[job.id]);return;
     }
     if(result.handoff){if(reason==='customer_request')handedOffToHuman=await handoff(c,job.thread_id,reason,result.answer.slice(0,2400));else await offerHandoff(c,job.thread_id,reason,result.answer.slice(0,2400));}

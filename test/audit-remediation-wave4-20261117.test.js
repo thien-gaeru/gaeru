@@ -418,7 +418,9 @@ test('Wave 4.5-4.8: RMA Referrer-Policy, client fetch hygiene, image-originals D
     [ord.id]
   );
 
-  const rmaGet = await fetch(`${base}/api/rma/RMA-261117-W401?token=secret-rma-tok`);
+  const rmaGet = await fetch(`${base}/api/rma/RMA-261117-W401`, {
+    headers: { 'x-rma-token': 'secret-rma-tok' }
+  });
   assert.equal(rmaGet.status, 200);
   assert.equal(rmaGet.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(rmaGet.headers.get('cache-control'), 'no-store');

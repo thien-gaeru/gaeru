@@ -263,7 +263,7 @@ test('Tracking/RMA contract: member CSRF and capability authority are independen
   await denied('RMA: guest phone does not authorize a member order', f.guest, rmaPath, { body: { ...inbound, phone: '0912345678' } });
   await denied('RMA: invalid body capability cannot fall back to owner cookie even with valid CSRF', f.owner, rmaPath, { body: { ...inbound, token: 'invalid-capability' }, csrf: f.ownerToken });
   await denied('RMA: invalid header capability cannot fall back to owner cookie', f.owner, rmaPath, { body: inbound, csrf: f.ownerToken, headers: { 'X-RMA-Token': 'invalid-capability' } });
-  await denied('RMA: invalid query capability cannot fall back to owner cookie', f.owner, rmaPath + '?token=invalid-capability', { body: inbound, csrf: f.ownerToken });
+  await denied('RMA: query capability is rejected with 400 before transaction and cannot fall back to owner cookie', f.owner, rmaPath + '?token=invalid-capability', { body: inbound, csrf: f.ownerToken }, 400, true);
   await denied('RMA: invalid body token takes priority over a valid capability header', f.owner, rmaPath, { body: { ...inbound, token: 'invalid-capability' }, headers: { 'X-RMA-Token': f.capability } });
   await t.test('RMA: owner with matching CSRF and no capability updates the audited row', async () => {
     const before = (await f.query('SELECT version FROM order_after_sales WHERE id=$1', [f.rma.id])).rows[0];

@@ -359,8 +359,10 @@ test('Customer After-Sales & Self-Service Return Suite', async (t) => {
     const denied = await fetch(`${baseUrl}/api/rma/${row.rma_number}`, { headers: { 'X-Customer-Id': custB.id } });
     assert.equal(denied.status, 403);
 
-    // 2. Lookup by token -> masked PII + warehouse address
-    const byToken = await fetch(`${baseUrl}/api/rma/${row.rma_number}?token=${row.rma_token}`, { headers: { 'X-Customer-Id': custB.id } });
+    // 2. Lookup by token via header -> masked PII + warehouse address
+    const byToken = await fetch(`${baseUrl}/api/rma/${row.rma_number}`, {
+      headers: { 'X-Customer-Id': custB.id, 'X-RMA-Token': row.rma_token }
+    });
     assert.equal(byToken.status, 200);
     const info = (await byToken.json()).rma;
     assert.equal(info.inbound.status, 'pending_shipment');
