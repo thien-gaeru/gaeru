@@ -9,7 +9,7 @@ const { requirePermission } = require('./staff-access');
 const { readRecord } = require('./admin-configuration');
 const { appendAudit } = require('./audit');
 const crypto = require('node:crypto');
-const { getAdapter, normalizeCarrierStatus, parseCarrierEventTime, resolveViettelProvinceId, computeCarrierShipmentPricing, CARRIER_NAMES } = require('./shipping-adapters');
+const { getAdapter, normalizeCarrierStatus, parseCarrierEventTime, resolveFirstValidCarrierTime, resolveViettelProvinceId, computeCarrierShipmentPricing, CARRIER_NAMES } = require('./shipping-adapters');
 const { availableCarriers } = require('./shipping-choice');
 
 const quoteCache = new LRUCache({ max: 500, ttl: 1000 * 60 * 5 }); // 5 minutes TTL
@@ -54,7 +54,7 @@ function parseProviderEventTime(raw) {
   return parseCarrierEventTime(raw);
 }
 
-function canAdvanceCarrierStatus(currentStatus, nextStatus, currentEventTime = null, nextEventTime = null) {
+function canAdvanceCarrierStatus(currentStatus, nextStatus, currentEventTime = null, nextEventTime = null, { eventTimeMalformed = false } = {}) {
   if (!nextStatus || nextStatus === 'pending') return { allowed: false, reason: 'unsupported_status' };
   if (CARRIER_TERMINAL_STATES.has(currentStatus)) {
     return { allowed: false, reason: `terminal_${currentStatus}` };
@@ -64,6 +64,9 @@ function canAdvanceCarrierStatus(currentStatus, nextStatus, currentEventTime = n
   }
   const curTime = parseProviderEventTime(currentEventTime);
   const nxtTime = parseProviderEventTime(nextEventTime);
+  if (eventTimeMalformed && curTime) {
+    return { allowed: false, reason: 'invalid_event_timestamp' };
+  }
   if (curTime && nxtTime && nxtTime.getTime() < curTime.getTime()) {
     return { allowed: false, reason: 'stale_event_timestamp' };
   }
@@ -703,24 +706,29 @@ function canUpgradeDeliveryEvidence(row) {
   return UNVERIFIED_DELIVERY_SOURCES.has(String(row.delivered_at_source || ''));
 }
 
-async function upgradeDeliveryEvidenceInTx(client, shipment, evidence, { actor, via, evidenceNote = null, history = null } = {}) {
+async function upgradeDeliveryEvidenceInTx(client, shipment, evidence, { actor, via, evidenceNote = null, history = null, eventTime = null } = {}) {
   const prevShipmentDeliveredAt = shipment.delivered_at || null;
   const prevShipmentSource = shipment.delivered_at_source || null;
   const prevOrderDeliveredAt = shipment.orderDeliveredAt || null;
   const prevOrderSource = shipment.orderDeliveredAtSource || null;
   const nextHistoryJson = history ? JSON.stringify(history) : null;
+  const parsedEventTime = parseProviderEventTime(eventTime);
+  const nextEventIso = parsedEventTime ? parsedEventTime.toISOString() : null;
 
   await client.query(
     `UPDATE carrier_shipments
      SET delivered_at = $2::timestamptz,
          delivered_at_source = $3,
-         provider_event_time = CASE WHEN $3 = 'carrier_event' THEN COALESCE($2::timestamptz, provider_event_time) ELSE provider_event_time END,
+         provider_event_time = CASE
+           WHEN $5::timestamptz IS NOT NULL THEN GREATEST(COALESCE(provider_event_time, $5::timestamptz), $5::timestamptz)
+           ELSE provider_event_time
+         END,
          tracking_history = COALESCE($4::jsonb, tracking_history),
          last_synced_at = now(),
          updated_at = now()
      WHERE id = $1
        AND (delivered_at IS NULL OR delivered_at_source IN ('sync_fallback', 'legacy_inferred'))`,
-    [shipment.id, evidence.deliveredAt, evidence.source, nextHistoryJson]
+    [shipment.id, evidence.deliveredAt, evidence.source, nextHistoryJson, nextEventIso]
   );
 
   await client.query(
@@ -1580,25 +1588,34 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
   if (newNormalizedStatus === 'pending') {
     return { success: false, processed: false, trackingNumber: preShipment.tracking_number, orderStatus: preShipment.orderStatus, message: 'Hãng chưa trả trạng thái hành trình được hỗ trợ. Giữ nguyên dữ liệu hiện tại.' };
   }
-  const explicitProviderTime = newNormalizedStatus === 'delivered'
-    ? (
-        trackingData.deliveryTimeVerified === false
-          ? null
-          : (trackingData.verifiedDeliveryAt ?? trackingData.providerEventAt ?? trackingData.eventTime ?? (
-              Array.isArray(trackingData.history)
-                ? (trackingData.history.find(h => h && h.status === 'delivered' && h.providerEventAt)?.providerEventAt || null)
-                : null
-            ))
-      )
-    : (
-        trackingData.providerEventAt ?? trackingData.eventTime ?? (
-          Array.isArray(trackingData.history) && trackingData.history.length > 0
-            ? (trackingData.history[trackingData.history.length - 1]?.providerEventAt || null)
-            : null
-        )
-      );
-  const incomingEventTime = parseProviderEventTime(explicitProviderTime);
-  const deliveryTimeVerified = newNormalizedStatus === 'delivered' && trackingData.deliveryTimeVerified !== false && Boolean(incomingEventTime);
+  const statusEventRes = resolveFirstValidCarrierTime([
+    trackingData.providerEventAt,
+    trackingData.eventTime,
+    ...(newNormalizedStatus !== 'delivered' && Array.isArray(trackingData.history) && trackingData.history.length > 0
+      ? [trackingData.history[trackingData.history.length - 1]?.providerEventAt]
+      : [])
+  ]);
+  const rawIncomingEventTime = statusEventRes.value;
+  const eventTimeTooFarFuture = Boolean(rawIncomingEventTime && rawIncomingEventTime.getTime() > Date.now() + VERIFIED_DELIVERY_SKEW_MS);
+  const incomingEventTime = eventTimeTooFarFuture ? null : rawIncomingEventTime;
+  const eventTimeMalformed = Boolean(trackingData.eventTimeMalformed || statusEventRes.malformed || eventTimeTooFarFuture);
+
+  const deliveryTimeRes = newNormalizedStatus === 'delivered' && trackingData.deliveryTimeVerified !== false
+    ? resolveFirstValidCarrierTime([
+        trackingData.verifiedDeliveryAt,
+        ...(trackingData.verifiedDeliveryAt === undefined
+          ? [
+              trackingData.providerEventAt,
+              trackingData.eventTime,
+              ...(Array.isArray(trackingData.history)
+                ? [trackingData.history.find(h => h && h.status === 'delivered' && h.providerEventAt)?.providerEventAt]
+                : [])
+            ]
+          : [])
+      ])
+    : { value: null, sawCandidate: false, malformed: false };
+  const incomingDeliveryTime = deliveryTimeRes.value;
+  const deliveryTimeVerified = newNormalizedStatus === 'delivered' && trackingData.deliveryTimeVerified !== false && Boolean(incomingDeliveryTime);
 
   return withTransaction(pool, async client => {
     if (preShipment.order_id) {
@@ -1620,11 +1637,17 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
     const syncDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
       normalizedStatus: newNormalizedStatus,
       trackingNumber: shipment.tracking_number,
-      eventTime: deliveryTimeVerified ? incomingEventTime : null,
+      eventTime: deliveryTimeVerified ? incomingDeliveryTime : null,
       sourceVerified: deliveryTimeVerified,
       source: 'carrier_event'
     });
-    const transitionCheck = canAdvanceCarrierStatus(shipment.status, newNormalizedStatus, shipment.provider_event_time, incomingEventTime);
+    const transitionCheck = canAdvanceCarrierStatus(
+      shipment.status,
+      newNormalizedStatus,
+      shipment.provider_event_time,
+      incomingEventTime,
+      { eventTimeMalformed }
+    );
     if (!transitionCheck.allowed) {
       const canUpgrade = shipment.status === 'delivered'
         && newNormalizedStatus === 'delivered'
@@ -1635,9 +1658,10 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
         const upgradeHistory = Array.isArray(trackingData.history) && trackingData.history.length >= existingHistory.length
           ? trackingData.history
           : [...existingHistory, {
-              providerEventAt: syncDeliveryEvidence.deliveredAt,
+              providerEventAt: incomingEventTime ? incomingEventTime.toISOString() : null,
+              deliveredAt: syncDeliveryEvidence.deliveredAt,
               observedAt: new Date().toISOString(),
-              timestamp: syncDeliveryEvidence.deliveredAt,
+              timestamp: incomingEventTime ? incomingEventTime.toISOString() : syncDeliveryEvidence.deliveredAt,
               status: 'delivered',
               rawStatus: String(trackingData.carrierStatusRaw || ''),
               description: trackingData.statusDescription || 'Bổ sung thời điểm giao hàng từ hãng vận chuyển'
@@ -1645,7 +1669,8 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
         await upgradeDeliveryEvidenceInTx(client, shipment, syncDeliveryEvidence, {
           actor,
           via: 'carrier_sync',
-          history: upgradeHistory
+          history: upgradeHistory,
+          eventTime: incomingEventTime ? incomingEventTime.toISOString() : null
         });
         return {
           success: true,
@@ -1693,7 +1718,10 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
        SET status = $2,
            status_version = status_version + 1,
            cod_settlement_status = CASE WHEN $2 = 'returned' AND cod_settlement_status <> 'settled' THEN 'not_applicable' ELSE cod_settlement_status END,
-           provider_event_time = COALESCE($6::timestamptz, provider_event_time),
+           provider_event_time = CASE
+             WHEN $6::timestamptz IS NOT NULL THEN GREATEST(COALESCE(provider_event_time, $6::timestamptz), $6::timestamptz)
+             ELSE provider_event_time
+           END,
            delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, $7::timestamptz) ELSE delivered_at END,
            delivered_at_source = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at_source, $8) ELSE delivered_at_source END,
            carrier_status_raw = $3,
@@ -1814,8 +1842,8 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
   let rawStatus = null;
   let carrierOrderId = null;
   let providerEventId = null;
-  let rawEventTime = null;
-  let rawDeliveryTime = null;
+  let eventTimeCandidates = [];
+  let deliveryTimeCandidates = [];
   let webhookDesc = payload.desc || payload.description || '';
 
   if (carrierId === 'viettel') {
@@ -1824,16 +1852,18 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     rawStatus = vtp.ORDER_STATUS ?? vtp.status;
     webhookDesc = vtp.NOTE || vtp.STATUS_NAME || webhookDesc;
     providerEventId = vtp.EVENT_ID || vtp.event_id || payload.event_id || null;
-    rawEventTime = vtp.ORDER_STATUSDATE || vtp.DATE || vtp.timestamp || payload.timestamp || null;
-    rawDeliveryTime = rawEventTime;
+    eventTimeCandidates = [vtp.ORDER_STATUSDATE, vtp.DATE, vtp.timestamp, payload.timestamp];
+    deliveryTimeCandidates = eventTimeCandidates;
   } else if (carrierId === 'spx') {
     trackingNumber = payload.tracking_number;
     rawStatus = payload.status;
     providerEventId = payload.event_id || payload.id || null;
-    // VT-02 (fail-closed): For SPX delivered webhooks, only explicit delivered_time / delivery_time
-    // counts as verified delivery evidence; generic event_time / update_time stays unverified.
-    rawDeliveryTime = payload.delivered_time || payload.delivery_time || null;
-    rawEventTime = rawDeliveryTime || payload.timestamp || payload.event_time || null;
+    // VT-02 + VT-03: Keep SPX status-event clock (`timestamp`/`event_time`) strictly separate from
+    // verified delivery evidence (`delivered_time`/`delivery_time`). Never use delivered_time as the
+    // status-event ordering clock, and never promote generic timestamp/event_time/update_time to
+    // verified delivery evidence.
+    eventTimeCandidates = [payload.timestamp, payload.event_time];
+    deliveryTimeCandidates = [payload.delivered_time, payload.delivery_time];
   }
 
   if (!trackingNumber && !carrierOrderId) {
@@ -1843,10 +1873,15 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
   const normalizedStatus = normalizeCarrierStatus(carrierId, rawStatus);
   if (normalizedStatus === 'pending') return { success: false, processed: false, reason: 'Trạng thái hành trình chưa được hỗ trợ; chưa cập nhật đơn hoặc thanh toán.' };
 
-  const incomingEventTime = parseProviderEventTime(rawEventTime);
-  const incomingDeliveryTime = normalizedStatus === 'delivered'
-    ? parseProviderEventTime(carrierId === 'spx' ? rawDeliveryTime : rawEventTime)
-    : null;
+  const eventTimeRes = resolveFirstValidCarrierTime(eventTimeCandidates);
+  const rawIncomingEventTime = eventTimeRes.value;
+  const eventTimeTooFarFuture = Boolean(rawIncomingEventTime && rawIncomingEventTime.getTime() > Date.now() + VERIFIED_DELIVERY_SKEW_MS);
+  const incomingEventTime = eventTimeTooFarFuture ? null : rawIncomingEventTime;
+  const eventTimeMalformed = Boolean(eventTimeRes.malformed || eventTimeTooFarFuture);
+  const deliveryTimeRes = normalizedStatus === 'delivered'
+    ? resolveFirstValidCarrierTime(deliveryTimeCandidates)
+    : { value: null, sawCandidate: false, malformed: false };
+  const incomingDeliveryTime = deliveryTimeRes.value;
   const sanitizedPayload = sanitizeWebhookPayload(payload);
 
   const txResult = await withTransaction(pool, async client => {
@@ -1886,9 +1921,10 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     }
 
     const shipment = result.rows[0];
+    const deliveryFpPart = incomingDeliveryTime ? `\0del:${incomingDeliveryTime.toISOString()}` : '';
     const fingerprintSource = providerEventId
       ? `${carrierId}\0id\0${String(providerEventId).trim()}`
-      : `${carrierId}\0${shipment.tracking_number}\0${String(rawStatus)}\0${incomingEventTime ? incomingEventTime.toISOString() : ''}\0${String(webhookDesc || '').trim()}`;
+      : `${carrierId}\0${shipment.tracking_number}\0${String(rawStatus)}\0${incomingEventTime ? incomingEventTime.toISOString() : ''}${deliveryFpPart}\0${String(webhookDesc || '').trim()}`;
     const eventFingerprint = crypto.createHash('sha256').update(fingerprintSource).digest('hex');
 
     const webhookDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
@@ -1899,7 +1935,13 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
       source: 'carrier_event'
     });
 
-    let transitionCheck = canAdvanceCarrierStatus(shipment.status, normalizedStatus, shipment.provider_event_time, incomingEventTime);
+    let transitionCheck = canAdvanceCarrierStatus(
+      shipment.status,
+      normalizedStatus,
+      shipment.provider_event_time,
+      incomingEventTime,
+      { eventTimeMalformed }
+    );
     if (
       transitionCheck.allowed &&
       shipment.status === normalizedStatus &&
@@ -1948,9 +1990,10 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     if (isEvidenceUpgradeOnly) {
       const upgradeHistory = Array.isArray(shipment.tracking_history) ? [...shipment.tracking_history] : [];
       upgradeHistory.push({
-        providerEventAt: webhookDeliveryEvidence.deliveredAt,
+        providerEventAt: incomingEventTime ? incomingEventTime.toISOString() : null,
+        deliveredAt: webhookDeliveryEvidence.deliveredAt,
         observedAt: new Date().toISOString(),
-        timestamp: webhookDeliveryEvidence.deliveredAt,
+        timestamp: incomingEventTime ? incomingEventTime.toISOString() : webhookDeliveryEvidence.deliveredAt,
         status: 'delivered',
         rawStatus: String(rawStatus),
         description: webhookDesc || `Bổ sung thời điểm giao từ Webhook ${CARRIER_NAMES[carrierId] || carrierId}`
@@ -1958,7 +2001,8 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
       await upgradeDeliveryEvidenceInTx(client, shipment, webhookDeliveryEvidence, {
         actor,
         via: 'carrier_webhook',
-        history: upgradeHistory
+        history: upgradeHistory,
+        eventTime: incomingEventTime ? incomingEventTime.toISOString() : null
       });
       return {
         success: true,
@@ -1984,8 +2028,9 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     const observedNowIso = new Date().toISOString();
     history.push({
       providerEventAt: incomingEventTime ? incomingEventTime.toISOString() : null,
+      ...(webhookDeliveryEvidence ? { deliveredAt: webhookDeliveryEvidence.deliveredAt } : {}),
       observedAt: observedNowIso,
-      timestamp: incomingEventTime ? incomingEventTime.toISOString() : null,
+      timestamp: incomingEventTime ? incomingEventTime.toISOString() : (webhookDeliveryEvidence ? webhookDeliveryEvidence.deliveredAt : null),
       status: normalizedStatus,
       rawStatus: String(rawStatus),
       description: webhookDesc || `Cập nhật từ Webhook ${CARRIER_NAMES[carrierId] || carrierId}`
@@ -2000,7 +2045,10 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
        SET status = $2,
            status_version = status_version + 1,
            cod_settlement_status = CASE WHEN $2 = 'returned' AND cod_settlement_status <> 'settled' THEN 'not_applicable' ELSE cod_settlement_status END,
-           provider_event_time = COALESCE($6::timestamptz, provider_event_time),
+           provider_event_time = CASE
+             WHEN $6::timestamptz IS NOT NULL THEN GREATEST(COALESCE(provider_event_time, $6::timestamptz), $6::timestamptz)
+             ELSE provider_event_time
+           END,
            delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, $7::timestamptz) ELSE delivered_at END,
            delivered_at_source = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at_source, $8) ELSE delivered_at_source END,
            carrier_status_raw = $3,

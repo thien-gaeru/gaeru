@@ -109,6 +109,25 @@ function parseCarrierEventTime(raw) {
   return null;
 }
 
+function hasNonEmptyRawTime(raw) {
+  if (raw === null || raw === undefined) return false;
+  if (typeof raw === 'string') return raw.trim() !== '';
+  return true;
+}
+
+function resolveFirstValidCarrierTime(candidates = []) {
+  let sawCandidate = false;
+  for (const raw of candidates) {
+    if (!hasNonEmptyRawTime(raw)) continue;
+    sawCandidate = true;
+    const parsed = parseCarrierEventTime(raw);
+    if (parsed) {
+      return { value: parsed, sawCandidate: true, malformed: false };
+    }
+  }
+  return { value: null, sawCandidate, malformed: sawCandidate };
+}
+
 function stripVietnameseAccents(value) {
   return String(value || '')
     .normalize('NFD')
@@ -935,16 +954,25 @@ const spxAdapter = {
     const normalizedStatus = normalizeCarrierStatus('spx', rawStatus);
     const observedAt = new Date().toISOString();
 
-    // VT-02 (fail-closed): Parse optional SPX tracking history array if provided, and NEVER treat
-    // generic top-level `event_time` / `update_time` as verified delivery evidence for `delivered`.
+    // VT-02 + VT-03 (fail-closed): Keep SPX status-event clock (`providerEventAt`) and verified
+    // delivery-evidence clock (`verifiedDeliveryAt`) strictly independent. Never promote generic
+    // `event_time`/`update_time` into `verifiedDeliveryAt`, and never substitute `delivered_time`
+    // into the status-event ordering clock.
     const rawHistory = Array.isArray(res.data?.tracking_list)
       ? res.data.tracking_list
       : (Array.isArray(res.data?.history) ? res.data.history : []);
     const mappedHistory = rawHistory.map((item, index) => {
       const itemRawStatus = item?.status || item?.tracking_code || '';
       const itemStatus = normalizeCarrierStatus('spx', itemRawStatus);
-      const itemRawTime = item?.delivered_time || item?.delivery_time || item?.actual_time || item?.timestamp || item?.event_time || item?.time || null;
-      const itemParsed = parseCarrierEventTime(itemRawTime);
+      const itemTimeRes = resolveFirstValidCarrierTime([
+        item?.delivered_time,
+        item?.delivery_time,
+        item?.actual_time,
+        item?.timestamp,
+        item?.event_time,
+        item?.time
+      ]);
+      const itemParsed = itemTimeRes.value;
       const itemEventAt = itemParsed ? itemParsed.toISOString() : null;
       return {
         providerEventAt: itemEventAt,
@@ -959,12 +987,11 @@ const spxAdapter = {
       };
     });
 
-    const explicitDeliveryRaw = res.data?.delivered_time || res.data?.delivery_time || null;
-    const parsedExplicitDelivery = parseCarrierEventTime(explicitDeliveryRaw);
+    const explicitDeliveryRes = resolveFirstValidCarrierTime([res.data?.delivered_time, res.data?.delivery_time]);
     let verifiedDeliveryAt = null;
     if (normalizedStatus === 'delivered') {
-      if (parsedExplicitDelivery) {
-        verifiedDeliveryAt = parsedExplicitDelivery.toISOString();
+      if (explicitDeliveryRes.value) {
+        verifiedDeliveryAt = explicitDeliveryRes.value.toISOString();
       } else {
         const deliveredEvents = mappedHistory
           .filter((entry) => entry.status === 'delivered' && entry._parsedMs !== null)
@@ -973,18 +1000,23 @@ const spxAdapter = {
       }
     }
 
-    const genericEventRaw = res.data?.event_time || res.data?.update_time || null;
-    const parsedGenericEvent = parseCarrierEventTime(genericEventRaw);
-    const genericEventAt = parsedGenericEvent ? parsedGenericEvent.toISOString() : null;
+    const statusEventRes = resolveFirstValidCarrierTime([res.data?.timestamp, res.data?.event_time]);
+    const unverifiedUpdateRes = resolveFirstValidCarrierTime([res.data?.update_time, res.data?.event_time]);
     const history = mappedHistory.map(({ _parsedMs, _index, ...publicEntry }) => publicEntry);
     const lastHistoryEventAt = history.length > 0 ? (history[history.length - 1]?.providerEventAt || null) : null;
 
-    // For delivered shipments: expose ONLY verifiedDeliveryAt as providerEventAt/eventTime.
-    // Unverified update_time/event_time stays informational (`unverifiedUpdatedAt`) so shipping-management
-    // records `sync_fallback` instead of locking an immutable `carrier_event` timestamp.
-    const providerEventAt = normalizedStatus === 'delivered'
-      ? verifiedDeliveryAt
-      : (genericEventAt || lastHistoryEventAt);
+    let providerEventAt = null;
+    let eventTimeMalformed = false;
+    if (normalizedStatus === 'delivered') {
+      providerEventAt = statusEventRes.value ? statusEventRes.value.toISOString() : null;
+      eventTimeMalformed = statusEventRes.malformed;
+    } else {
+      const nonDeliveredEventRes = statusEventRes.value
+        ? statusEventRes
+        : resolveFirstValidCarrierTime([res.data?.update_time, lastHistoryEventAt]);
+      providerEventAt = nonDeliveredEventRes.value ? nonDeliveredEventRes.value.toISOString() : null;
+      eventTimeMalformed = statusEventRes.malformed && !nonDeliveredEventRes.value;
+    }
 
     return {
       success: true,
@@ -995,9 +1027,12 @@ const spxAdapter = {
       statusDescription: res.data?.status_description || rawStatus,
       eventTime: providerEventAt,
       providerEventAt,
+      eventTimeMalformed,
       verifiedDeliveryAt,
       deliveryTimeVerified: normalizedStatus === 'delivered' && Boolean(verifiedDeliveryAt),
-      unverifiedUpdatedAt: normalizedStatus === 'delivered' && !verifiedDeliveryAt ? genericEventAt : null,
+      unverifiedUpdatedAt: normalizedStatus === 'delivered' && !verifiedDeliveryAt && unverifiedUpdateRes.value
+        ? unverifiedUpdateRes.value.toISOString()
+        : null,
       observedAt,
       history
     };
@@ -1023,6 +1058,7 @@ module.exports = {
   CARRIER_NAMES,
   normalizeCarrierStatus,
   parseCarrierEventTime,
+  resolveFirstValidCarrierTime,
   resolveViettelProvinceId,
   applyViettelProvinceCatalogSnapshot,
   syncViettelProvinceCatalog,
