@@ -555,9 +555,18 @@ function attachShoppingChat({publicApi,admin,pool,config,owns,wrap,limit,chunkLi
     }
     res.set('Cache-Control','no-store').json({items,page,hasMore:items.length===25});
   }));
-  publicApi.post('/threads/:id/handoff',requireCsrf,limit,authorize(false),wrap(async(req,res)=>{const handedOff=await withTransaction(pool,c=>require('./shopping-chat-ai-first').handoff(c,req.chatThread.id,'customer_request'));try{require('./realtime-sse').publishChatEvent(req.chatThread.id,'chat:update',{threadId:req.chatThread.id,mode:'human'});}catch(_){}if(handedOff){try{require('./admin-notifications').notifyAdminPushBackground(pool,config,{requiredPermissions:['customers.read'],title:'💬 Chat mua sắm · Khách cần gặp nhân viên',body:String(req.chatThread.product_name||'Hội thoại mua sắm cần phản hồi').slice(0,160),target:'shopping-chat',tag:'shopping-chat:'+req.chatThread.id});}catch(_){}}res.json({message:'Đã chuyển hội thoại cho nhân viên.'});}));
+  publicApi.post('/threads/:id/handoff',requireCsrf,limit,authorize(false),wrap(async(req,res)=>{
+    const onCommit=[];
+    const handedOff=await withTransaction(pool,c=>require('./shopping-chat-ai-first').handoff(c,req.chatThread.id,'customer_request',undefined,{onCommit}));
+    for(const fn of onCommit){try{fn();}catch(_){}}
+    try{require('./realtime-sse').publishChatEvent(req.chatThread.id,'chat:update',{threadId:req.chatThread.id,mode:'human'});}catch(_){}
+    if(handedOff){try{require('./admin-notifications').notifyAdminPushBackground(pool,config,{requiredPermissions:['customers.read'],title:'💬 Chat mua sắm · Khách cần gặp nhân viên',body:String(req.chatThread.product_name||'Hội thoại mua sắm cần phản hồi').slice(0,160),target:'shopping-chat',tag:'shopping-chat:'+req.chatThread.id});}catch(_){}}
+    res.json({message:'Đã chuyển hội thoại cho nhân viên.'});
+  }));
   publicApi.post('/threads/:id/resume-ai',requireCsrf,limit,authorize(false),wrap(async(req,res)=>{
-    const resumed=await withTransaction(pool,c=>require('./shopping-chat-ai-first').resumeAI(c,req.chatThread.id,'staff_timeout'));
+    const onCommit=[];
+    const resumed=await withTransaction(pool,c=>require('./shopping-chat-ai-first').resumeAI(c,req.chatThread.id,'staff_timeout',{onCommit}));
+    for(const fn of onCommit){try{fn();}catch(_){}}
     if(resumed)require('./shopping-chat-ai-first').kickAIChatWorker();
     res.json({resumed,handlingMode:'ai',message:'Đã kích hoạt lại hỗ trợ bằng AI.'});
   }));

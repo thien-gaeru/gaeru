@@ -2195,6 +2195,17 @@ async function processNextCarrierWebhookInboxBatch(pool, {
       RETURNING *`,
     [leaseToken, boundedLeaseSeconds, boundedMaxAttempts, boundedLimit]
   )).rows;
+  // PostgreSQL UPDATE ... RETURNING * does not preserve subquery ORDER BY; sort deterministically
+  // in canonical event order (matching replayPendingCarrierWebhookInboxInTx).
+  claimedRows.sort((a, b) => {
+    const tA = new Date(a.provider_event_time || a.received_at || 0).getTime();
+    const tB = new Date(b.provider_event_time || b.received_at || 0).getTime();
+    if (tA !== tB) return tA - tB;
+    const rA = new Date(a.received_at || 0).getTime();
+    const rB = new Date(b.received_at || 0).getTime();
+    if (rA !== rB) return rA - rB;
+    return String(a.id).localeCompare(String(b.id));
+  });
 
   let replayed = 0;
   let deferred = 0;
@@ -2370,12 +2381,14 @@ async function enqueueUnmatchedCarrierWebhookInTx(client, {
 }) {
   const deliveryFpPart = incomingDeliveryTime ? `\0del:${incomingDeliveryTime.toISOString()}` : '';
   const keyRef = trackingNumber || carrierOrderId;
-  const fingerprintSource = providerEventId
-    ? `${carrierId}\0id\0${String(providerEventId).trim()}`
+  // VT-04-INBOX & VT-I06: Scope inbox fingerprint by carrier + shipment reference (tracking/carrierOrderId)
+  // so distinct shipments sharing a per-shipment providerEventId never collide in carrier_webhook_inbox.
+  const baseFingerprintSource = providerEventId
+    ? `${carrierId}\0${keyRef}\0id\0${String(providerEventId).trim()}`
     : `${carrierId}\0${keyRef}\0${String(rawStatus)}\0${incomingEventTime ? incomingEventTime.toISOString() : ''}${deliveryFpPart}\0${String(webhookDesc || '').trim()}`;
-  const eventFingerprint = crypto.createHash('sha256').update(fingerprintSource).digest('hex');
+  const eventFingerprint = crypto.createHash('sha256').update(baseFingerprintSource).digest('hex');
 
-  const inserted = await client.query(
+  const insertInboxRow = async (fp) => client.query(
     `INSERT INTO carrier_webhook_inbox (
        carrier_id, tracking_number, carrier_order_id, event_fingerprint,
        provider_event_id, provider_event_time, delivery_event_time, event_time_malformed,
@@ -2387,7 +2400,7 @@ async function enqueueUnmatchedCarrierWebhookInTx(client, {
       carrierId,
       trackingNumber,
       carrierOrderId,
-      eventFingerprint,
+      fp,
       providerEventId ? String(providerEventId) : null,
       incomingEventTime ? incomingEventTime.toISOString() : null,
       incomingDeliveryTime ? incomingDeliveryTime.toISOString() : null,
@@ -2399,11 +2412,46 @@ async function enqueueUnmatchedCarrierWebhookInTx(client, {
     ]
   );
 
+  let inserted = await insertInboxRow(eventFingerprint);
+  let evidenceVariantQueued = false;
+
+  // VT-04-INBOX: If the base providerEventId already exists in carrier_webhook_inbox (pending or replayed)
+  // and this authenticated webhook carries a valid candidate verified-delivery timestamp distinct from
+  // the base row's delivery_event_time, persist a dedicated evidence-only variant without overwriting
+  // the original payload and without weakening carrier_webhook_events transition deduplication on replay.
+  const hasCandidateDeliveryEvidence = Boolean(
+    providerEventId &&
+    normalizedStatus === 'delivered' &&
+    incomingDeliveryTime &&
+    Number.isFinite(incomingDeliveryTime.getTime()) &&
+    incomingDeliveryTime.getTime() <= Date.now() + VERIFIED_DELIVERY_SKEW_MS
+  );
+  if (!inserted.rows.length && hasCandidateDeliveryEvidence) {
+    const existingBase = (await client.query(
+      `SELECT id, delivery_event_time
+         FROM carrier_webhook_inbox
+        WHERE carrier_id = $1 AND event_fingerprint = $2`,
+      [carrierId, eventFingerprint]
+    )).rows[0];
+    const baseDeliveryMs = existingBase?.delivery_event_time
+      ? new Date(existingBase.delivery_event_time).getTime()
+      : null;
+    if (baseDeliveryMs !== incomingDeliveryTime.getTime()) {
+      const evidenceVariantFingerprint = crypto
+        .createHash('sha256')
+        .update(`${baseFingerprintSource}\0evidence_upgrade:${incomingDeliveryTime.toISOString()}`)
+        .digest('hex');
+      inserted = await insertInboxRow(evidenceVariantFingerprint);
+      evidenceVariantQueued = inserted.rows.length > 0;
+    }
+  }
+
   return {
     success: true,
     processed: false,
     queued: true,
     duplicate: inserted.rows.length === 0,
+    ...(evidenceVariantQueued ? { evidenceVariantQueued: true } : {}),
     inboxId: inserted.rows[0]?.id || null,
     reason: 'Vận đơn chưa hoàn tất lưu trong hệ thống GAERU; sự kiện webhook đã xác thực được lưu hàng đợi chờ ghép.'
   };

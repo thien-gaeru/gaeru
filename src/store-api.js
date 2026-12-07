@@ -1544,8 +1544,24 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       if(!row) return res.json({status:"unknown"});
       if(row.status!=="completed") return res.json({status:"in_progress"});
       const result=row.result||{};
-      res.json({status:"completed",orderNumber:result.order?.orderNumber,paymentUrl:result.paymentUrl,
-        bankTransfer:result.bankTransfer,message:result.message});
+      const safeOrder=result.order ? {
+        orderNumber:result.order.orderNumber,
+        subtotalVnd:result.order.subtotalVnd,
+        discountVnd:result.order.discountVnd,
+        shippingFeeVnd:result.order.shippingFeeVnd,
+        totalVnd:result.order.totalVnd,
+        shippingCarrierName:result.order.shippingCarrierName,
+        paymentMethod:result.order.paymentMethod
+      } : undefined;
+      res.json({
+        status:"completed",
+        orderNumber:result.order?.orderNumber,
+        ...(safeOrder ? {order:safeOrder} : {}),
+        ...(result.trackingToken ? {trackingToken:result.trackingToken} : {}),
+        paymentUrl:result.paymentUrl,
+        bankTransfer:result.bankTransfer,
+        message:result.message
+      });
     }catch(error){next(error);}
   });
 
@@ -1557,7 +1573,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
   }, orderLimit, requireCsrf, async (req, res, next) => {
     const expectedCustomer=req.get("X-Checkout-Customer");
     if(expectedCustomer!==undefined && expectedCustomer!==(req.session?.customer?.id || "guest")){
-      return res.status(409).json({error:"Phiên đặt hàng đã thay đổi. Vui lòng tải lại trang trước khi tiếp tục."});
+      return res.status(409).json({error:"Phiên đặt hàng đã thay đổi. Vui lòng tải lại trang trước khi tiếp tục.", orderNotCreated: true});
     }
     let idempotencyClaimed = false;
     let scopeKey = null;
@@ -1738,7 +1754,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
              RETURNING order_id`,
             [scopeKey, idempotencyKey, result.order.id, JSON.stringify(checkoutResponse(result)), idempotencyRequestHash, idempotencyClaimToken]
           );
-          if (completedClaim.rowCount !== 1) throw Object.assign(Error('Yêu cầu đặt hàng đã thay đổi hoặc hết hạn. Vui lòng kiểm tra đơn trước khi thử lại.'), { status: 409 });
+          if (completedClaim.rowCount !== 1) throw Object.assign(Error('Yêu cầu đặt hàng đã thay đổi hoặc hết hạn. Vui lòng kiểm tra đơn trước khi thử lại.'), { status: 409, ambiguousOrderState: true });
         }
         return result;
       }
@@ -2344,7 +2360,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           );
         }).catch(() => {});
       }
-      if (error.status) return res.status(error.status).json({ error: error.message });
+      if (error.status) return res.status(error.status).json({ error: error.message, ...(error.status < 500 && !error.ambiguousOrderState ? { orderNotCreated: true } : {}) });
       next(error);
     }
   });

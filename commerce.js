@@ -56,6 +56,8 @@ async function apiRequest(url, options = {}, _retriedCsrf = false) {
   if (!response.ok) {
     const error = new Error(result.error || `Không thể hoàn tất yêu cầu (${response.status}).`);
     error.status = response.status;
+    if (result.code) error.code = result.code;
+    if (result.orderNotCreated === true) error.orderNotCreated = true;
     throw error;
   }
   return result;
@@ -246,8 +248,41 @@ function safeCheckoutPaymentUrl(value) {
   return safePayUrl;
 }
 function pendingOrderKey(owner=cartOwner()) { return "gaeru-pending-checkout:"+owner; }
-function pendingOrder() {
-  try { return JSON.parse(sessionStorage.getItem(pendingOrderKey()) || "null"); } catch { return null; }
+function pendingOrder(owner=cartOwner()) {
+  try { return JSON.parse(sessionStorage.getItem(pendingOrderKey(owner)) || "null"); } catch { return null; }
+}
+function readValidPendingOrder(owner=cartOwner()) {
+  const record=pendingOrder(owner);
+  if(!record || !/^[a-f0-9]{64}$/.test(record.key) || !/^gaeru-checkout-v1:[a-f0-9]{64}$/.test(record.storageKey) || !Array.isArray(record.items)) return null;
+  if(Date.now()-record.at>86400000){
+    try { sessionStorage.removeItem(pendingOrderKey(owner)); } catch {}
+    return null;
+  }
+  return record;
+}
+function clearPendingOrderIfMatch(owner, key) {
+  try {
+    if (!key || pendingOrder(owner)?.key === key) sessionStorage.removeItem(pendingOrderKey(owner));
+  } catch {}
+}
+function completePendingGeneration(storageKey, generation) {
+  if (!storageKey) return;
+  try {
+    if (localStorage.getItem(storageKey) === generation || (!localStorage.getItem(storageKey) && generation === "initial")) {
+      localStorage.setItem(storageKey, crypto.randomUUID());
+    }
+  } catch {}
+}
+async function checkPendingOrderStatus(key) {
+  try {
+    return await apiRequest("/api/orders/checkout-attempt", {
+      headers: { "X-Idempotency-Key": key },
+      cache: "no-store",
+      gaeruBackground: true
+    });
+  } catch {
+    return { status: "unavailable" };
+  }
 }
 function postOrderCart(owner,key,items,direct) {
   if(direct || owner!==cartOwner()) return;
@@ -260,32 +295,175 @@ function postOrderCart(owner,key,items,direct) {
   }
   announceCartChange();
 }
+function renderPendingOrderStatusPanel(root, state, onRecheck) {
+  const isInProgress = state?.status === "in_progress";
+  const msg = isInProgress
+    ? "Lần đặt hàng trước của bạn đang được máy chủ xử lý. Vui lòng kiểm tra lại để tránh tạo trùng đơn."
+    : "Chưa liên hệ được máy chủ để xác nhận kết quả lần đặt hàng trước. Hãy kiểm tra lại trước khi gửi đơn.";
+  root.innerHTML = `<div class="order-success checkout-pending-panel" role="status"><h2>Đang chờ xác nhận lần đặt trước</h2><p>${escapeHtml(msg)}</p><div class="order-success-actions"><button type="button" class="button button-blue" data-pending-recheck>Kiểm tra lại</button></div></div>`;
+  const btn = root.querySelector("[data-pending-recheck]");
+  if (btn) btn.onclick = () => {
+    btn.disabled = true;
+    void onRecheck();
+  };
+}
+function bindVietQrCard(root, { orderNumber, trackingToken, bankTransfer, fallbackAmountVnd, rows }) {
+  const qrCard = root.querySelector("[data-vietqr-card]");
+  const countdownBadge = root.querySelector("[data-vietqr-countdown]");
+  const qrDeadline = Date.now() + 30 * 60 * 1000;
+  const copyTextFallback = (text) => {
+    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      return navigator.clipboard.writeText(text).catch(() => false).then((v) => v !== false);
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand && document.execCommand("copy");
+      ta.remove();
+      return Promise.resolve(Boolean(ok));
+    } catch (_) {
+      return Promise.resolve(false);
+    }
+  };
+  qrCard?.addEventListener("click", (ev) => {
+    const copyBtn = ev.target.closest?.("[data-copy-value]");
+    if (copyBtn) {
+      const val = copyBtn.dataset.copyValue || "";
+      void copyTextFallback(val).then(copied => {
+        copyBtn.textContent = copied ? "✓ Đã chép" : "Không sao chép được";
+        copyBtn.classList?.toggle("is-copied", copied);
+        clearTimeout(copyBtn._copyTimer);
+        copyBtn._copyTimer = setTimeout(() => {
+          copyBtn.textContent = "Sao chép";
+          copyBtn.classList?.remove("is-copied");
+        }, 2000);
+        window.GAERUNotify?.toast?.(
+          copied ? "Đã sao chép vào bộ nhớ tạm" : "Chọn thông tin trên màn hình để sao chép thủ công.",
+          copied ? "success" : "error"
+        );
+      });
+      return;
+    }
+    const dlBtn = ev.target.closest?.("[data-download-qr]");
+    if (dlBtn) {
+      const qrSrc = dlBtn.dataset.downloadQr || "";
+      const fileName = dlBtn.dataset.qrFilename || "GAERU-VietQR.png";
+      if (!qrSrc) return;
+      dlBtn.disabled = true;
+      const origText = dlBtn.textContent;
+      dlBtn.textContent = "Đang tải…";
+      fetch(qrSrc, { mode: "cors" })
+        .then((r) => {
+          if (!r.ok) throw Error("QR fetch failed");
+          return r.blob();
+        })
+        .then((blob) => {
+          const objUrl = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = objUrl;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+        })
+        .catch(() => {
+          const a = document.createElement("a");
+          a.href = qrSrc;
+          a.download = fileName;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        })
+        .finally(() => {
+          dlBtn.disabled = false;
+          dlBtn.textContent = origText;
+        });
+    }
+  });
+  let qrCountdownTimer = null;
+  if (countdownBadge && typeof setInterval === "function") {
+    const tickQr = () => {
+      if (!countdownBadge.isConnected) {
+        clearInterval(qrCountdownTimer);
+        return;
+      }
+      const remSec = Math.max(0, Math.floor((qrDeadline - Date.now()) / 1000));
+      const mm = String(Math.floor(remSec / 60)).padStart(2, "0");
+      const ss = String(remSec % 60).padStart(2, "0");
+      countdownBadge.textContent = remSec > 0 ? `⏱ Còn ${mm}:${ss}` : "Đã hết 30:00 tự động kiểm tra";
+      if (remSec <= 0) clearInterval(qrCountdownTimer);
+    };
+    qrCountdownTimer = setInterval(tickQr, 1000);
+  }
+  const liveNode = root.querySelector("[data-prepaid-live-status]");
+  if (liveNode && orderNumber && window.GAERUCheckout?.watchBankTransfer) {
+    window.GAERUCheckout.watchBankTransfer(liveNode, orderNumber, trackingToken, apiRequest, (order) => {
+      if (qrCountdownTimer) clearInterval(qrCountdownTimer);
+      if (qrCard && order.status !== "cancelled") {
+        qrCard.className = "vietqr-paid-card bank-transfer-notice";
+        qrCard.innerHTML = `<div class="vietqr-paid-icon" aria-hidden="true">✓</div><h3>✓ Đã nhận thanh toán thành công</h3><p>GAERU đã ghi nhận khoản chuyển khoản <strong>${formatPrice(order.totalVnd ?? fallbackAmountVnd)}</strong> cho đơn <strong>${escapeHtml(order.orderNumber)}</strong>.</p><p>Đơn hàng đã tự động chuyển sang trạng thái chuẩn bị gửi hàng.</p>`;
+      }
+      window.GAERUAnalytics?.trackPurchase?.({
+        orderNumber: order.orderNumber, totalVnd: order.totalVnd,
+        shippingFeeVnd: order.shippingFeeVnd, subtotalVnd: order.subtotalVnd,
+        items: order.items || (Array.isArray(rows) ? rows.map(({ variant, product, quantity }) => ({
+          variantId: variant.id, sku: variant.sku, name: product.name + " - " + variant.name,
+          category: product.category, priceVnd: variant.priceVnd, quantity
+        })) : [])
+      });
+    });
+  }
+}
+function renderCompletedOrderView(root, state, { owner, key, storageKey, generation, items, rows, direct } = {}) {
+  const order = state?.order || null;
+  const orderNumber = order?.orderNumber || state?.orderNumber || "";
+  const bt = state?.bankTransfer || null;
+  const btAmount = bt ? (bt.amountVnd ?? order?.totalVnd ?? 0) : (order?.totalVnd ?? 0);
+  const safePayUrl = state?.paymentUrl ? safeCheckoutPaymentUrl(state.paymentUrl) : "";
+  const trackHref = "/tra-cuu-don-hang?order=" + encodeURIComponent(orderNumber);
+  const hasTotals = order && Number.isFinite(Number(order.subtotalVnd)) && Number.isFinite(Number(order.totalVnd));
+  root.classList?.remove?.("checkout-two-col");
+  root.innerHTML = `<div class="order-success" role="status"><p class="eyebrow">Đã tiếp nhận đơn</p><h2>Mã đơn ${escapeHtml(orderNumber)}</h2><p>${escapeHtml(state?.message || "GAERU đã lưu đơn hàng.")}</p><p>Thông tin đơn hàng và hướng dẫn tài khoản, nếu cần, sẽ được gửi tới email bạn đã nhập. Nếu chưa thấy thư, kiểm tra thư rác hoặc liên hệ GAERU.</p>${hasTotals ? `<p>Tạm tính ${formatPrice(order.subtotalVnd)} ${order.discountVnd ? `· Giảm giá −${formatPrice(order.discountVnd)}` : ""} · Giao hàng ${formatPrice(order.shippingFeeVnd || 0)} · Tổng cộng <strong>${formatPrice(order.totalVnd)}</strong></p>` : ""}${order?.shippingCarrierName ? `<p>Đơn vị vận chuyển: <strong>${escapeHtml(order.shippingCarrierName)}</strong></p>` : ""}${bt ? `<div class="vietqr-payment-card bank-transfer-notice" data-vietqr-card><div class="vietqr-card-header"><strong>Chuyển khoản nhanh VietQR</strong><span class="vietqr-timer-badge" data-vietqr-countdown>⏱ Còn 30:00</span></div><div class="vietqr-body-grid">${bt.qrUrl ? `<div class="vietqr-qr-col"><img src="${escapeHtml(bt.qrUrl)}" alt="Mã VietQR thanh toán đơn ${escapeHtml(orderNumber)}" width="200" height="200" loading="eager"><button type="button" class="vietqr-download-btn" data-download-qr="${escapeHtml(bt.qrUrl)}" data-qr-filename="GAERU-VietQR-${escapeHtml(orderNumber)}.png">⬇ Tải mã QR</button><p class="vietqr-qr-caption">Quét bằng ứng dụng ngân hàng để tự động điền số tiền &amp; nội dung.</p></div>` : ""}<div class="vietqr-info-rows"><div class="vietqr-info-row"><div class="vietqr-info-text"><span>Ngân hàng thụ hưởng</span><strong>${escapeHtml(bt.bankName)}${bt.branch ? ` (${escapeHtml(bt.branch)})` : ""}</strong></div></div><div class="vietqr-info-row"><div class="vietqr-info-text"><span>Chủ tài khoản</span><strong>${escapeHtml(bt.accountHolder)}</strong></div></div><div class="vietqr-info-row"><div class="vietqr-info-text"><span>Số tài khoản</span><strong>${escapeHtml(bt.accountNumber)}</strong></div><button type="button" class="vietqr-copy-btn" data-copy-value="${escapeHtml(bt.accountNumber)}">Sao chép</button></div><div class="vietqr-info-row"><div class="vietqr-info-text"><span>Số tiền chuyển khoản</span><strong>${formatPrice(btAmount)}</strong></div><button type="button" class="vietqr-copy-btn" data-copy-value="${escapeHtml(String(btAmount))}">Sao chép</button></div><div class="vietqr-info-row"><div class="vietqr-info-text"><span>Nội dung chuyển khoản (chính xác)</span><strong>${escapeHtml(bt.transferContent)}</strong></div><button type="button" class="vietqr-copy-btn" data-copy-value="${escapeHtml(bt.transferContent)}">Sao chép</button></div></div></div><p class="vietqr-live-status" data-prepaid-live-status>Hệ thống đang tự động kiểm tra và so khớp giao dịch của bạn…</p></div>` : (safePayUrl ? `<p>Đơn hàng đã được tạo và đang chờ hoàn tất thanh toán qua cổng thanh toán.</p>` : `<p>Đơn COD sẽ được GAERU xác nhận và thu tiền khi giao hàng.</p>`)}<div class="order-success-actions">${safePayUrl ? `<a class="button button-blue" href="${escapeHtml(safePayUrl)}">Tiếp tục thanh toán</a>` : ""}<a class="button button-outline" href="${escapeHtml(trackHref)}">Theo dõi đơn hàng</a>${safePayUrl ? "" : `<a class="button button-blue" href="/cua-hang">Tiếp tục khám phá</a>`}</div></div>`;
+  if (bt) {
+    bindVietQrCard(root, {
+      orderNumber,
+      trackingToken: state?.trackingToken || "",
+      bankTransfer: bt,
+      fallbackAmountVnd: btAmount,
+      rows
+    });
+  }
+  if (owner && key) {
+    postOrderCart(owner, key, items || [], Boolean(direct));
+    completePendingGeneration(storageKey, generation);
+    clearPendingOrderIfMatch(owner, key);
+  }
+}
 async function restorePendingOrder(root) {
-  const owner=cartOwner(),record=pendingOrder();
-  if(!record || !/^[a-f0-9]{64}$/.test(record.key) || !/^gaeru-checkout-v1:[a-f0-9]{64}$/.test(record.storageKey) || !Array.isArray(record.items)) return false;
-  if(Date.now()-record.at>86400000){sessionStorage.removeItem(pendingOrderKey());return false;}
-  let state;
-  try { state=await apiRequest("/api/orders/checkout-attempt",{headers:{"X-Idempotency-Key":record.key},gaeruBackground:true}); }
-  catch { state={status:"unavailable"}; }
-  if(owner!==cartOwner() || pendingOrder()?.key!==record.key) return false;
+  const owner=cartOwner(),record=readValidPendingOrder(owner);
+  if(!record) return false;
+  const state = await checkPendingOrderStatus(record.key);
+  if(owner!==cartOwner() || pendingOrder(owner)?.key!==record.key) return false;
   if(state.status==="unknown") return false;
   if(state.status!=="completed"){
-    root.innerHTML='<p role="status">Chưa xác nhận được lần đặt hàng trước. Hãy kiểm tra lại trước khi gửi đơn.</p><button type="button" class="secondary-button">Kiểm tra lại</button>';
-    root.querySelector("button").onclick=()=>renderCheckout();
+    renderPendingOrderStatusPanel(root, state, () => renderCheckout());
     return true;
   }
-  const bank=state.bankTransfer;
-  const safe=state.paymentUrl && safeCheckoutPaymentUrl(state.paymentUrl);
-  root.classList?.remove?.("checkout-two-col");
-  root.innerHTML='<div class="order-success" role="status"><h2>Đã tiếp nhận đơn '+escapeHtml(state.orderNumber||"")+
-    '</h2><p>'+escapeHtml(state.message||"GAERU đã lưu đơn hàng.")+'</p>'+
-    (bank?'<p>Chuyển khoản tới '+escapeHtml(bank.bankName)+' · '+escapeHtml(bank.accountNumber)+' · '+escapeHtml(bank.accountHolder)+' · '+formatPrice(bank.amountVnd)+' · Nội dung '+escapeHtml(bank.transferContent)+'</p>':'')+
-    '<div class="order-success-actions">'+(safe?'<a class="button button-blue" href="'+escapeHtml(safe)+'">Tiếp tục thanh toán</a>':'')+
-    '<a class="button button-outline" href="/tra-cuu-don-hang?order='+encodeURIComponent(state.orderNumber||"")+'">Theo dõi đơn hàng</a></div></div>';
-  postOrderCart(owner,record.key,record.items,record.direct);
-  if(localStorage.getItem(record.storageKey)===record.generation || (!localStorage.getItem(record.storageKey)&&record.generation==="initial"))
-    localStorage.setItem(record.storageKey,crypto.randomUUID());
-  sessionStorage.removeItem(pendingOrderKey());
+  renderCompletedOrderView(root, state, {
+    owner,
+    key: record.key,
+    storageKey: record.storageKey,
+    generation: record.generation,
+    items: record.items,
+    direct: record.direct
+  });
   return true;
 }
 
@@ -1591,6 +1769,7 @@ async function renderCheckout() {
       <p class="checkout-account-notice">Khi đặt hàng, GAERU tạo tài khoản theo email nếu bạn chưa có tài khoản và gửi hướng dẫn đặt mật khẩu. Bạn không tự động đăng ký nhận tin quảng cáo.</p><p class="checkout-privacy-notice">Thông tin bạn cung cấp được sử dụng để tiếp nhận và xử lý đơn hàng theo <a href="/chinh-sach/quyen-rieng-tu">Chính sách quyền riêng tư</a>. <a href="/chinh-sach/dieu-khoan">Điều khoản mua hàng</a>.</p>
       <label class="checkout-recovery-consent"><input type="checkbox" name="recoveryConsent" id="checkout-recovery-consent"><span>Tôi đồng ý lưu tên, email, số điện thoại và sản phẩm trong giỏ để GAERU gửi email nhắc khi chưa hoàn tất đơn.</span></label>
       <p role="status" data-recovery-status></p><button type="button" class="secondary-button" data-recovery-retry hidden>Thử lại yêu cầu nhắc giỏ</button>
+      <div class="checkout-pending-guard" data-pending-checkout-guard role="status" hidden></div>
       <button class="button button-blue" type="submit">Đặt hàng</button>
       <p class="checkout-feedback" id="checkout-feedback" aria-live="polite"></p>
     </form>
@@ -1860,6 +2039,83 @@ async function renderCheckout() {
   syncPaymentCards();
   updatePaymentHelp();
 
+  const pendingGuardEl = form.querySelector("[data-pending-checkout-guard]");
+  const renderPendingGuardNotice = (message) => {
+    if (!pendingGuardEl) return;
+    const record = readValidPendingOrder(formOwner);
+    if (!record) {
+      pendingGuardEl.hidden = true;
+      pendingGuardEl.innerHTML = "";
+      return;
+    }
+    const text = message || "Lần gửi đơn trước chưa có kết quả xác nhận từ máy chủ. Bạn có thể kiểm tra lại trạng thái, bấm Đặt hàng lại với nguyên thông tin cũ, hoặc chủ động bắt đầu lượt đặt mới.";
+    pendingGuardEl.hidden = false;
+    pendingGuardEl.innerHTML = `<p style="margin:0 0 8px;color:#92400e;font-size:13.5px;line-height:1.5;">${escapeHtml(text)}</p><div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;"><button type="button" class="secondary-button" data-pending-recheck>Kiểm tra lại trạng thái</button><button type="button" class="secondary-button" data-pending-start-new>Bắt đầu lượt đặt mới</button></div>`;
+    const recheckBtn = pendingGuardEl.querySelector("[data-pending-recheck]");
+    const resetBtn = pendingGuardEl.querySelector("[data-pending-start-new]");
+    if (recheckBtn) {
+      recheckBtn.onclick = async () => {
+        if (!belongsToFormOwner()) return;
+        const active = readValidPendingOrder(formOwner);
+        if (!active) { renderPendingGuardNotice(); return; }
+        recheckBtn.disabled = true;
+        if (resetBtn) resetBtn.disabled = true;
+        const state = await checkPendingOrderStatus(active.key);
+        if (!belongsToFormOwner()) return;
+        if (state.status === "completed") {
+          renderCompletedOrderView(root, state, {
+            owner: formOwner,
+            key: active.key,
+            storageKey: active.storageKey,
+            generation: active.generation,
+            items: active.items,
+            rows,
+            direct: active.direct
+          });
+          return;
+        }
+        if (state.status === "in_progress" || state.status === "unavailable") {
+          renderPendingOrderStatusPanel(root, state, () => renderCheckout());
+          return;
+        }
+        renderPendingGuardNotice("Chưa thấy đơn đã lưu cho lần gửi trước. Bạn có thể gửi lại đúng thông tin cũ (cùng mã chống trùng) hoặc chọn \"Bắt đầu lượt đặt mới\" nếu muốn sửa thông tin để đặt đơn khác.");
+      };
+    }
+    if (resetBtn) {
+      resetBtn.onclick = async () => {
+        if (!belongsToFormOwner()) return;
+        const active = readValidPendingOrder(formOwner);
+        if (!active) { renderPendingGuardNotice(); return; }
+        resetBtn.disabled = true;
+        if (recheckBtn) recheckBtn.disabled = true;
+        // Always double-check server state before releasing the prior attempt lock.
+        const state = await checkPendingOrderStatus(active.key);
+        if (!belongsToFormOwner()) return;
+        if (state.status === "completed") {
+          renderCompletedOrderView(root, state, {
+            owner: formOwner,
+            key: active.key,
+            storageKey: active.storageKey,
+            generation: active.generation,
+            items: active.items,
+            rows,
+            direct: active.direct
+          });
+          return;
+        }
+        if (state.status === "in_progress" || state.status === "unavailable") {
+          renderPendingOrderStatusPanel(root, state, () => renderCheckout());
+          return;
+        }
+        clearPendingOrderIfMatch(formOwner, active.key);
+        renderPendingGuardNotice();
+        const fb = root.querySelector("#checkout-feedback");
+        if (fb) fb.textContent = "Đã mở lượt đặt mới. Bạn có thể kiểm tra thông tin và bấm Đặt hàng.";
+      };
+    }
+  };
+  if (readValidPendingOrder(formOwner)) renderPendingGuardNotice();
+
   let sending=false;
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1897,7 +2153,38 @@ async function renderCheckout() {
           items: rows.map(({ variantId, quantity }) => ({ variantId, quantity }))
       };
       const intent=await checkoutIntent(payload);
-      if(submittingOwner!=="guest" && !purchase.direct && pendingOrder()?.key!==intent.key) {
+      // CHECKOUT-DUP-01: Reconcile any uncertain prior attempt BEFORE creating or overwriting a new key.
+      const existingPending = readValidPendingOrder(submittingOwner);
+      if (existingPending) {
+        feedback.textContent = "Đang kiểm tra kết quả lần đặt hàng trước…";
+        const priorState = await checkPendingOrderStatus(existingPending.key);
+        if (!belongsToFormOwner()) return;
+        if (priorState.status === "completed") {
+          renderCompletedOrderView(root, priorState, {
+            owner: submittingOwner,
+            key: existingPending.key,
+            storageKey: existingPending.storageKey,
+            generation: existingPending.generation,
+            items: existingPending.items,
+            rows,
+            direct: existingPending.direct
+          });
+          return;
+        }
+        if (priorState.status === "in_progress" || priorState.status === "unavailable") {
+          renderPendingOrderStatusPanel(root, priorState, () => renderCheckout());
+          return;
+        }
+        // priorState.status === "unknown": never silently overwrite the old attempt key when payload changed.
+        if (intent.key !== existingPending.key) {
+          renderPendingGuardNotice("Bạn vừa sửa thông tin trong khi lần đặt hàng trước chưa rõ kết quả. Hãy bấm \"Kiểm tra lại trạng thái\" hoặc chọn \"Bắt đầu lượt đặt mới\" trước khi gửi đơn với thông tin mới để tránh tạo trùng đơn.");
+          feedback.textContent = "Cần xác nhận lần đặt hàng trước khi gửi thông tin mới.";
+          button.disabled = false;
+          sending = false;
+          return;
+        }
+      }
+      if(submittingOwner!=="guest" && !purchase.direct && existingPending?.key!==intent.key) {
         await mergeCartWithServer();
         if(cartOwner()!==submittingOwner || cartOperations(submittingOwner).length) throw Error("Giỏ hàng chưa đồng bộ. Vui lòng thử lại.");
         const currentRows=cartRows(readCart()).filter(i=>i.variant.stockQuantity>0);
@@ -1910,8 +2197,12 @@ async function renderCheckout() {
       try {
         result=await apiRequest("/api/orders",{method:"POST",headers:{"X-Idempotency-Key":intent.key,"X-Checkout-Customer":submittingOwner},checkoutCsrf,body:JSON.stringify(payload)});
       } catch(error){
-        if(error.status && error.status<500 && ![408,409,429].includes(error.status)){
-          try {sessionStorage.removeItem(pendingOrderKey(submittingOwner));} catch {}
+        const definitelyNotCreated = error.orderNotCreated === true || (error.status && error.status < 500 && ![408, 409, 429].includes(error.status));
+        if(definitelyNotCreated){
+          clearPendingOrderIfMatch(submittingOwner, intent.key);
+          renderPendingGuardNotice();
+        } else {
+          renderPendingGuardNotice("Chưa nhận được phản hồi xác nhận từ máy chủ cho lần đặt vừa rồi. Bấm \"Kiểm tra lại trạng thái\" hoặc giữ nguyên thông tin để thử lại cùng mã chống trùng.");
         }
         throw error;
       }
@@ -1920,7 +2211,7 @@ async function renderCheckout() {
       function finishOrder() {
         intent.complete();
         postOrderCart(submittingOwner,intent.key,rows,purchase.direct);
-        try{if(pendingOrder()?.key===intent.key)sessionStorage.removeItem(pendingOrderKey());}catch{}
+        clearPendingOrderIfMatch(submittingOwner, intent.key);
       }
       if (result.paymentUrl) {
         const safePayUrl=safeCheckoutPaymentUrl(result.paymentUrl);
@@ -1931,124 +2222,15 @@ async function renderCheckout() {
         location.assign(safePayUrl);
         return;
       }
-      finishOrder();
-      root.classList.remove("checkout-two-col");
-      const bt = result.bankTransfer;
-      const btAmount = bt ? (bt.amountVnd ?? result.order.totalVnd) : result.order.totalVnd;
-      const trackHref = "/tra-cuu-don-hang?order=" + encodeURIComponent(result.order.orderNumber);
-      root.innerHTML = `<div class="order-success" role="status"><p class="eyebrow">Đã tiếp nhận đơn</p><h2>Mã đơn ${escapeHtml(result.order.orderNumber)}</h2><p>${escapeHtml(result.message)}</p><p>Thông tin đơn hàng và hướng dẫn tài khoản, nếu cần, sẽ được gửi tới email bạn đã nhập. Nếu chưa thấy thư, kiểm tra thư rác hoặc liên hệ GAERU.</p><p>Tạm tính ${formatPrice(result.order.subtotalVnd)} ${result.order.discountVnd?`· Giảm giá −${formatPrice(result.order.discountVnd)}`:""} · Giao hàng ${formatPrice(result.order.shippingFeeVnd)} · Tổng cộng <strong>${formatPrice(result.order.totalVnd)}</strong></p>${result.order.shippingCarrierName?`<p>Đơn vị vận chuyển: <strong>${escapeHtml(result.order.shippingCarrierName)}</strong></p>`:""}${bt?`<div class="vietqr-payment-card bank-transfer-notice" data-vietqr-card><div class="vietqr-card-header"><strong>Chuyển khoản nhanh VietQR</strong><span class="vietqr-timer-badge" data-vietqr-countdown>⏱ Còn 30:00</span></div><div class="vietqr-body-grid">${bt.qrUrl?`<div class="vietqr-qr-col"><img src="${escapeHtml(bt.qrUrl)}" alt="Mã VietQR thanh toán đơn ${escapeHtml(result.order.orderNumber)}" width="200" height="200" loading="eager"><button type="button" class="vietqr-download-btn" data-download-qr="${escapeHtml(bt.qrUrl)}" data-qr-filename="GAERU-VietQR-${escapeHtml(result.order.orderNumber)}.png">⬇ Tải mã QR</button><p class="vietqr-qr-caption">Quét bằng ứng dụng ngân hàng để tự động điền số tiền &amp; nội dung.</p></div>`:""}<div class="vietqr-info-rows"><div class="vietqr-info-row"><div class="vietqr-info-text"><span>Ngân hàng thụ hưởng</span><strong>${escapeHtml(bt.bankName)}${bt.branch?` (${escapeHtml(bt.branch)})`:""}</strong></div></div><div class="vietqr-info-row"><div class="vietqr-info-text"><span>Chủ tài khoản</span><strong>${escapeHtml(bt.accountHolder)}</strong></div></div><div class="vietqr-info-row"><div class="vietqr-info-text"><span>Số tài khoản</span><strong>${escapeHtml(bt.accountNumber)}</strong></div><button type="button" class="vietqr-copy-btn" data-copy-value="${escapeHtml(bt.accountNumber)}">Sao chép</button></div><div class="vietqr-info-row"><div class="vietqr-info-text"><span>Số tiền chuyển khoản</span><strong>${formatPrice(btAmount)}</strong></div><button type="button" class="vietqr-copy-btn" data-copy-value="${escapeHtml(String(btAmount))}">Sao chép</button></div><div class="vietqr-info-row"><div class="vietqr-info-text"><span>Nội dung chuyển khoản (chính xác)</span><strong>${escapeHtml(bt.transferContent)}</strong></div><button type="button" class="vietqr-copy-btn" data-copy-value="${escapeHtml(bt.transferContent)}">Sao chép</button></div></div></div><p class="vietqr-live-status" data-prepaid-live-status>Hệ thống đang tự động kiểm tra và so khớp giao dịch của bạn…</p></div>`:`<p>Đơn COD sẽ được GAERU xác nhận và thu tiền khi giao hàng.</p>`}<div class="order-success-actions"><a class="button button-outline" href="${escapeHtml(trackHref)}">Theo dõi đơn hàng</a><a class="button button-blue" href="/cua-hang">Tiếp tục khám phá</a></div></div>`;
-      if (bt) {
-        const qrCard = root.querySelector("[data-vietqr-card]");
-        const countdownBadge = root.querySelector("[data-vietqr-countdown]");
-        const qrDeadline = Date.now() + 30 * 60 * 1000;
-        const copyTextFallback = (text) => {
-          if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-            return navigator.clipboard.writeText(text).catch(() => false).then((v) => v !== false);
-          }
-          try {
-            const ta = document.createElement("textarea");
-            ta.value = text;
-            ta.setAttribute("readonly", "");
-            ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
-            document.body.appendChild(ta);
-            ta.select();
-            const ok = document.execCommand && document.execCommand("copy");
-            ta.remove();
-            return Promise.resolve(Boolean(ok));
-          } catch (_) {
-            return Promise.resolve(false);
-          }
-        };
-        qrCard?.addEventListener("click", (ev) => {
-          const copyBtn = ev.target.closest?.("[data-copy-value]");
-          if (copyBtn) {
-            const val = copyBtn.dataset.copyValue || "";
-            void copyTextFallback(val).then(copied => {
-              copyBtn.textContent = copied ? "✓ Đã chép" : "Không sao chép được";
-              copyBtn.classList?.toggle("is-copied", copied);
-              clearTimeout(copyBtn._copyTimer);
-              copyBtn._copyTimer = setTimeout(() => {
-                copyBtn.textContent = "Sao chép";
-                copyBtn.classList?.remove("is-copied");
-              }, 2000);
-              window.GAERUNotify?.toast?.(
-                copied ? "Đã sao chép vào bộ nhớ tạm" : "Chọn thông tin trên màn hình để sao chép thủ công.",
-                copied ? "success" : "error"
-              );
-            });
-            return;
-          }
-          const dlBtn = ev.target.closest?.("[data-download-qr]");
-          if (dlBtn) {
-            const qrSrc = dlBtn.dataset.downloadQr || "";
-            const fileName = dlBtn.dataset.qrFilename || "GAERU-VietQR.png";
-            if (!qrSrc) return;
-            dlBtn.disabled = true;
-            const origText = dlBtn.textContent;
-            dlBtn.textContent = "Đang tải…";
-            fetch(qrSrc, { mode: "cors" })
-              .then((r) => {
-                if (!r.ok) throw Error("QR fetch failed");
-                return r.blob();
-              })
-              .then((blob) => {
-                const objUrl = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = objUrl;
-                a.download = fileName;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
-              })
-              .catch(() => {
-                const a = document.createElement("a");
-                a.href = qrSrc;
-                a.download = fileName;
-                a.target = "_blank";
-                a.rel = "noopener noreferrer";
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-              })
-              .finally(() => {
-                dlBtn.disabled = false;
-                dlBtn.textContent = origText;
-              });
-          }
-        });
-        let qrCountdownTimer = null;
-        if (countdownBadge && typeof setInterval === "function") {
-          const tickQr = () => {
-            if (!countdownBadge.isConnected) {
-              clearInterval(qrCountdownTimer);
-              return;
-            }
-            const remSec = Math.max(0, Math.floor((qrDeadline - Date.now()) / 1000));
-            const mm = String(Math.floor(remSec / 60)).padStart(2, "0");
-            const ss = String(remSec % 60).padStart(2, "0");
-            countdownBadge.textContent = remSec > 0 ? `⏱ Còn ${mm}:${ss}` : "Đã hết 30:00 tự động kiểm tra";
-            if (remSec <= 0) clearInterval(qrCountdownTimer);
-          };
-          qrCountdownTimer = setInterval(tickQr, 1000);
-        }
-        const liveNode = root.querySelector("[data-prepaid-live-status]");
-        window.GAERUCheckout.watchBankTransfer(liveNode, result.order.orderNumber, result.trackingToken, apiRequest, order => {
-          if (qrCountdownTimer) clearInterval(qrCountdownTimer);
-          if (qrCard && order.status !== "cancelled") {
-            qrCard.className = "vietqr-paid-card bank-transfer-notice";
-            qrCard.innerHTML = `<div class="vietqr-paid-icon" aria-hidden="true">✓</div><h3>✓ Đã nhận thanh toán thành công</h3><p>GAERU đã ghi nhận khoản chuyển khoản <strong>${formatPrice(order.totalVnd ?? btAmount)}</strong> cho đơn <strong>${escapeHtml(order.orderNumber)}</strong>.</p><p>Đơn hàng đã tự động chuyển sang trạng thái chuẩn bị gửi hàng.</p>`;
-          }
-          window.GAERUAnalytics?.trackPurchase?.({
-            orderNumber:order.orderNumber, totalVnd:order.totalVnd,
-            shippingFeeVnd:order.shippingFeeVnd, subtotalVnd:order.subtotalVnd,
-            items:order.items || rows.map(({variant,product,quantity}) => ({
-              variantId:variant.id, sku:variant.sku, name:product.name + " - " + variant.name,
-              category:product.category, priceVnd:variant.priceVnd, quantity
-            }))
-          });
-        });
-      }
+      renderCompletedOrderView(root, result, {
+        owner: submittingOwner,
+        key: intent.key,
+        storageKey: intent.storageKey,
+        generation: intent.generation,
+        items: payload.items,
+        rows,
+        direct: purchase.direct
+      });
     } catch (error) {
       feedback.textContent = error.message;
       button.disabled = false;
