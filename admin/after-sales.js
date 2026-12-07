@@ -84,14 +84,29 @@
    form.querySelector('[data-exchange-stock-for="'+item.orderItemId+'"]').textContent='Tồn tại kho đã chọn: '+quantity+' · Cần xuất: '+item.quantity+'.';
   }
  }
- const toolbar=document.createElement('div');toolbar.className='after-sales-toolbar';toolbar.innerHTML='<label>Thư mục yêu cầu<select data-case-status><option value="">Tất cả</option>'+Object.entries(labels).map(([id,title])=>'<option value="'+id+'">'+title+'</option>').join('')+'</select></label><details data-after-sales-create hidden><summary>Tạo yêu cầu hủy / trả hàng</summary><form data-case-create><label>Tìm mã đơn, tên hoặc điện thoại<input type="search" name="search" maxlength="120"></label><button type="button" class="secondary-button" data-find-case-order>Tìm đơn</button><label>Đơn hàng<select name="orderId" required><option value="">Tìm và chọn đơn</option></select></label><p data-case-kind></p><label>Lý do<textarea name="reason" required minlength="5" maxlength="2000"></textarea></label><button type="submit" class="primary-button">Tạo yêu cầu</button><p role="status" data-case-create-status></p></form></details>';panel.insertBefore(toolbar,list);
- const filter=toolbar.querySelector('[data-case-status]'),create=toolbar.querySelector('[data-case-create]');let searchResults=[],revision=0,loading=0,casesById=new Map(),exchangeOptionsById=new Map();
- async function load(){
+ const toolbar=document.createElement('div');toolbar.className='after-sales-toolbar';toolbar.innerHTML='<label>Thư mục yêu cầu<select data-case-status><option value="">Tất cả</option>'+Object.entries(labels).map(([id,title])=>'<option value="'+id+'">'+title+'</option>').join('')+'</select></label><label>Sắp xếp<select data-case-sort><option value="newest">Mới nhất trước</option><option value="oldest">Cũ nhất cần xử lý trước</option></select></label><form data-case-list-search-form style="display:inline-flex;gap:6px;align-items:flex-end;flex-wrap:wrap;"><label>Tìm mã RMA / mã đơn / SĐT<input type="search" data-case-list-search maxlength="120" placeholder="RMA-…, GR-…, SĐT…"></label><button type="submit" class="secondary-button">Tìm hồ sơ</button></form><details data-after-sales-create hidden><summary>Tạo yêu cầu hủy / trả hàng</summary><form data-case-create><label>Tìm mã đơn, tên hoặc điện thoại<input type="search" name="search" maxlength="120"></label><button type="button" class="secondary-button" data-find-case-order>Tìm đơn</button><label>Đơn hàng<select name="orderId" required><option value="">Tìm và chọn đơn</option></select></label><p data-case-kind></p><label>Lý do<textarea name="reason" required minlength="5" maxlength="2000"></textarea></label><button type="submit" class="primary-button">Tạo yêu cầu</button><p role="status" data-case-create-status></p></form></details>';panel.insertBefore(toolbar,list);
+ const pager=document.createElement('div');pager.className='after-sales-pagination';pager.dataset.afterSalesPagination='';pager.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;flex-wrap:wrap;';pager.innerHTML='<button type="button" class="secondary-button" data-case-prev disabled>← Trang trước</button><span data-case-page-info style="font-size:0.9em;color:#555;">Trang 1</span><button type="button" class="secondary-button" data-case-next disabled>Trang sau →</button>';list.after(pager);
+ const filter=toolbar.querySelector('[data-case-status]'),sortSelect=toolbar.querySelector('[data-case-sort]'),listSearchForm=toolbar.querySelector('[data-case-list-search-form]'),listSearchInput=toolbar.querySelector('[data-case-list-search]'),create=toolbar.querySelector('[data-case-create]'),prevBtn=pager.querySelector('[data-case-prev]'),nextBtn=pager.querySelector('[data-case-next]'),pageInfo=pager.querySelector('[data-case-page-info]');let searchResults=[],revision=0,loading=0,casesById=new Map(),exchangeOptionsById=new Map(),cursorStack=[''],currentNextCursor=null;
+ async function load(options={}){
+  if(options&&options.resetPage){cursorStack=[''];currentNextCursor=null;}
   const version=++loading;
   toolbar.querySelector('[data-after-sales-create]').hidden=!window.GAERUAdmin.can('orders.write');
   try{
-   const data=await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales?status='+encodeURIComponent(filter.value));
+   const parts=[
+    'status='+encodeURIComponent(filter.value),
+    'sort='+encodeURIComponent(sortSelect.value||'newest'),
+    'limit=50'
+   ];
+   const listQ=listSearchInput.value.trim();
+   if(listQ)parts.push('q='+encodeURIComponent(listQ));
+   const activeCursor=cursorStack[cursorStack.length-1]||'';
+   if(activeCursor)parts.push('cursor='+encodeURIComponent(activeCursor));
+   const data=await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales?'+parts.join('&'));
    if(version!==loading)return;
+   currentNextCursor=data.nextCursor||null;
+   prevBtn.disabled=cursorStack.length<=1;
+   nextBtn.disabled=!data.hasMore||!currentNextCursor;
+   pageInfo.textContent='Trang '+cursorStack.length+' · Hiển thị '+data.cases.length+' hồ sơ'+(data.hasMore?' (còn nữa)':'');
    casesById=new Map(data.cases.map(c=>[c.id,c]));
    exchangeOptionsById=new Map();
    list.innerHTML=data.cases.map(c=>`<article class="order-card">
@@ -126,7 +141,7 @@
   await open();create.elements.reason.focus();toolbar.scrollIntoView({block:'start',behavior:'smooth'});return true;
  }
  window.GAERUAfterSales={open,close,load,createReturn};
- document.addEventListener('click',e=>{if(e.target.closest('#after-sales-toggle')){if(panel.hidden)open();else close();}});panel.querySelector('[data-after-sales-refresh]').addEventListener('click',load);filter.addEventListener('change',load);
+ document.addEventListener('click',e=>{if(e.target.closest('#after-sales-toggle')){if(panel.hidden)open();else close();}});panel.querySelector('[data-after-sales-refresh]').addEventListener('click',()=>load());filter.addEventListener('change',()=>load({resetPage:true}));sortSelect.addEventListener('change',()=>load({resetPage:true}));listSearchForm.addEventListener('submit',e=>{e.preventDefault();load({resetPage:true});});prevBtn.addEventListener('click',()=>{if(cursorStack.length>1){cursorStack.pop();load();}});nextBtn.addEventListener('click',()=>{if(currentNextCursor){cursorStack.push(currentNextCursor);load();}});
  create.querySelector('[data-find-case-order]').addEventListener('click',async()=>{const version=++revision,status=create.querySelector('[data-case-create-status]');create.elements.orderId.innerHTML='<option value="">Đang tìm…</option>';searchResults=[];try{const query=create.elements.search.value.trim();if(!query)throw Error('Nhập mã đơn, tên hoặc điện thoại để tìm.');const result=await window.GAERUAdmin.request('/api/gaeru_ceo/orders?q='+encodeURIComponent(query)+'&pageSize=100');if(version!==revision)return;searchResults=result.orders.filter(o=>o.status!=='cancelled'&&o.returnStatus!=='returned'&&!o.returnedAt);create.elements.orderId.innerHTML='<option value="">Chọn đơn cần xử lý</option>'+searchResults.map(o=>'<option value="'+esc(o.id)+'">'+esc(o.orderNumber)+' · '+esc(o.customerName)+'</option>').join('');status.textContent=searchResults.length?'Tìm thấy '+searchResults.length+' đơn. Chọn đơn để tạo yêu cầu.':'Không có đơn phù hợp.';}catch(error){if(version===revision){create.elements.orderId.innerHTML='<option value="">Tìm và chọn đơn</option>';status.textContent=error.message;}}});
  create.elements.orderId.addEventListener('change',()=>{const order=searchResults.find(o=>o.id===create.elements.orderId.value);create.querySelector('[data-case-kind]').textContent=order?(['shipped','completed'].includes(order.status)?'Loại yêu cầu: Trả hàng':'Loại yêu cầu: Hủy đơn'):'';});
  create.addEventListener('submit',async event=>{

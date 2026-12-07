@@ -60,8 +60,10 @@ function createContactChangeApi(pool,{smtpConfig=null,mailer,config=null}={}){
   try{
    const tokenHash=hash(parsed.data.token);
    const result=await withTransaction(pool,async client=>{
-    const current=(await client.query('SELECT id,full_name AS "fullName",email,phone,password_hash,email_verified_at FROM customers WHERE id=$1 AND active=true AND deleted_at IS NULL FOR UPDATE',[req.customerId])).rows[0];
-    if(!current)throw fail(401,'Tài khoản không còn hoạt động.');
+    const {lockCustomer}=require('./account-retention');
+    const locked=await lockCustomer(client,req.customerId);
+    if(!locked||!locked.active||locked.deleted_at)throw fail(401,'Tài khoản không còn hoạt động.');
+    const current={id:locked.id,fullName:locked.full_name,email:locked.email,phone:locked.phone,password_hash:locked.password_hash,email_verified_at:locked.email_verified_at};
     const row=(await client.query('SELECT * FROM customer_contact_changes WHERE customer_id=$1 AND (old_token_hash=$2 OR new_token_hash=$2) AND applied_at IS NULL AND cancelled_at IS NULL AND expires_at>now() FOR UPDATE',[req.customerId,tokenHash])).rows[0];
     if(!row||row.old_email!==current.email||row.old_phone!==current.phone||row.credential_fingerprint!==hash(current.password_hash))throw fail(400,'Liên kết đã dùng, hết hạn hoặc không thuộc tài khoản này.');
     const old=tokenHash===row.old_token_hash;

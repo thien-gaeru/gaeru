@@ -1,24 +1,69 @@
 const {randomBytes,createHash}=require('node:crypto');
 const {withTransaction}=require('./db'),{appendAudit}=require('./audit');
 const failure=(message,status=403)=>Object.assign(Error(message),{status});
-async function lockCustomer(client,id){const key='customer:'+id;await client.query('INSERT INTO account_security(account_key) VALUES($1) ON CONFLICT DO NOTHING',[key]);await client.query('SELECT account_key FROM account_security WHERE account_key=$1 FOR UPDATE',[key]);return(await client.query("SELECT *,deleted_at>now()-interval '1 year' AS admin_restore FROM customers WHERE id=$1 FOR UPDATE",[id])).rows[0];}
+async function lockCustomer(client,id){
+  const peek=(await client.query('SELECT 1 FROM customers WHERE id=$1',[id])).rows[0];
+  if(!peek)return undefined;
+  const key='customer:'+id;
+  await client.query('INSERT INTO account_security(account_key) VALUES($1) ON CONFLICT DO NOTHING',[key]);
+  await client.query('SELECT account_key FROM account_security WHERE account_key=$1 FOR UPDATE',[key]);
+  const row=(await client.query("SELECT *,deleted_at>now()-interval '1 year' AS admin_restore,(reg_email_failed_at IS NOT NULL AND reg_email_failed_at<=now()-interval '12 hours') AS reg_email_failed_due,(phone_invalid_at IS NOT NULL AND phone_invalid_at<=now()-interval '12 hours') AS phone_invalid_due FROM customers WHERE id=$1 FOR UPDATE",[id])).rows[0];
+  if(!row){await client.query('DELETE FROM account_security WHERE account_key=$1 AND NOT EXISTS (SELECT 1 FROM customers WHERE id=$2)',[key,id]);}
+  return row;
+}
 async function restoreCustomer(client,id,{admin=null,reason='Khách liên hệ yêu cầu khôi phục',expectedPasswordHash}={}){const c=await lockCustomer(client,id);if(!c)throw failure('Không tìm thấy tài khoản.',404);if(expectedPasswordHash&&c.password_hash!==expectedPasswordHash)throw failure('Thông tin đăng nhập vừa thay đổi. Vui lòng thử lại.');if(!c.deleted_at)return false;if(!admin||!c.deletion_recoverable||!c.admin_restore)throw failure('Tài khoản cần quản trị khôi phục và chưa được quá thời hạn lưu trữ.');await client.query('UPDATE account_deletion_requests SET used_at=now() WHERE customer_id=$1 AND used_at IS NULL',[id]);await client.query('UPDATE customers SET active=true,deleted_at=NULL,lock_reason=NULL,locked_at=NULL,phone_invalid_at=$2,updated_at=now() WHERE id=$1',[id,require('./customer-lifecycle').phoneInvalidAtAfterReactivation(c)]);await client.query('UPDATE account_security SET version=version+1,updated_at=now() WHERE account_key=$1',['customer:'+id]);await client.query('UPDATE security_challenges SET used_at=now() WHERE account_key=$1 AND used_at IS NULL',['customer:'+id]);await appendAudit(client,{actor:admin||{username:id,source:'customer'},action:'customer.account.restored',entityType:'account',entityId:id,metadata:{reason,byAdmin:Boolean(admin)}});return true;}
 async function purgeDeletedAccounts(pool){return withTransaction(pool,async client=>{const lock=(await client.query("SELECT pg_try_advisory_xact_lock(hashtext('gaeru:account-retention')) AS acquired")).rows[0];if(!lock?.acquired)return 0;const {buildBlockingOrderExistsSql,hasBlockingCustomerActivity}=require('./customer-lifecycle');const blockingOrderSql=buildBlockingOrderExistsSql('c.id','o');let due;await client.query('SAVEPOINT sp_purge_due_with_intents');try{due=(await client.query(`SELECT c.id FROM customers c WHERE c.deleted_at<=now()-interval '1 year' AND NOT ${blockingOrderSql} AND NOT EXISTS (SELECT 1 FROM checkout_payment_intents cpi WHERE cpi.customer_id=c.id AND cpi.status='pending_provider') ORDER BY c.deleted_at, c.id LIMIT 50`)).rows;await client.query('RELEASE SAVEPOINT sp_purge_due_with_intents');}catch(err){await client.query('ROLLBACK TO SAVEPOINT sp_purge_due_with_intents').catch(()=>{});if(err?.code!=='42P01'&&err?.code!=='42703')throw err;due=(await client.query(`SELECT c.id FROM customers c WHERE c.deleted_at<=now()-interval '1 year' AND NOT ${blockingOrderSql} ORDER BY c.deleted_at, c.id LIMIT 50`)).rows;}const inv=require('./inventory'),{anonymizeCustomerOrders,purgeCareRequestsByEntity}=require('./order-deletion'),systemActor={username:'account-retention',source:'system'};let count=0;for(const item of due){const c=await lockCustomer(client,item.id);if(!c?.deleted_at||c.admin_restore)continue;const guard=await hasBlockingCustomerActivity(client,c.id,{savepointPrefix:'sp_purge_cust'});if(guard.blocked)continue;const openUnpaidOrders=(await client.query("SELECT id,voucher_code FROM orders WHERE customer_id=$1 AND status IN ('pending','confirmed','processing') AND payment_status<>'paid' FOR UPDATE",[c.id])).rows;for(const draft of openUnpaidOrders){await inv.releaseOrderStock(client,{orderId:draft.id,actor:systemActor});await client.query("UPDATE payment_attempts SET status='failed',updated_at=now() WHERE order_id=$1 AND status='pending'",[draft.id]);if(draft.voucher_code){await client.query('UPDATE voucher_redemptions SET released=true WHERE order_id=$1 AND released=false',[draft.id]);}await client.query("UPDATE orders SET status='cancelled',cancellation_reason='Hủy đơn chưa thanh toán khi xóa tài khoản quá hạn lưu trữ',updated_at=now() WHERE id=$1",[draft.id]);}await purgeCareRequestsByEntity(client,'customer_id',c.id);await client.query('DELETE FROM warranty_email_outbox WHERE warranty_id IN (SELECT id FROM warranty_activations WHERE customer_id=$1 OR order_item_id IN (SELECT i.id FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.customer_id=$1))',[c.id]);const purgedWarranties=(await client.query('DELETE FROM warranty_activations WHERE customer_id=$1 OR order_item_id IN (SELECT i.id FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.customer_id=$1) RETURNING channel,external_order_number',[c.id])).rows;for(const pw of purgedWarranties){if(!pw.external_order_number||!pw.channel)continue;const claimKey=String(pw.external_order_number).replace(/\s/g,'').toUpperCase();await client.query("DELETE FROM warranty_order_claims WHERE channel=$1 AND order_key=$2 AND NOT EXISTS (SELECT 1 FROM warranty_activations WHERE channel=$1 AND upper(regexp_replace(COALESCE(external_order_number,''),'[[:space:]]','','g'))=$2 AND withdrawn_at IS NULL AND status IN ('pending','active','revoked'))",[pw.channel,claimKey]);}await client.query('SAVEPOINT sp_purge_cust_abandoned_outbox');try{await client.query('DELETE FROM abandoned_carts WHERE customer_id=$1',[c.id]);await client.query("UPDATE order_email_outbox SET status='skipped',finished_at=now(),result='Tài khoản đã bị xóa theo hạn lưu trữ' WHERE status='pending' AND (customer_id=$1 OR order_id IN (SELECT id FROM orders WHERE customer_id=$1))",[c.id]);await client.query('RELEASE SAVEPOINT sp_purge_cust_abandoned_outbox');}catch(err){await client.query('ROLLBACK TO SAVEPOINT sp_purge_cust_abandoned_outbox').catch(()=>{});if(err?.code!=='42P01')throw err;}await client.query('DELETE FROM customer_contact_changes WHERE customer_id=$1',[c.id]);await client.query('DELETE FROM customer_addresses WHERE customer_id=$1',[c.id]);await client.query('DELETE FROM customer_vouchers WHERE customer_id=$1',[c.id]);await client.query('DELETE FROM customer_campaign_reads WHERE customer_id=$1',[c.id]);await client.query('DELETE FROM customer_account_setup_tokens WHERE customer_id=$1',[c.id]);await client.query('DELETE FROM customer_password_reset_tokens WHERE customer_id=$1',[c.id]);await client.query('DELETE FROM customer_email_verification_tokens WHERE customer_id=$1',[c.id]);await client.query('DELETE FROM account_deletion_requests WHERE customer_id=$1',[c.id]);await anonymizeCustomerOrders(client,c.id,{actor:systemActor});await client.query("SET LOCAL gaeru.allow_retention_purge = 'on'");await client.query('DELETE FROM customer_loyalty_ledger WHERE customer_id=$1',[c.id]);await client.query('DELETE FROM security_challenges WHERE account_key=$1',['customer:'+c.id]);await client.query('DELETE FROM account_security WHERE account_key=$1',['customer:'+c.id]);await client.query('DELETE FROM customers WHERE id=$1',[c.id]);await appendAudit(client,{actor:systemActor,action:'customer.account.purged',entityType:'account',entityId:c.id});count++;}return count;});}
 async function lockExpiredJunkAccounts(pool){
-  return withTransaction(pool, async client => {
-    const lock=(await client.query("SELECT pg_try_advisory_xact_lock(hashtext('gaeru:lock-junk-accounts')) AS acquired")).rows[0];
-    if(!lock?.acquired)return 0;
-    const emailLocked=(await client.query("UPDATE customers SET active=false,lock_reason='reg_email_failed_timeout',locked_at=now(),updated_at=now() WHERE id IN (SELECT id FROM customers WHERE active=true AND deleted_at IS NULL AND reg_email_failed_at IS NOT NULL AND reg_email_failed_at<=now()-interval '12 hours' FOR UPDATE SKIP LOCKED) RETURNING id")).rows;
-    const phoneLocked=(await client.query("UPDATE customers SET active=false,lock_reason='invalid_phone_timeout',locked_at=now(),updated_at=now() WHERE id IN (SELECT id FROM customers WHERE active=true AND deleted_at IS NULL AND phone_invalid_at IS NOT NULL AND phone_invalid_at<=now()-interval '12 hours' FOR UPDATE SKIP LOCKED) RETURNING id")).rows;
-    const lockedIds=[...new Set([...emailLocked,...phoneLocked].map(r=>r.id).filter(Boolean))];
-    for(const id of lockedIds){
-      const key='customer:'+id;
-      await client.query('INSERT INTO account_security(account_key,version,updated_at) VALUES($1,2,now()) ON CONFLICT(account_key) DO UPDATE SET version=account_security.version+1,updated_at=now()',[key]);
-      await client.query('UPDATE security_challenges SET used_at=now() WHERE account_key=$1 AND used_at IS NULL',[key]);
+  const BATCH_SIZE=50,MAX_BATCHES=20,MAX_RETRIES=3;
+  let totalLocked=0;
+  for(let batchIdx=0;batchIdx<MAX_BATCHES;batchIdx++){
+    let batchResult=null;
+    for(let attempt=0;attempt<MAX_RETRIES;attempt++){
+      try{
+        batchResult=await withTransaction(pool, async client => {
+          const lock=(await client.query("SELECT pg_try_advisory_xact_lock(hashtext('gaeru:lock-junk-accounts')) AS acquired")).rows[0];
+          if(!lock?.acquired)return {acquired:false,candidates:0,locked:0};
+          const candidates=(await client.query(
+            `SELECT id FROM customers
+             WHERE active=true AND deleted_at IS NULL
+               AND (
+                 (reg_email_failed_at IS NOT NULL AND reg_email_failed_at<=now()-interval '12 hours')
+                 OR (phone_invalid_at IS NOT NULL AND phone_invalid_at<=now()-interval '12 hours')
+               )
+             ORDER BY id ASC
+             LIMIT $1`,
+            [BATCH_SIZE]
+          )).rows;
+          let locked=0;
+          for(const row of candidates){
+            // Canonical lock order (ACC-01): ALWAYS account_security -> customers, then re-verify eligibility under lock.
+            const c=await lockCustomer(client,row.id);
+            if(!c||!c.active||c.deleted_at)continue;
+            const reason=c.reg_email_failed_due?'reg_email_failed_timeout':(c.phone_invalid_due?'invalid_phone_timeout':null);
+            if(!reason)continue;
+            await client.query('UPDATE customers SET active=false,lock_reason=$2,locked_at=now(),updated_at=now() WHERE id=$1',[c.id,reason]);
+            const key='customer:'+c.id;
+            await client.query('UPDATE account_security SET version=version+1,updated_at=now() WHERE account_key=$1',[key]);
+            await client.query('UPDATE security_challenges SET used_at=now() WHERE account_key=$1 AND used_at IS NULL',[key]);
+            locked++;
+          }
+          return {acquired:true,candidates:candidates.length,locked};
+        });
+        break;
+      }catch(err){
+        if((err?.code==='40P01'||err?.code==='40001')&&attempt<MAX_RETRIES-1){
+          await new Promise(resolve=>setTimeout(resolve,25+Math.floor(Math.random()*50)));
+          continue;
+        }
+        throw err;
+      }
     }
-    if(lockedIds.length){try{require('./cache').invalidateTags(['account-security'],{immediate:true});}catch(_){}}
-    return lockedIds.length;
-  });
+    if(!batchResult||!batchResult.acquired)break;
+    totalLocked+=batchResult.locked;
+    if(batchResult.candidates<BATCH_SIZE)break;
+  }
+  if(totalLocked>0){try{require('./cache').invalidateTags(['account-security'],{immediate:true});}catch(_){}}
+  return totalLocked;
 }
 function startRetentionWorker(pool,{intervalMs=6*60*60*1000,onError=e=>console.error('Account retention failed:',e.message)}={}){let running=false,stopped=false;
 async function run(){if(running||stopped)return;running=true;try{await pool.query("DELETE FROM shopping_chat_upload_sessions WHERE updated_at<now()-interval '1 hour'");await pool.query('DELETE FROM bot_failures WHERE expires_at<now()');try{const {releaseExpiredCheckoutIntents}=require('./store-api');if(typeof releaseExpiredCheckoutIntents==='function')await releaseExpiredCheckoutIntents(pool);}catch(_){}try{const {migrateLegacyBlobsToDisk}=require('./lib/stored-media');if(typeof migrateLegacyBlobsToDisk==='function')await migrateLegacyBlobsToDisk(pool);}catch(_){}await lockExpiredJunkAccounts(pool);await purgeDeletedAccounts(pool);try{await require('./loyalty-api').expireDueLoyaltyPoints(pool);}catch(err){console.error('Loyalty expiry sweep failed:',err?.message||err);}}catch(e){onError(e);}finally{running=false;}}const timer=setInterval(run,intervalMs);timer.unref?.();run();return()=>{stopped=true;clearInterval(timer);};}
@@ -40,7 +85,7 @@ function createRetentionAdmin(pool,config={},mailer){if(mailer===undefined&&conf
     next(e);
   }
 });return router;}
-module.exports={lockExpiredJunkAccounts,restoreCustomer,purgeDeletedAccounts,startRetentionWorker,createRetentionAdmin};
+module.exports={lockCustomer,lockExpiredJunkAccounts,restoreCustomer,purgeDeletedAccounts,startRetentionWorker,createRetentionAdmin};
 
 function createDeletionConfirmation(pool,config=null){const {Router}=require('express'),{requireCsrf}=require('./security'),{rateLimit}=require('express-rate-limit'),{sharedStore}=require('./security-hardening');const router=Router();router.post('/confirm',requireCsrf,rateLimit({...sharedStore(pool,config||{NODE_ENV:process.env.NODE_ENV},'deletion-confirm'),windowMs:900000,limit:15,standardHeaders:'draft-8',legacyHeaders:false}),async(req,res,next)=>{try{const id=req.session?.customer?.id;if(!id)throw failure('Đăng nhập đúng tài khoản để xác nhận xóa.',401);if(!/^[a-f0-9]{64}$/.test(req.body.token||''))throw failure('Liên kết không hợp lệ.',400);await withTransaction(pool,async client=>{const c=await lockCustomer(client,id);if(!c||!c.active||c.deleted_at)throw failure('Tài khoản không còn hoạt động.',401);const proof=(await client.query('SELECT * FROM account_deletion_requests WHERE customer_id=$1 AND token_hash=$2 AND used_at IS NULL AND expires_at>now() FOR UPDATE',[id,createHash('sha256').update(req.body.token).digest('hex')])).rows[0];if(!proof||proof.email!==c.email||proof.password_fingerprint!==createHash('sha256').update(String(c.password_hash||'')).digest('hex'))throw failure('Liên kết đã dùng, hết hạn hoặc thông tin tài khoản đã thay đổi.',400);await client.query('UPDATE customers SET active=false,deleted_at=now(),deletion_recoverable=true,updated_at=now() WHERE id=$1',[id]);await client.query('UPDATE account_security SET version=version+1 WHERE account_key=$1',['customer:'+id]);await client.query('UPDATE security_challenges SET used_at=now() WHERE account_key=$1 AND used_at IS NULL',['customer:'+id]);await client.query('UPDATE account_deletion_requests SET used_at=now() WHERE customer_id=$1 AND used_at IS NULL',[id]);await appendAudit(client,{actor:{username:id,source:'customer'},action:'customer.deletion.confirmed',entityType:'account',entityId:id,metadata:{requestedBy:proof.requested_by}});});delete req.session.customer;res.json({message:'Đã xác nhận ngừng tài khoản. Liên hệ GAERU để khôi phục trước thời hạn xóa vĩnh viễn sau 1 năm.'});}catch(e){if(e.status)return res.status(e.status).json({error:e.message});next(e);}});return router;}
 module.exports.createDeletionConfirmation=createDeletionConfirmation;

@@ -392,6 +392,10 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
         const resetToken = tokenResult.rows[0];
         if (!resetToken) return false;
 
+        if (accountSecurity) {
+          await client.query("INSERT INTO account_security(account_key) VALUES($1) ON CONFLICT DO NOTHING", ["customer:" + resetToken.customerId]);
+          await client.query("SELECT account_key FROM account_security WHERE account_key = $1 FOR UPDATE", ["customer:" + resetToken.customerId]);
+        }
         const updateResult = await client.query(
           `UPDATE customers SET password_hash = $2, checkout_pending=false, updated_at = now()
            WHERE id = $1 AND active = true AND deleted_at IS NULL`,
@@ -399,7 +403,7 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
         );
         if (updateResult.rowCount !== 1) return false;
         await client.query("UPDATE customer_account_setup_tokens SET used_at=now() WHERE customer_id=$1 AND used_at IS NULL",[resetToken.customerId]);
-        if(accountSecurity){await client.query("INSERT INTO account_security(account_key) VALUES($1) ON CONFLICT DO NOTHING",["customer:"+resetToken.customerId]);await client.query("UPDATE account_security SET version=version+1,updated_at=now() WHERE account_key=$1",["customer:"+resetToken.customerId]);}
+        if(accountSecurity){await client.query("UPDATE account_security SET version=version+1,updated_at=now() WHERE account_key=$1",["customer:"+resetToken.customerId]);}
         await client.query("UPDATE security_challenges SET used_at = now() WHERE account_key = $1 AND used_at IS NULL", ["customer:" + resetToken.customerId]);
         await client.query(
           "UPDATE customer_password_reset_tokens SET used_at = now() WHERE id = $1",

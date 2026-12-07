@@ -304,7 +304,9 @@ function createCustomerExperience(pool, { inventory = null, audit = null, config
     if (!parsed.success) return res.status(400).json({ error: 'Thông tin hồ sơ chưa hợp lệ.' });
     try {
       const result = await withTransaction(pool, async (client) => {
-        const current = (await client.query('SELECT email,phone,phone_invalid_at,reg_email_failed_at,password_hash,created_at,google_id FROM customers WHERE id=$1 AND active=true AND deleted_at IS NULL FOR UPDATE', [req.customerId])).rows[0];
+        const { lockCustomer } = require('./account-retention');
+        const lockedCustomer = await lockCustomer(client, req.customerId);
+        const current = (lockedCustomer && lockedCustomer.active && !lockedCustomer.deleted_at) ? lockedCustomer : null;
         if (!current) return { status: 401, error: 'Tài khoản không còn hoạt động.' };
         const a = parsed.data;
         const { isValidVietnamMobile, normalizeVietnamPhone, isDisposableEmail, checkCustomerPhoneStatus, checkCustomerRegEmailStatus } = require('./customer-lifecycle');

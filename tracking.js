@@ -97,7 +97,7 @@
         <ul class="tracking-history">
           ${shipment.history.slice(0, 5).map(h => `
             <li>
-              <span class="hist-time">${formatDate(h.time || h.datetime || h.created_at)}</span>
+              <span class="hist-time">${formatDate(h.providerEventAt || h.timestamp || h.time || h.datetime || h.created_at) || 'Chưa rõ thời điểm'}</span>
               <span class="hist-desc">${escapeHtml(h.description || h.status || h.desc)} ${h.location ? `(${escapeHtml(h.location)})` : ''}</span>
             </li>
           `).join('')}
@@ -243,6 +243,7 @@
         </header>
 
         ${order.afterSales ? `<section class="rma-warehouse-box" style="margin:14px 0;"><strong>Yêu cầu hỗ trợ / Đổi trả đang mở:</strong> <span class="pill pill-info">${escapeHtml(order.afterSales.status)}</span><div style="margin-top:4px;font-size:13px;color:#515154;">Lý do: ${escapeHtml(order.afterSales.reason || '')}${order.afterSales.resolution ? ' · Xử lý: ' + escapeHtml(order.afterSales.resolution) : ''}</div></section>` : ''}
+        ${!order.afterSales && order.returnEligibility && order.returnEligibility.code === 'DELIVERY_DATE_UNVERIFIED' ? `<section class="rma-warehouse-box" style="margin:14px 0;"><strong>Chưa xác minh thời điểm giao hàng:</strong><div style="margin-top:4px;font-size:13px;color:#515154;">${escapeHtml(order.returnEligibility.reason || '')} <a href="${escapeHtml(order.returnEligibility.careUrl || '/care#care-request')}">Liên hệ GAERU Care+ ↗</a></div></section>` : ''}
         ${renderTimeline(order.timeline)}
         ${renderShipment(order.shipment)}
         ${renderItems(order.items)}

@@ -228,14 +228,20 @@ function buildOrderTimeline(order, shipment, { confirmedAt = null } = {}) {
 
   // Step 5: Completed
   const isDelivered = order.status === 'completed' || shipment?.status === 'delivered';
+  const { resolveVerifiedDeliveryTime } = require('./order-after-sales');
+  const deliveryClock = resolveVerifiedDeliveryTime(order, shipment);
   timeline.push({
     step: 'completed',
-    title: 'Giao hàng thành công',
+    title: isDelivered
+      ? (deliveryClock.verified ? 'Giao hàng thành công' : 'Đã giao · chưa xác minh thời điểm')
+      : 'Giao hàng thành công',
     description: isDelivered
-      ? 'Kiện hàng đã được giao đến tay người nhận an toàn.'
+      ? (deliveryClock.verified
+          ? 'Kiện hàng đã được giao đến tay người nhận an toàn.'
+          : 'Đơn hàng đã giao nhưng chưa có mốc thời điểm giao xác nhận từ đơn vị vận chuyển. Vui lòng liên hệ GAERU Care+ nếu cần đối chiếu đổi/trả.')
       : 'Khách hàng đồng kiểm và ký nhận hàng theo quy định.',
     status: isDelivered ? 'completed' : 'pending',
-    timestamp: isDelivered ? (shipment?.deliveredAt || order.delivered_at || shipment?.lastSyncedAt || order.updated_at) : null
+    timestamp: isDelivered && deliveryClock.verified ? deliveryClock.deliveredAt.toISOString() : null
   });
 
   return timeline;
@@ -261,7 +267,7 @@ async function getOrderTrackingDetails(pool, { orderNumber, challenge }) {
             payment_method, payment_status, status, subtotal_vnd,
             shipping_fee_vnd, discount_vnd, voucher_code, total_vnd,
             cancellation_reason, created_at, updated_at, confirmed_at, delivered_at,
-            return_completed_at, anonymized_at
+            delivered_at_source, return_completed_at, anonymized_at
      FROM orders
      WHERE UPPER(TRIM(order_number)) = UPPER(TRIM($1))
      LIMIT 1`,
@@ -294,7 +300,7 @@ async function getOrderTrackingDetails(pool, { orderNumber, challenge }) {
   // 3. Query shipment
   const shipmentResult = await pool.query(
     `SELECT carrier_id, tracking_number, status, carrier_status_desc,
-            tracking_history, label_url, created_at, last_synced_at, delivered_at
+            tracking_history, label_url, created_at, last_synced_at, delivered_at, delivered_at_source
      FROM carrier_shipments
      WHERE order_id = $1 AND status != 'cancelled'
      ORDER BY created_at DESC
@@ -315,7 +321,8 @@ async function getOrderTrackingDetails(pool, { orderNumber, challenge }) {
     [order.id]
   )).rows[0];
 
-  const { checkReturnEligibility, addReturnWarrantyGuidance, createCustomerReturnRequest } = require('./order-after-sales');
+  const { checkReturnEligibility, addReturnWarrantyGuidance, resolveVerifiedDeliveryTime } = require('./order-after-sales');
+  const deliveryClock = resolveVerifiedDeliveryTime(order, shipmentRow);
   const returnEligibility = addReturnWarrantyGuidance(
     checkReturnEligibility(order, activeCase, completedCase, shipmentRow), itemsResult.rows
   );
@@ -330,7 +337,8 @@ async function getOrderTrackingDetails(pool, { orderNumber, challenge }) {
       trackingUrl: getCarrierTrackingUrl(shipmentRow.carrier_id, shipmentRow.tracking_number),
       history: Array.isArray(shipmentRow.tracking_history) ? shipmentRow.tracking_history : [],
       lastSyncedAt: shipmentRow.last_synced_at,
-      deliveredAt: shipmentRow.delivered_at,
+      deliveredAt: deliveryClock.verified ? shipmentRow.delivered_at : null,
+      deliveredAtSource: shipmentRow.delivered_at_source || null,
       createdAt: shipmentRow.created_at
     };
   }
@@ -432,6 +440,9 @@ async function getOrderTrackingDetails(pool, { orderNumber, challenge }) {
       })),
       shipment,
       timeline,
+      deliveredAt: deliveryClock.verified ? deliveryClock.deliveredAt.toISOString() : null,
+      deliveredAtVerified: deliveryClock.verified,
+      deliveredAtSource: deliveryClock.source,
       cancellationReason: order.cancellation_reason || null,
       afterSales: activeCase ? {
         id: activeCase.id,

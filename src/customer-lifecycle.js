@@ -266,7 +266,10 @@ async function sendRegistrationNotificationEmail({ mailer, smtpConfig, to, fullN
 }
 
 async function autoLockAccount(pool, customerId, reason, actor = { username: 'system', source: 'auto_lock' }) {
+  const { lockCustomer } = require('./account-retention');
   const locked = await withTransaction(pool, async (client) => {
+    const existing = await lockCustomer(client, customerId);
+    if (!existing) return null;
     const res = await client.query(
       `UPDATE customers
        SET active = false, lock_reason = $2, locked_at = now(), updated_at = now()
@@ -276,11 +279,7 @@ async function autoLockAccount(pool, customerId, reason, actor = { username: 'sy
     );
     if (!res.rows.length) return null;
     await client.query(
-      `INSERT INTO account_security (account_key, version, updated_at)
-       VALUES ($1, 2, now())
-       ON CONFLICT (account_key) DO UPDATE
-       SET version = account_security.version + 1, updated_at = now()
-       RETURNING version`,
+      `UPDATE account_security SET version = version + 1, updated_at = now() WHERE account_key = $1 RETURNING version`,
       ['customer:' + customerId]
     );
     await client.query(
@@ -303,7 +302,10 @@ async function autoLockAccount(pool, customerId, reason, actor = { username: 'sy
 }
 
 async function softDeleteCustomer(pool, customerId, actor, reason = 'Quản trị viên xóa tạm thời') {
+  const { lockCustomer } = require('./account-retention');
   const deleted = await withTransaction(pool, async (client) => {
+    const existing = await lockCustomer(client, customerId);
+    if (!existing) return null;
     const res = await client.query(
       `UPDATE customers
        SET active = false, deleted_at = now(), deletion_recoverable = true,
@@ -314,11 +316,7 @@ async function softDeleteCustomer(pool, customerId, actor, reason = 'Quản tr�
     );
     if (!res.rows.length) return null;
     await client.query(
-      `INSERT INTO account_security (account_key, version, updated_at)
-       VALUES ($1, 2, now())
-       ON CONFLICT (account_key) DO UPDATE
-       SET version = account_security.version + 1, updated_at = now()
-       RETURNING version`,
+      `UPDATE account_security SET version = version + 1, updated_at = now() WHERE account_key = $1 RETURNING version`,
       ['customer:' + customerId]
     );
     await appendAudit(client, {
@@ -337,8 +335,9 @@ async function softDeleteCustomer(pool, customerId, actor, reason = 'Quản tr�
 }
 
 async function restoreCustomerFromTrash(pool, customerId, actor, reason = 'Quản trị viên khôi phục tài khoản') {
+  const { lockCustomer } = require('./account-retention');
   const restored = await withTransaction(pool, async (client) => {
-    const current = (await client.query('SELECT * FROM customers WHERE id = $1 FOR UPDATE', [customerId])).rows[0];
+    const current = await lockCustomer(client, customerId);
     if (!current) return null;
     const res = await client.query(
       `UPDATE customers
@@ -353,11 +352,7 @@ async function restoreCustomerFromTrash(pool, customerId, actor, reason = 'Quả
       [customerId]
     );
     await client.query(
-      `INSERT INTO account_security (account_key, version, updated_at)
-       VALUES ($1, 2, now())
-       ON CONFLICT (account_key) DO UPDATE
-       SET version = account_security.version + 1, updated_at = now()
-       RETURNING version`,
+      `UPDATE account_security SET version = version + 1, updated_at = now() WHERE account_key = $1 RETURNING version`,
       ['customer:' + customerId]
     );
     await appendAudit(client, {
@@ -460,8 +455,9 @@ async function hasBlockingCustomerActivity(client, customerId, { savepointPrefix
 }
 
 async function permanentDeleteCustomer(pool, customerId, actor, reason = 'Quản trị viên xóa vĩnh viễn') {
+  const { lockCustomer } = require('./account-retention');
   return withTransaction(pool, async (client) => {
-    const customer = (await client.query('SELECT id, email FROM customers WHERE id = $1 FOR UPDATE', [customerId])).rows[0];
+    const customer = await lockCustomer(client, customerId);
     if (!customer) return null;
 
     const guard = await hasBlockingCustomerActivity(client, customerId, { savepointPrefix: 'sp_del_cust' });

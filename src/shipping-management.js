@@ -9,7 +9,7 @@ const { requirePermission } = require('./staff-access');
 const { readRecord } = require('./admin-configuration');
 const { appendAudit } = require('./audit');
 const crypto = require('node:crypto');
-const { getAdapter, normalizeCarrierStatus, resolveViettelProvinceId, computeCarrierShipmentPricing, CARRIER_NAMES } = require('./shipping-adapters');
+const { getAdapter, normalizeCarrierStatus, parseCarrierEventTime, resolveViettelProvinceId, computeCarrierShipmentPricing, CARRIER_NAMES } = require('./shipping-adapters');
 const { availableCarriers } = require('./shipping-choice');
 
 const quoteCache = new LRUCache({ max: 500, ttl: 1000 * 60 * 5 }); // 5 minutes TTL
@@ -51,18 +51,7 @@ const CARRIER_STAGE_RANK = Object.freeze({
 });
 
 function parseProviderEventTime(raw) {
-  if (!raw) return null;
-  if (raw instanceof Date && !Number.isNaN(raw.getTime())) return raw;
-  const str = String(raw).trim();
-  if (!str) return null;
-  const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/.exec(str);
-  if (dmy) {
-    const iso = `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}T${(dmy[4] || '00').padStart(2, '0')}:${(dmy[5] || '00').padStart(2, '0')}:${(dmy[6] || '00').padStart(2, '0')}+07:00`;
-    const parsed = new Date(iso);
-    if (!Number.isNaN(parsed.getTime())) return parsed;
-  }
-  const parsed = new Date(str);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  return parseCarrierEventTime(raw);
 }
 
 function canAdvanceCarrierStatus(currentStatus, nextStatus, currentEventTime = null, nextEventTime = null) {
@@ -706,6 +695,63 @@ async function reconcileWaybillAttempt(client, { attemptId, reason, actor }) {
 }
 
 const VERIFIED_DELIVERY_SKEW_MS = 5 * 60 * 1000;
+const UNVERIFIED_DELIVERY_SOURCES = new Set(['sync_fallback', 'legacy_inferred']);
+
+function canUpgradeDeliveryEvidence(row) {
+  if (!row) return false;
+  if (!row.delivered_at) return true;
+  return UNVERIFIED_DELIVERY_SOURCES.has(String(row.delivered_at_source || ''));
+}
+
+async function upgradeDeliveryEvidenceInTx(client, shipment, evidence, { actor, via, evidenceNote = null, history = null } = {}) {
+  const prevShipmentDeliveredAt = shipment.delivered_at || null;
+  const prevShipmentSource = shipment.delivered_at_source || null;
+  const prevOrderDeliveredAt = shipment.orderDeliveredAt || null;
+  const prevOrderSource = shipment.orderDeliveredAtSource || null;
+  const nextHistoryJson = history ? JSON.stringify(history) : null;
+
+  await client.query(
+    `UPDATE carrier_shipments
+     SET delivered_at = $2::timestamptz,
+         delivered_at_source = $3,
+         provider_event_time = CASE WHEN $3 = 'carrier_event' THEN COALESCE($2::timestamptz, provider_event_time) ELSE provider_event_time END,
+         tracking_history = COALESCE($4::jsonb, tracking_history),
+         last_synced_at = now(),
+         updated_at = now()
+     WHERE id = $1
+       AND (delivered_at IS NULL OR delivered_at_source IN ('sync_fallback', 'legacy_inferred'))`,
+    [shipment.id, evidence.deliveredAt, evidence.source, nextHistoryJson]
+  );
+
+  await client.query(
+    `UPDATE orders
+     SET delivered_at = $2::timestamptz,
+         delivered_at_source = $3,
+         updated_at = now()
+     WHERE id = $1
+       AND (delivered_at IS NULL OR delivered_at_source IN ('sync_fallback', 'legacy_inferred'))`,
+    [shipment.order_id, evidence.deliveredAt, evidence.source]
+  );
+
+  await appendAudit(client, {
+    actor: actor || { username: 'carrier_sync', source: via || 'shipping_worker' },
+    action: 'shipping.delivery_evidence.upgraded',
+    entityType: 'order',
+    entityId: shipment.order_id,
+    metadata: {
+      carrierId: shipment.carrier_id,
+      trackingNumber: shipment.tracking_number,
+      via: via || 'carrier_sync',
+      previousShipmentDeliveredAt: prevShipmentDeliveredAt,
+      previousShipmentSource: prevShipmentSource,
+      previousOrderDeliveredAt: prevOrderDeliveredAt,
+      previousOrderSource: prevOrderSource,
+      newDeliveredAt: evidence.deliveredAt,
+      newSource: evidence.source,
+      evidenceNote: evidenceNote || null
+    }
+  });
+}
 
 function resolveVerifiedDeliveryEvent(shipment, {
   normalizedStatus,
@@ -1354,7 +1400,8 @@ async function confirmCarrierPortalStatus(pool, { orderId, targetStatus, evidenc
     const result = await client.query(
       `SELECT s.*, o.order_number AS "orderNumber", o.total_vnd AS "orderTotalVnd",
               o.customer_id AS "orderCustomerId", o.return_completed_at AS "orderReturnCompletedAt",
-              o.payment_method AS "orderPaymentMethod", o.payment_status AS "orderPaymentStatus", o.status AS "orderStatus"
+              o.payment_method AS "orderPaymentMethod", o.payment_status AS "orderPaymentStatus", o.status AS "orderStatus",
+              o.delivered_at AS "orderDeliveredAt", o.delivered_at_source AS "orderDeliveredAtSource"
        FROM carrier_shipments s
        JOIN orders o ON o.id = s.order_id
        WHERE s.order_id = $1 AND s.status != 'cancelled'
@@ -1365,7 +1412,7 @@ async function confirmCarrierPortalStatus(pool, { orderId, targetStatus, evidenc
     if (!result.rows.length) throw fail('Không tìm thấy vận đơn hoạt động cho đơn hàng này.', 404);
     const shipment = result.rows[0];
 
-    if (targetStatus === 'delivered' && shipment.orderPaymentMethod === 'cod' && shipment.orderPaymentStatus !== 'paid') {
+    if (targetStatus === 'delivered' && shipment.status !== 'delivered' && shipment.orderPaymentMethod === 'cod' && shipment.orderPaymentStatus !== 'paid') {
       const hasPaymentPerm = actor?.isOwner || actor?.role === 'owner' ||
         (Array.isArray(actor?.permissions) && actor.permissions.includes('payments.write'));
       if (!hasPaymentPerm) {
@@ -1373,33 +1420,85 @@ async function confirmCarrierPortalStatus(pool, { orderId, targetStatus, evidenc
       }
     }
 
+    const hasExplicitDeliveredAt = deliveredAt !== null && deliveredAt !== undefined && String(deliveredAt).trim() !== '';
+
     if (shipment.status === targetStatus) {
+      if (targetStatus === 'delivered' && hasExplicitDeliveredAt) {
+        const parsedManualTime = parseProviderEventTime(deliveredAt);
+        const manualUpgradeEvidence = resolveVerifiedDeliveryEvent(shipment, {
+          normalizedStatus: 'delivered',
+          trackingNumber: shipment.tracking_number,
+          eventTime: parsedManualTime,
+          sourceVerified: true,
+          source: 'manual_verified'
+        });
+        if (!manualUpgradeEvidence) {
+          throw fail('Thời điểm giao hàng xác nhận không hợp lệ (không thể nằm trong tương lai hoặc trước thời điểm tạo vận đơn).', 400);
+        }
+        const canUpgrade = canUpgradeDeliveryEvidence(shipment)
+          || canUpgradeDeliveryEvidence({ delivered_at: shipment.orderDeliveredAt, delivered_at_source: shipment.orderDeliveredAtSource });
+        if (!canUpgrade) {
+          throw fail('Vận đơn đã có mốc giao hàng xác minh chính thức; không thể ghi đè.', 409);
+        }
+        const upgradeHistory = Array.isArray(shipment.tracking_history) ? [...shipment.tracking_history] : [];
+        upgradeHistory.push({
+          providerEventAt: manualUpgradeEvidence.deliveredAt,
+          observedAt: new Date().toISOString(),
+          timestamp: manualUpgradeEvidence.deliveredAt,
+          status: 'delivered',
+          rawStatus: 'manual_delivery_evidence_upgrade',
+          description: `Bổ sung thời điểm giao hàng xác minh (${actor?.username || 'admin'}): ${cleanNote}`
+        });
+        await upgradeDeliveryEvidenceInTx(client, shipment, manualUpgradeEvidence, {
+          actor: actor || { username: 'admin', source: 'portal_reconciliation' },
+          via: 'manual_portal_reconciliation',
+          evidenceNote: cleanNote,
+          history: upgradeHistory
+        });
+        return {
+          success: true,
+          status: shipment.status,
+          orderStatus: shipment.orderStatus,
+          evidenceUpgraded: true,
+          deliveredAt: manualUpgradeEvidence.deliveredAt,
+          deliveredAtSource: manualUpgradeEvidence.source,
+          message: 'Đã bổ sung thời điểm giao hàng xác minh cho vận đơn.'
+        };
+      }
       return { success: true, status: shipment.status, orderStatus: shipment.orderStatus, replayed: true };
     }
     if (CARRIER_TERMINAL_STATES.has(shipment.status)) {
       throw fail(`Vận đơn đã ở trạng thái kết thúc (${shipment.status}); không thể ghi đè sang ${targetStatus}.`, 409);
     }
 
+    let manualEvidence = null;
+    if (targetStatus === 'delivered') {
+      if (!hasExplicitDeliveredAt) {
+        throw fail('Vui lòng nhập thời điểm giao hàng thực tế xác nhận từ cổng hãng vận chuyển.', 400);
+      }
+      const parsedManualTime = parseProviderEventTime(deliveredAt);
+      manualEvidence = resolveVerifiedDeliveryEvent(shipment, {
+        normalizedStatus: 'delivered',
+        trackingNumber: shipment.tracking_number,
+        eventTime: parsedManualTime,
+        sourceVerified: true,
+        source: 'manual_verified'
+      });
+      if (!manualEvidence) {
+        throw fail('Thời điểm giao hàng xác nhận không hợp lệ (không thể nằm trong tương lai hoặc trước thời điểm tạo vận đơn).', 400);
+      }
+    }
+
     const history = Array.isArray(shipment.tracking_history) ? [...shipment.tracking_history] : [];
+    const observedNowIso = new Date().toISOString();
     history.push({
-      timestamp: new Date().toISOString(),
+      providerEventAt: manualEvidence?.deliveredAt || null,
+      observedAt: observedNowIso,
+      timestamp: manualEvidence?.deliveredAt || observedNowIso,
       status: targetStatus,
       rawStatus: 'manual_portal_reconciliation',
       description: `Đối chiếu thủ công từ cổng hãng (${actor?.username || 'admin'}): ${cleanNote}`
     });
-
-    const manualEvidence = targetStatus === 'delivered'
-      ? resolveVerifiedDeliveryEvent(shipment, {
-          normalizedStatus: 'delivered',
-          trackingNumber: shipment.tracking_number,
-          eventTime: deliveredAt || new Date(),
-          sourceVerified: true,
-          source: 'manual_verified'
-        })
-      : null;
-    if (targetStatus === 'delivered' && deliveredAt && !manualEvidence) {
-      throw fail('Thời điểm giao hàng xác nhận không hợp lệ (không thể nằm trong tương lai hoặc trước thời điểm tạo vận đơn).', 400);
-    }
 
     await client.query(
       `UPDATE carrier_shipments
@@ -1481,10 +1580,16 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
   if (newNormalizedStatus === 'pending') {
     return { success: false, processed: false, trackingNumber: preShipment.tracking_number, orderStatus: preShipment.orderStatus, message: 'Hãng chưa trả trạng thái hành trình được hỗ trợ. Giữ nguyên dữ liệu hiện tại.' };
   }
-  const latestHistoryEntry = Array.isArray(trackingData.history) && trackingData.history.length > 0
-    ? trackingData.history[trackingData.history.length - 1]
-    : null;
-  const incomingEventTime = parseProviderEventTime(trackingData.eventTime || latestHistoryEntry?.timestamp || null);
+  const explicitProviderTime = trackingData.providerEventAt ?? trackingData.eventTime ?? (
+    newNormalizedStatus === 'delivered'
+      ? (Array.isArray(trackingData.history)
+          ? (trackingData.history.find(h => h && h.status === 'delivered' && h.providerEventAt)?.providerEventAt || null)
+          : null)
+      : (Array.isArray(trackingData.history) && trackingData.history.length > 0
+          ? (trackingData.history[trackingData.history.length - 1]?.providerEventAt || null)
+          : null)
+  );
+  const incomingEventTime = parseProviderEventTime(explicitProviderTime);
 
   return withTransaction(pool, async client => {
     if (preShipment.order_id) {
@@ -1493,7 +1598,8 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
     const result = await client.query(
       `SELECT s.*, o.order_number AS "orderNumber", o.total_vnd AS "orderTotalVnd",
               o.customer_id AS "orderCustomerId", o.return_completed_at AS "orderReturnCompletedAt",
-              o.payment_method AS "orderPaymentMethod", o.payment_status AS "orderPaymentStatus", o.status AS "orderStatus"
+              o.payment_method AS "orderPaymentMethod", o.payment_status AS "orderPaymentStatus", o.status AS "orderStatus",
+              o.delivered_at AS "orderDeliveredAt", o.delivered_at_source AS "orderDeliveredAtSource"
        FROM carrier_shipments s
        JOIN orders o ON o.id = s.order_id
        WHERE s.id = $1
@@ -1502,8 +1608,49 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
     );
     if (!result.rows.length) throw fail('Không tìm thấy vận đơn để đồng bộ.', 404);
     const shipment = result.rows[0];
+    const syncDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
+      normalizedStatus: newNormalizedStatus,
+      trackingNumber: shipment.tracking_number,
+      eventTime: incomingEventTime,
+      sourceVerified: true,
+      source: 'carrier_event'
+    });
     const transitionCheck = canAdvanceCarrierStatus(shipment.status, newNormalizedStatus, shipment.provider_event_time, incomingEventTime);
     if (!transitionCheck.allowed) {
+      const canUpgrade = shipment.status === 'delivered'
+        && newNormalizedStatus === 'delivered'
+        && Boolean(syncDeliveryEvidence)
+        && (canUpgradeDeliveryEvidence(shipment) || canUpgradeDeliveryEvidence({ delivered_at: shipment.orderDeliveredAt, delivered_at_source: shipment.orderDeliveredAtSource }));
+      if (canUpgrade) {
+        const existingHistory = Array.isArray(shipment.tracking_history) ? shipment.tracking_history : [];
+        const upgradeHistory = Array.isArray(trackingData.history) && trackingData.history.length >= existingHistory.length
+          ? trackingData.history
+          : [...existingHistory, {
+              providerEventAt: syncDeliveryEvidence.deliveredAt,
+              observedAt: new Date().toISOString(),
+              timestamp: syncDeliveryEvidence.deliveredAt,
+              status: 'delivered',
+              rawStatus: String(trackingData.carrierStatusRaw || ''),
+              description: trackingData.statusDescription || 'Bổ sung thời điểm giao hàng từ hãng vận chuyển'
+            }];
+        await upgradeDeliveryEvidenceInTx(client, shipment, syncDeliveryEvidence, {
+          actor,
+          via: 'carrier_sync',
+          history: upgradeHistory
+        });
+        return {
+          success: true,
+          processed: true,
+          evidenceUpgraded: true,
+          trackingNumber: shipment.tracking_number,
+          status: shipment.status,
+          statusDescription: trackingData.statusDescription,
+          orderStatus: shipment.orderStatus,
+          deliveredAt: syncDeliveryEvidence.deliveredAt,
+          deliveredAtSource: syncDeliveryEvidence.source,
+          message: 'Đã bổ sung thời điểm giao hàng xác minh từ hãng vận chuyển.'
+        };
+      }
       return {
         success: true,
         processed: false,
@@ -1516,22 +1663,18 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
     }
 
     const existingHistory = Array.isArray(shipment.tracking_history) ? shipment.tracking_history : [];
+    const observedNowIso = new Date().toISOString();
     const history = Array.isArray(trackingData.history) && trackingData.history.length >= existingHistory.length
       ? trackingData.history
       : [...existingHistory, {
-          timestamp: (incomingEventTime || new Date()).toISOString(),
+          providerEventAt: incomingEventTime ? incomingEventTime.toISOString() : null,
+          observedAt: observedNowIso,
+          timestamp: incomingEventTime ? incomingEventTime.toISOString() : null,
           status: newNormalizedStatus,
           rawStatus: String(trackingData.carrierStatusRaw || ''),
           description: trackingData.statusDescription || ''
         }];
 
-    const syncDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
-      normalizedStatus: newNormalizedStatus,
-      trackingNumber: shipment.tracking_number,
-      eventTime: incomingEventTime,
-      sourceVerified: true,
-      source: 'carrier_event'
-    });
     const syncDeliverySource = newNormalizedStatus === 'delivered'
       ? (syncDeliveryEvidence ? 'carrier_event' : 'sync_fallback')
       : null;
@@ -1709,7 +1852,8 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     const result = await client.query(
       `SELECT s.*, o.order_number AS "orderNumber", o.total_vnd AS "orderTotalVnd",
               o.customer_id AS "orderCustomerId", o.return_completed_at AS "orderReturnCompletedAt",
-              o.payment_method AS "orderPaymentMethod", o.payment_status AS "orderPaymentStatus", o.status AS "orderStatus"
+              o.payment_method AS "orderPaymentMethod", o.payment_status AS "orderPaymentStatus", o.status AS "orderStatus",
+              o.delivered_at AS "orderDeliveredAt", o.delivered_at_source AS "orderDeliveredAtSource"
        FROM carrier_shipments s
        JOIN orders o ON o.id = s.order_id
        WHERE s.carrier_id = $1
@@ -1730,6 +1874,14 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
       : `${carrierId}\0${shipment.tracking_number}\0${String(rawStatus)}\0${incomingEventTime ? incomingEventTime.toISOString() : ''}\0${String(webhookDesc || '').trim()}`;
     const eventFingerprint = crypto.createHash('sha256').update(fingerprintSource).digest('hex');
 
+    const webhookDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
+      normalizedStatus,
+      trackingNumber: shipment.tracking_number,
+      eventTime: incomingEventTime,
+      sourceVerified: true,
+      source: 'carrier_event'
+    });
+
     let transitionCheck = canAdvanceCarrierStatus(shipment.status, normalizedStatus, shipment.provider_event_time, incomingEventTime);
     if (
       transitionCheck.allowed &&
@@ -1739,6 +1891,12 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     ) {
       transitionCheck = { allowed: false, reason: 'same_status_replay' };
     }
+
+    const isEvidenceUpgradeOnly = !transitionCheck.allowed
+      && shipment.status === 'delivered'
+      && normalizedStatus === 'delivered'
+      && Boolean(webhookDeliveryEvidence)
+      && (canUpgradeDeliveryEvidence(shipment) || canUpgradeDeliveryEvidence({ delivered_at: shipment.orderDeliveredAt, delivered_at_source: shipment.orderDeliveredAtSource }));
 
     const eventInsert = await client.query(
       `INSERT INTO carrier_webhook_events (
@@ -1756,7 +1914,7 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
         normalizedStatus,
         String(rawStatus),
         JSON.stringify(sanitizedPayload),
-        Boolean(transitionCheck.allowed)
+        Boolean(transitionCheck.allowed || isEvidenceUpgradeOnly)
       ]
     );
 
@@ -1770,6 +1928,32 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
       };
     }
 
+    if (isEvidenceUpgradeOnly) {
+      const upgradeHistory = Array.isArray(shipment.tracking_history) ? [...shipment.tracking_history] : [];
+      upgradeHistory.push({
+        providerEventAt: webhookDeliveryEvidence.deliveredAt,
+        observedAt: new Date().toISOString(),
+        timestamp: webhookDeliveryEvidence.deliveredAt,
+        status: 'delivered',
+        rawStatus: String(rawStatus),
+        description: webhookDesc || `Bổ sung thời điểm giao từ Webhook ${CARRIER_NAMES[carrierId] || carrierId}`
+      });
+      await upgradeDeliveryEvidenceInTx(client, shipment, webhookDeliveryEvidence, {
+        actor,
+        via: 'carrier_webhook',
+        history: upgradeHistory
+      });
+      return {
+        success: true,
+        processed: true,
+        evidenceUpgraded: true,
+        normalizedStatus: 'delivered',
+        orderStatus: shipment.orderStatus,
+        deliveredAt: webhookDeliveryEvidence.deliveredAt,
+        deliveredAtSource: webhookDeliveryEvidence.source
+      };
+    }
+
     if (!transitionCheck.allowed) {
       return {
         success: true,
@@ -1780,20 +1964,16 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     }
 
     const history = Array.isArray(shipment.tracking_history) ? [...shipment.tracking_history] : [];
+    const observedNowIso = new Date().toISOString();
     history.push({
-      timestamp: (incomingEventTime || new Date()).toISOString(),
+      providerEventAt: incomingEventTime ? incomingEventTime.toISOString() : null,
+      observedAt: observedNowIso,
+      timestamp: incomingEventTime ? incomingEventTime.toISOString() : null,
       status: normalizedStatus,
       rawStatus: String(rawStatus),
       description: webhookDesc || `Cập nhật từ Webhook ${CARRIER_NAMES[carrierId] || carrierId}`
     });
 
-    const webhookDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
-      normalizedStatus,
-      trackingNumber: shipment.tracking_number,
-      eventTime: incomingEventTime,
-      sourceVerified: true,
-      source: 'carrier_event'
-    });
     const webhookDeliverySource = normalizedStatus === 'delivered'
       ? (webhookDeliveryEvidence ? 'carrier_event' : 'sync_fallback')
       : null;
@@ -2129,19 +2309,24 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
         const orderId = z.string().uuid().parse(req.params.id);
         const body = z.object({
           targetStatus: z.enum(['delivered', 'cancelled']),
-          evidenceNote: z.string().trim().min(10).max(500)
+          evidenceNote: z.string().trim().min(10).max(500),
+          deliveredAt: z.string().trim().min(1).max(64).optional()
         }).strict().parse(req.body || {});
         const result = await confirmCarrierPortalStatus(pool, {
           orderId,
           targetStatus: body.targetStatus,
           evidenceNote: body.evidenceNote,
+          deliveredAt: body.deliveredAt,
           actor: req.admin
         });
         require('./cache').invalidateTags(['orders', `order:${orderId}`]);
         res.json(result);
       } catch (e) {
         if (e instanceof z.ZodError) {
-          return res.status(400).json({ error: 'Chọn trạng thái đối chiếu và nhập ghi chú bằng chứng tối thiểu 10 ký tự.' });
+          return res.status(400).json({ error: 'Chọn trạng thái đối chiếu, nhập thời điểm giao hàng (nếu đã giao) và ghi chú bằng chứng tối thiểu 10 ký tự.' });
+        }
+        if (e?.status) {
+          return res.status(e.status).json({ error: e.message });
         }
         next(e);
       }

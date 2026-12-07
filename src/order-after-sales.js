@@ -52,30 +52,50 @@ function isOrderDelivered(order, shipment = null) {
   return false;
 }
 
+const STRONG_VERIFIED_DELIVERY_SOURCES = new Set(['carrier_event', 'manual_verified']);
+const UNVERIFIED_DELIVERY_SOURCES = new Set(['sync_fallback', 'legacy_inferred']);
+
+function parseValidDate(raw) {
+  if (!raw) return null;
+  const parsed = raw instanceof Date ? raw : new Date(raw);
+  return Number.isFinite(parsed.getTime()) ? parsed : null;
+}
+
 /**
- * Determine verified delivery/completion timestamp of an order (RMA-02).
- * Anchored strictly to immutable verified delivered_at (carrier event / manual verified / legacy recorded).
- * NEVER falls back to mutable order.updated_at, shipment.last_synced_at, or unverified sync_fallback timestamps.
+ * Determine verified delivery/completion timestamp of an order (RMA-02 / RMA-05).
+ * Priority:
+ *   1. Strongly verified evidence ('carrier_event', 'manual_verified') on order or shipment
+ *      (a weak/inferred order source must never mask a verified shipment timestamp).
+ *   2. Explicit non-inferred completion ('manual_completed' or direct non-carrier unit fixture).
+ *   3. Rejects 'sync_fallback', 'legacy_inferred', shipment.last_synced_at, and mutable updated_at.
  */
 function resolveVerifiedDeliveryTime(order, shipment = null) {
-  if (order?.delivered_at) {
-    if (order.delivered_at_source === 'sync_fallback') {
-      return { verified: false, deliveredAt: null, source: 'sync_fallback' };
-    }
-    const parsed = new Date(order.delivered_at);
-    if (Number.isFinite(parsed.getTime())) {
-      return { verified: true, deliveredAt: parsed, source: order.delivered_at_source || 'order_delivered_at' };
-    }
+  const orderDate = parseValidDate(order?.delivered_at ?? order?.deliveredAt);
+  const orderSource = order?.delivered_at_source ?? order?.deliveredAtSource ?? null;
+  const shipDate = parseValidDate(shipment?.delivered_at ?? shipment?.deliveredAt);
+  const shipSource = shipment?.delivered_at_source ?? shipment?.deliveredAtSource ?? null;
+
+  if (orderDate && STRONG_VERIFIED_DELIVERY_SOURCES.has(orderSource)) {
+    return { verified: true, deliveredAt: orderDate, source: orderSource };
   }
-  if (shipment?.delivered_at) {
-    if (shipment.delivered_at_source === 'sync_fallback') {
-      return { verified: false, deliveredAt: null, source: 'sync_fallback' };
-    }
-    const parsed = new Date(shipment.delivered_at);
-    if (Number.isFinite(parsed.getTime())) {
-      return { verified: true, deliveredAt: parsed, source: shipment.delivered_at_source || 'shipment_delivered_at' };
-    }
+  if (shipDate && STRONG_VERIFIED_DELIVERY_SOURCES.has(shipSource)) {
+    return { verified: true, deliveredAt: shipDate, source: shipSource };
   }
+
+  if (orderDate && !UNVERIFIED_DELIVERY_SOURCES.has(orderSource)) {
+    return { verified: true, deliveredAt: orderDate, source: orderSource || 'order_delivered_at' };
+  }
+  if (shipDate && !UNVERIFIED_DELIVERY_SOURCES.has(shipSource)) {
+    return { verified: true, deliveredAt: shipDate, source: shipSource || 'shipment_delivered_at' };
+  }
+
+  if (orderDate && UNVERIFIED_DELIVERY_SOURCES.has(orderSource)) {
+    return { verified: false, deliveredAt: null, source: orderSource };
+  }
+  if (shipDate && UNVERIFIED_DELIVERY_SOURCES.has(shipSource)) {
+    return { verified: false, deliveredAt: null, source: shipSource };
+  }
+
   return { verified: false, deliveredAt: null, source: 'missing' };
 }
 
@@ -349,11 +369,48 @@ function afterSalesRouter(pool) {
     rateLimit({ ...require('./security-hardening').sharedStore(pool, {}, 'after-sales'), windowMs: 60000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false })
   );
 
+  function encodeAfterSalesCursor(row, sortMode) {
+    const group = ['resolved', 'rejected'].includes(row.status) ? 1 : 0;
+    const createdAtIso = row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString();
+    return Buffer.from(JSON.stringify({ g: group, ts: createdAtIso, id: String(row.id), s: sortMode }), 'utf8').toString('base64url');
+  }
+
+  function decodeAfterSalesCursor(raw, expectedSort) {
+    if (raw === undefined || raw === null || raw === '') return null;
+    if (typeof raw !== 'string' || raw.length > 512) return { invalid: true };
+    try {
+      const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { invalid: true };
+      if (parsed.g !== 0 && parsed.g !== 1) return { invalid: true };
+      if (parsed.s !== expectedSort) return { invalid: true };
+      if (!z.string().uuid().safeParse(parsed.id).success) return { invalid: true };
+      const ts = new Date(parsed.ts);
+      if (!Number.isFinite(ts.getTime())) return { invalid: true };
+      return { g: parsed.g, ts: ts.toISOString(), id: parsed.id, s: parsed.s };
+    } catch {
+      return { invalid: true };
+    }
+  }
+
   router.get('/orders/after-sales', requirePermission('orders.read'), async (req, res, next) => {
     try {
       const status = typeof req.query.status === 'string' ? req.query.status : '';
       if (!['', 'requested', 'approved', 'received', 'resolved', 'rejected'].includes(status)) {
         return res.status(400).json({ error: 'Thư mục yêu cầu chưa hợp lệ.' });
+      }
+      const sort = typeof req.query.sort === 'string' && req.query.sort.trim() ? req.query.sort.trim() : 'newest';
+      if (!['newest', 'oldest'].includes(sort)) {
+        return res.status(400).json({ error: 'Kiểu sắp xếp không hợp lệ.' });
+      }
+      const rawLimit = req.query.limit !== undefined && req.query.limit !== '' ? Number(req.query.limit) : 100;
+      if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 100) {
+        return res.status(400).json({ error: 'Giới hạn số hồ sơ mỗi trang phải từ 1 đến 100.' });
+      }
+      const limit = rawLimit;
+      const searchQ = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+      const cursor = decodeAfterSalesCursor(req.query.cursor, sort);
+      if (cursor?.invalid) {
+        return res.status(400).json({ error: 'Con trỏ phân trang không hợp lệ.' });
       }
 
       const { previewEarnClawbackBatch } = require('./loyalty-api');
@@ -361,7 +418,9 @@ function afterSalesRouter(pool) {
       const hasConnect = pool && typeof pool.connect === 'function';
       const readClient = hasConnect ? await pool.connect() : pool;
       let inReadTx = false;
-      let result;
+      let pageRows = [];
+      let hasMore = false;
+      let nextCursor = null;
       let issuesMap = null;
       let ledgerMap = new Map();
       let previewMap = new Map();
@@ -370,24 +429,56 @@ function afterSalesRouter(pool) {
           await readClient.query('BEGIN TRANSACTION READ ONLY');
           inReadTx = true;
         }
-        result = await readClient.query(
+        const statusGroupExpr = "CASE WHEN a.status IN ('resolved', 'rejected') THEN 1 ELSE 0 END";
+        const whereParts = ["($1::text = '' OR a.status = $1)"];
+        const params = [status];
+        if (searchQ) {
+          params.push(`%${searchQ}%`);
+          const likeIdx = params.length;
+          params.push(searchQ);
+          const exactIdx = params.length;
+          whereParts.push(
+            `(COALESCE(a.rma_number, '') ILIKE $${likeIdx} OR o.order_number ILIKE $${likeIdx} OR o.customer_name ILIKE $${likeIdx} OR o.phone ILIKE $${likeIdx} OR o.email ILIKE $${likeIdx} OR a.id::text = $${exactIdx})`
+          );
+        }
+        if (cursor) {
+          params.push(cursor.g, cursor.ts, cursor.id);
+          const gIdx = params.length - 2;
+          const tsIdx = params.length - 1;
+          const idIdx = params.length;
+          const cmpOp = sort === 'oldest' ? '>' : '<';
+          whereParts.push(
+            `(${statusGroupExpr} > $${gIdx}::int OR (${statusGroupExpr} = $${gIdx}::int AND (a.created_at ${cmpOp} $${tsIdx}::timestamptz OR (a.created_at = $${tsIdx}::timestamptz AND a.id ${cmpOp} $${idIdx}::uuid))))`
+          );
+        }
+        params.push(limit + 1);
+        const limitIdx = params.length;
+        const orderDir = sort === 'oldest' ? 'ASC' : 'DESC';
+
+        const result = await readClient.query(
           `SELECT a.*, o.order_number, o.customer_id, o.customer_name, o.phone, o.email, o.status AS order_status, o.payment_status, o.total_vnd
            FROM order_after_sales a
            JOIN orders o ON o.id = a.order_id
-           WHERE ($1::text = '' OR a.status = $1)
-           ORDER BY CASE WHEN a.status IN ('resolved', 'rejected') THEN 1 ELSE 0 END, a.created_at DESC
-           LIMIT 100`,
-          [status]
+           WHERE ${whereParts.join(' AND ')}
+           ORDER BY ${statusGroupExpr} ASC, a.created_at ${orderDir}, a.id ${orderDir}
+           LIMIT $${limitIdx}`,
+          params
         );
-        if (result.rows.length > 0) {
-          const uniqueOrders = result.rows.map(item => ({
+        hasMore = result.rows.length > limit;
+        pageRows = hasMore ? result.rows.slice(0, limit) : result.rows;
+        if (hasMore && pageRows.length > 0) {
+          nextCursor = encodeAfterSalesCursor(pageRows[pageRows.length - 1], sort);
+        }
+
+        if (pageRows.length > 0) {
+          const uniqueOrders = pageRows.map(item => ({
             id: item.order_id,
             payment_status: item.payment_status,
             total_vnd: item.total_vnd
           }));
           const [batchedIssues, batchedLedgers] = await Promise.all([
             typeof rmaExchange.readIssuesBatch === 'function'
-              ? rmaExchange.readIssuesBatch(readClient, result.rows.map(r => r.id))
+              ? rmaExchange.readIssuesBatch(readClient, pageRows.map(r => r.id))
               : Promise.resolve(null),
             getOrderRefundLedgerBatch(readClient, uniqueOrders)
           ]);
@@ -395,7 +486,7 @@ function afterSalesRouter(pool) {
           ledgerMap = batchedLedgers;
 
           const previewInputs = [];
-          for (const item of result.rows) {
+          for (const item of pageRows) {
             const ledger = ledgerMap.get(item.order_id);
             if (!ledger) continue;
             if (item.status !== 'resolved' && ledger.unsettledMomoVnd > 0) continue;
@@ -408,7 +499,7 @@ function afterSalesRouter(pool) {
           }
           if (!issuesMap) {
             issuesMap = new Map();
-            for (const item of result.rows) {
+            for (const item of pageRows) {
               issuesMap.set(item.id, await rmaExchange.readIssue(readClient, item.id));
             }
           }
@@ -424,7 +515,7 @@ function afterSalesRouter(pool) {
         if (hasConnect && typeof readClient.release === 'function') readClient.release();
       }
 
-      for (const item of result.rows) {
+      for (const item of pageRows) {
         item.exchange_issue = issuesMap ? (issuesMap.get(item.id) || null) : null;
         const ledger = ledgerMap.get(item.order_id);
         item.momo_pending_refund_vnd = String(ledger?.unsettledMomoVnd || 0);
@@ -466,7 +557,7 @@ function afterSalesRouter(pool) {
           }
         }
       }
-      res.json({ cases: result.rows });
+      res.json({ cases: pageRows, nextCursor, hasMore, limit, sort });
     } catch (e) {
       next(e);
     }

@@ -21,6 +21,80 @@ function fail(message, status = 502) {
   return Object.assign(new Error(message), { status });
 }
 
+const TRACKING_STAGE_RANK = Object.freeze({
+  pending: 0,
+  created: 1,
+  picking: 2,
+  delivering: 3,
+  return_requested: 4,
+  returning: 5,
+  delivered: 10,
+  returned: 10,
+  cancelled: 10
+});
+
+function isValidCalendarParts(year, month, day, hour = 0, minute = 0, second = 0) {
+  if (year < 2000 || year > 2100) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === day;
+}
+
+function parseCarrierEventTime(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? raw : null;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    const ms = raw >= 1e11 ? raw : (raw >= 1e9 ? raw * 1000 : NaN);
+    if (!Number.isFinite(ms)) return null;
+    const d = new Date(ms);
+    return Number.isFinite(d.getTime()) ? d : null;
+  }
+  const str = String(raw).trim();
+  if (!str) return null;
+
+  const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/.exec(str);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = Number(dmy[2]);
+    const year = Number(dmy[3]);
+    const hour = dmy[4] !== undefined ? Number(dmy[4]) : 0;
+    const minute = dmy[5] !== undefined ? Number(dmy[5]) : 0;
+    const second = dmy[6] !== undefined ? Number(dmy[6]) : 0;
+    if (!isValidCalendarParts(year, month, day, hour, minute, second)) return null;
+    const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}+07:00`;
+    const parsed = new Date(iso);
+    return Number.isFinite(parsed.getTime()) ? parsed : null;
+  }
+
+  const ymd = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?(\.\d{1,6})?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(str);
+  if (ymd) {
+    const year = Number(ymd[1]);
+    const month = Number(ymd[2]);
+    const day = Number(ymd[3]);
+    const hour = ymd[4] !== undefined ? Number(ymd[4]) : 0;
+    const minute = ymd[5] !== undefined ? Number(ymd[5]) : 0;
+    const second = ymd[6] !== undefined ? Number(ymd[6]) : 0;
+    if (!isValidCalendarParts(year, month, day, hour, minute, second)) return null;
+    const frac = ymd[7] || '';
+    let tz = ymd[8] || '+07:00';
+    if (tz !== 'Z' && /^[+-]\d{4}$/.test(tz)) {
+      tz = `${tz.slice(0, 3)}:${tz.slice(3)}`;
+    }
+    if (tz !== 'Z') {
+      const tzH = Number(tz.slice(1, 3));
+      const tzM = Number(tz.slice(4, 6));
+      if (tzH > 14 || tzM > 59 || (tzH === 14 && tzM > 0)) return null;
+    }
+    const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}${frac}${tz}`;
+    const parsed = new Date(iso);
+    return Number.isFinite(parsed.getTime()) ? parsed : null;
+  }
+
+  return null;
+}
+
 function stripVietnameseAccents(value) {
   return String(value || '')
     .normalize('NFD')
@@ -631,23 +705,79 @@ const viettelAdapter = {
 
     if (!carrierResponse.succeeded('viettel', res)) throw fail('Viettel Post chưa xác nhận kết quả tra cứu.', 502);
     const data = Array.isArray(res.data) ? res.data : [];
-    const latest = data[data.length - 1] || {};
-    const rawStatus = latest.ORDER_STATUS || res.status_name || 'pending';
+    const observedAt = new Date().toISOString();
+    const mappedHistory = data.map((d, index) => {
+      const rawDate = (typeof d?.DATE === 'string' && d.DATE.trim())
+        ? d.DATE.trim()
+        : ((typeof d?.ORDER_STATUSDATE === 'string' && d.ORDER_STATUSDATE.trim()) ? d.ORDER_STATUSDATE.trim() : null);
+      const parsed = rawDate ? parseCarrierEventTime(rawDate) : null;
+      const providerEventAt = parsed ? parsed.toISOString() : null;
+      const normalized = normalizeCarrierStatus('viettel', d?.ORDER_STATUS);
+      return {
+        providerEventAt,
+        observedAt,
+        timestamp: providerEventAt,
+        status: normalized,
+        rawStatus: String(d?.ORDER_STATUS ?? ''),
+        location: d?.LOCATION || '',
+        description: d?.STATUS_NAME || '',
+        _parsedMs: parsed ? parsed.getTime() : null,
+        _rank: TRACKING_STAGE_RANK[normalized] || 0,
+        _index: index
+      };
+    });
+
+    // Authoritative status selection resilient to out-of-order provider history arrays:
+    // highest progression rank wins; within the same rank, latest valid provider timestamp wins.
+    let authoritative = null;
+    for (const entry of mappedHistory) {
+      if (!authoritative) {
+        authoritative = entry;
+        continue;
+      }
+      if (entry._rank > authoritative._rank) {
+        authoritative = entry;
+      } else if (entry._rank === authoritative._rank) {
+        if (entry._parsedMs !== null && authoritative._parsedMs !== null) {
+          if (entry._parsedMs > authoritative._parsedMs || (entry._parsedMs === authoritative._parsedMs && entry._index > authoritative._index)) {
+            authoritative = entry;
+          }
+        } else if (entry._parsedMs !== null && authoritative._parsedMs === null) {
+          authoritative = entry;
+        } else if (entry._parsedMs === null && authoritative._parsedMs === null && entry._index > authoritative._index) {
+          authoritative = entry;
+        }
+      }
+    }
+
+    const rawStatus = authoritative?.rawStatus || res.status_name || 'pending';
+    const finalStatus = authoritative ? authoritative.status : normalizeCarrierStatus('viettel', rawStatus);
+
+    // VT-01: Delivery event time MUST come strictly from a 'delivered' entry with a valid provider date.
+    // Never synthesize new Date() and never borrow timestamps from non-delivered entries.
+    let providerEventAt = null;
+    if (finalStatus === 'delivered') {
+      const deliveredWithTime = mappedHistory
+        .filter(e => e.status === 'delivered' && e._parsedMs !== null)
+        .sort((a, b) => a._parsedMs - b._parsedMs || a._index - b._index);
+      providerEventAt = deliveredWithTime.length > 0 ? deliveredWithTime[0].providerEventAt : null;
+    } else if (authoritative?.providerEventAt) {
+      providerEventAt = authoritative.providerEventAt;
+    }
+
+    const cleanHistory = mappedHistory.map(({ _parsedMs, _rank, _index, ...publicEntry }) => publicEntry);
 
     return {
       success: true,
       carrierId: 'viettel',
       trackingNumber,
       carrierStatusRaw: String(rawStatus),
-      status: normalizeCarrierStatus('viettel', rawStatus),
-      statusDescription: latest.STATUS_NAME || 'Đang cập nhật hành trình',
-      history: data.map(d => ({
-        timestamp: d.DATE || new Date().toISOString(),
-        status: normalizeCarrierStatus('viettel', d.ORDER_STATUS),
-        rawStatus: String(d.ORDER_STATUS),
-        location: d.LOCATION || '',
-        description: d.STATUS_NAME || ''
-      }))
+      status: finalStatus,
+      statusDescription: authoritative?.description || 'Đang cập nhật hành trình',
+      eventTime: providerEventAt,
+      providerEventAt,
+      observedAt,
+      history: cleanHistory
     };
   },
 
@@ -786,6 +916,10 @@ const spxAdapter = {
     const res = await readBoundedJson(response, { label: 'SPX' });
     if (!carrierResponse.succeeded('spx', res)) throw fail('SPX chưa xác nhận kết quả tra cứu.', 502);
     const rawStatus = res.data?.status || 'pending';
+    const observedAt = new Date().toISOString();
+    const rawSpxTime = res.data?.delivered_time || res.data?.delivery_time || res.data?.event_time || res.data?.update_time || null;
+    const parsedSpxTime = parseCarrierEventTime(rawSpxTime);
+    const providerEventAt = parsedSpxTime ? parsedSpxTime.toISOString() : null;
 
     return {
       success: true,
@@ -794,6 +928,9 @@ const spxAdapter = {
       carrierStatusRaw: rawStatus,
       status: normalizeCarrierStatus('spx', rawStatus),
       statusDescription: res.data?.status_description || rawStatus,
+      eventTime: providerEventAt,
+      providerEventAt,
+      observedAt,
       history: []
     };
   },
@@ -817,6 +954,7 @@ function getAdapter(carrierId) {
 module.exports = {
   CARRIER_NAMES,
   normalizeCarrierStatus,
+  parseCarrierEventTime,
   resolveViettelProvinceId,
   applyViettelProvinceCatalogSnapshot,
   syncViettelProvinceCatalog,

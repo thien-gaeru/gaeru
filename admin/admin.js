@@ -1421,9 +1421,13 @@ function openOrderProcessing(id,opener){
 
  const cs = order.carrierShipment || {};
  const rawSt = cs.status || 'created';
+ const effectiveDeliverySource = cs.deliveredAtSource || order.deliveredAtSource || '';
+ const hasUnverifiedDeliveryClock = rawSt === 'delivered' && (!effectiveDeliverySource || effectiveDeliverySource === 'sync_fallback' || effectiveDeliverySource === 'legacy_inferred');
  const moreItems = [];
  if (order.trackingNumber && can('orders.write') && !['delivered', 'returned', 'cancelled'].includes(rawSt)) {
    moreItems.push('<button type="button" data-confirm-carrier-delivered="' + escapeHtml(order.id) + '">Đối chiếu hãng: Đã giao</button>');
+ } else if (order.trackingNumber && can('orders.write') && hasUnverifiedDeliveryClock) {
+   moreItems.push('<button type="button" data-confirm-carrier-delivered="' + escapeHtml(order.id) + '" data-upgrade-delivery-clock="true">Bổ sung giờ giao xác minh</button>');
  }
  if (order.trackingNumber && can('orders.write') && rawSt === 'cancel_reconciliation_required') {
    moreItems.push('<button type="button" data-confirm-carrier-cancelled="' + escapeHtml(order.id) + '">Đối chiếu hãng: Đã hủy</button>');
@@ -1466,7 +1470,11 @@ function openOrderProcessing(id,opener){
  if (order.status === 'completed') {
    const banner = document.createElement('div');
    banner.className = 'order-status-strip is-success';
-   const deliveredClock = order.deliveredAt ? (' · Giao lúc ' + new Date(order.deliveredAt).toLocaleString('vi-VN')) : '';
+   const isUnverifiedClock = ['sync_fallback', 'legacy_inferred'].includes(effectiveDeliverySource);
+   const verifiedAtVal = cs.deliveredAt || order.deliveredAt;
+   const deliveredClock = isUnverifiedClock
+     ? ' · ⚠️ Chưa xác minh giờ giao từ hãng'
+     : (verifiedAtVal ? (' · Giao lúc ' + new Date(verifiedAtVal).toLocaleString('vi-VN')) : '');
    banner.innerHTML = '✅ <strong>Hoàn thành</strong> — Đơn hàng đã nghiệm thu hoàn tất' + escapeHtml(deliveredClock) + '.';
    contentEl.prepend(banner);
  } else if (order.status === 'shipped') {
@@ -2908,17 +2916,35 @@ async function handleCarrierWaybillAction(event) {
     if (btn.dataset.busy === 'true' || dialog?.dataset.busy === 'true' || dialog?.dataset.confirming === 'true') return;
     const orderId = confirmDeliveredBtn ? btn.dataset.confirmCarrierDelivered : btn.dataset.confirmCarrierCancelled;
     const targetStatus = confirmDeliveredBtn ? "delivered" : "cancelled";
-    const labelText = targetStatus === "delivered" ? "Đã giao hàng" : "Đã hủy vận đơn";
+    const isUpgradeClock = Boolean(confirmDeliveredBtn && btn.dataset.upgradeDeliveryClock === 'true');
+    const labelText = isUpgradeClock
+      ? "Bổ sung giờ giao xác minh"
+      : (targetStatus === "delivered" ? "Đã giao hàng" : "Đã hủy vận đơn");
     if (!window.GAERUNotify?.prompt) {
       showGlobal("Không thể mở hộp thoại nhập ghi chú. Vui lòng tải lại trang.", true);
       return;
     }
     if (dialog) dialog.dataset.confirming = 'true';
+    let deliveredAtInput = null;
     let note = null;
     try {
+      if (targetStatus === "delivered") {
+        const nowVn = new Date();
+        const pad2 = n => String(n).padStart(2, '0');
+        const defaultVnDate = `${pad2(nowVn.getDate())}/${pad2(nowVn.getMonth() + 1)}/${nowVn.getFullYear()} ${pad2(nowVn.getHours())}:${pad2(nowVn.getMinutes())}`;
+        deliveredAtInput = await window.GAERUNotify.prompt(
+          "Nhập thời điểm giao hàng thực tế hiển thị trên cổng hãng (định dạng DD/MM/YYYY HH:mm hoặc ISO, không nằm trong tương lai hoặc trước lúc tạo vận đơn):",
+          defaultVnDate,
+          { title: "Thời điểm giao hàng xác minh" }
+        );
+        if (!deliveredAtInput || !deliveredAtInput.trim()) {
+          if (deliveredAtInput !== null) showGlobal("Cần nhập thời điểm giao hàng thực tế từ cổng hãng.", true);
+          return;
+        }
+      }
       note = await window.GAERUNotify.prompt(
-        "Nhập bằng chứng đối chiếu trên cổng hãng cho trạng thái [" + labelText + "] (tối thiểu 10 ký tự):",
-        "Đã kiểm tra cổng hãng xác nhận " + labelText.toLowerCase(),
+        "Nhập bằng chứng đối chiếu trên cổng hãng cho thao tác [" + labelText + "] (tối thiểu 10 ký tự):",
+        isUpgradeClock ? "Đã đối chiếu cổng hãng xác nhận thời điểm giao hàng thực tế" : ("Đã kiểm tra cổng hãng xác nhận " + labelText.toLowerCase()),
         { title: "Bằng chứng đối chiếu vận đơn" }
       );
     } finally {
@@ -2930,9 +2956,11 @@ async function handleCarrierWaybillAction(event) {
     }
     const unlock = lockOrderDialog(dialog, btn, 'Đang ghi nhận…');
     try {
+      const payload = { targetStatus, evidenceNote: note.trim() };
+      if (targetStatus === "delivered" && deliveredAtInput) payload.deliveredAt = deliveredAtInput.trim();
       const res = await window.GAERUAdmin.request("/api/gaeru_ceo/shipping/orders/" + encodeURIComponent(orderId) + "/confirm-carrier-status", {
         method: "POST",
-        body: JSON.stringify({ targetStatus, evidenceNote: note.trim() })
+        body: JSON.stringify(payload)
       });
       showGlobal(res.message || "Đã cập nhật trạng thái đối chiếu vận đơn.");
       await loadOrders(state.orderPage);

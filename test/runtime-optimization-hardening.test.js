@@ -994,8 +994,11 @@ test("attachTransactionalCacheInvalidation on priority proxy never recurses or l
         return {
           async query(sql) {
             const s = String(sql);
-            if (s.includes("SELECT email,phone,phone_invalid_at")) {
-              return { rows: [{ email: "old@example.com", phone: "0000000000", phone_invalid_at: new Date(), reg_email_failed_at: null, password_hash: null }] };
+            if (s.includes("SELECT 1 FROM customers")) {
+              return { rows: [{ "?column?": 1 }] };
+            }
+            if (s.includes("SELECT email,phone,phone_invalid_at") || s.includes("FROM customers WHERE id=$1 FOR UPDATE")) {
+              return { rows: [{ id: "c1", active: true, deleted_at: null, email: "old@example.com", phone: "0000000000", phone_invalid_at: new Date(), reg_email_failed_at: null, password_hash: null }] };
             }
             if (s.includes("UPDATE customers")) {
               return { rows: [{ id: "c1", fullName: "Test", email: "old@example.com", phone: "0912345678", emailVerified: true }] };

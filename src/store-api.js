@@ -2528,8 +2528,9 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       const parsed = z.object({ active: z.boolean() }).safeParse(req.body);
       if (!parsed.success) return res.status(400).json({ error: "Trạng thái khách hàng chưa hợp lệ." });
       const customer = await withTransaction(pool, async (client) => {
-      const current = (await client.query('SELECT * FROM customers WHERE id = $1 AND deleted_at IS NULL FOR UPDATE', [req.params.id])).rows[0];
-      if (!current) return null;
+      const { lockCustomer } = require("./account-retention");
+      const current = await lockCustomer(client, req.params.id);
+      if (!current || current.deleted_at) return null;
       const sql = parsed.data.active
         ? `UPDATE customers SET active = true, lock_reason = NULL, locked_at = NULL, phone_invalid_at = $2, reg_email_failed_at = NULL, updated_at = now() WHERE id = $1 AND deleted_at IS NULL
            RETURNING id, full_name AS "fullName", email, phone, active,
@@ -2541,7 +2542,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       if (!result.rowCount) return null;
       const accountKey = "customer:" + req.params.id;
       await client.query(
-        "INSERT INTO account_security (account_key, version, updated_at) VALUES ($1, 2, now()) ON CONFLICT (account_key) DO UPDATE SET version = account_security.version + 1, updated_at = now()",
+        "UPDATE account_security SET version = version + 1, updated_at = now() WHERE account_key = $1",
         [accountKey]
       );
       await client.query(
@@ -2906,7 +2907,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       `SELECT o.id, o.order_number AS "orderNumber", o.customer_name AS "customerName",
         o.email, o.phone, o.address, o.city, o.note, o.payment_method AS "paymentMethod",
         o.payment_status AS "paymentStatus", o.status, o.discount_vnd AS "discountVnd",o.voucher_code AS "voucherCode",o.subtotal_vnd AS "subtotalVnd",
-        o.shipping_fee_vnd AS "shippingFeeVnd", o.total_vnd AS "totalVnd", o.created_at AS "createdAt",o.management_version AS version,o.return_completed_at AS "returnedAt",
+        o.shipping_fee_vnd AS "shippingFeeVnd", o.total_vnd AS "totalVnd", o.created_at AS "createdAt",o.delivered_at AS "deliveredAt",o.delivered_at_source AS "deliveredAtSource",o.management_version AS version,o.return_completed_at AS "returnedAt",
         o.carrier_shipping_fee_vnd AS "carrierShippingFeeVnd",
         COALESCE(o.shipping_subsidy_vnd, 0) AS "shippingSubsidyVnd", COALESCE(o.shipping_quote_snapshot, '{}'::jsonb) AS "shippingQuoteSnapshot",
         CASE WHEN o.return_completed_at IS NOT NULL THEN 'returned' WHEN EXISTS(SELECT 1 FROM order_after_sales a WHERE a.order_id=o.id AND a.kind='return' AND a.status NOT IN ('resolved','rejected')) THEN 'open' ELSE NULL END AS "returnStatus",
@@ -2933,7 +2934,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           ? pool.query('SELECT order_id, carrier_name FROM order_shipping_selection WHERE order_id=ANY($1::uuid[])', [orderIds]).catch(() => null)
           : Promise.resolve(null),
         (shippingChoices || finance)
-          ? pool.query("SELECT order_id,carrier_id,tracking_number,status,label_url,cod_amount_vnd,cod_settlement_status,cod_settlement_ref,cod_attestation_level,cod_evidence_ref,cod_payout_period FROM carrier_shipments WHERE order_id=ANY($1::uuid[]) AND status!='cancelled' ORDER BY created_at DESC", [orderIds]).catch(() => null)
+          ? pool.query("SELECT order_id,carrier_id,tracking_number,status,label_url,cod_amount_vnd,cod_settlement_status,cod_settlement_ref,cod_attestation_level,cod_evidence_ref,cod_payout_period,delivered_at,delivered_at_source FROM carrier_shipments WHERE order_id=ANY($1::uuid[]) AND status!='cancelled' ORDER BY created_at DESC", [orderIds]).catch(() => null)
           : Promise.resolve(null),
         finance
           ? pool.query('SELECT order_id, SUM(amount_vnd) AS received FROM sales_receipts WHERE order_id=ANY($1::uuid[]) GROUP BY order_id', [orderIds])
@@ -2962,7 +2963,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           order.shippingCarrierName = carrierName;
           const s = shipmentMap.get(order.id);
           if (s) {
-            order.carrierShipment = { carrierId: s.carrier_id, trackingNumber: s.tracking_number, status: s.status, labelUrl: s.label_url, codAmountVnd: Number(s.cod_amount_vnd || 0), codSettlementStatus: s.cod_settlement_status, codSettlementRef: s.cod_settlement_ref || null, codAttestationLevel: s.cod_attestation_level || 'none', codEvidenceRef: s.cod_evidence_ref || null, codPayoutPeriod: s.cod_payout_period || null };
+            order.carrierShipment = { carrierId: s.carrier_id, trackingNumber: s.tracking_number, status: s.status, labelUrl: s.label_url, codAmountVnd: Number(s.cod_amount_vnd || 0), codSettlementStatus: s.cod_settlement_status, codSettlementRef: s.cod_settlement_ref || null, codAttestationLevel: s.cod_attestation_level || 'none', codEvidenceRef: s.cod_evidence_ref || null, codPayoutPeriod: s.cod_payout_period || null, deliveredAt: s.delivered_at || null, deliveredAtSource: s.delivered_at_source || null };
             order.trackingNumber = s.tracking_number;
           }
         }
