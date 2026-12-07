@@ -296,8 +296,8 @@ test('MP-RESTOCK-01: marketplace returns/refunds/post-ship cancels never auto-re
   const revBody = await revRes.json();
   assert.equal(revBody.order.status, 'returned'); // MUST preserve original status!
   assert.equal(revBody.order.stock_reversed, true);
-  assert.equal(revBody.order.raw_payload._reversal.originalStatus, 'returned');
-  assert.equal(revBody.order.raw_payload._reversal.receiptRef, 'GRN-RET-01');
+  assert.equal(revBody.order.reversal_metadata.originalStatus, 'returned');
+  assert.equal(revBody.order.reversal_metadata.receiptRef, 'GRN-RET-01');
   assert.equal((await pool.query('SELECT stock_quantity FROM product_variants WHERE id=$1', [variant.id])).rows[0].stock_quantity, 8);
 
   // Replay manual reverse-stock -> 409 (never double restock)

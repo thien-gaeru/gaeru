@@ -313,7 +313,7 @@ async function createWaybill(pool, config, { orderId, carrierId, autoShip = fals
     providerAcknowledged = true;
     // Keep the provider reference even if the order transaction fails later.
     await pool.query("UPDATE carrier_shipment_attempts SET provider_result=$2,updated_at=now() WHERE id=$1 AND status='sending'",[attemptId,JSON.stringify(waybillResult)]);
-    return await withTransaction(pool,async client=>{
+    const createdResult = await withTransaction(pool,async client=>{
       const currentOrder=await getOrderForFulfillment(client,orderId);
       if (JSON.stringify(currentOrder)!==JSON.stringify(order)) throw fail('Đơn hàng vừa thay đổi trong khi hãng xử lý. Cần đối soát vận đơn.',409);
       const attempt=(await client.query("SELECT id FROM carrier_shipment_attempts WHERE id=$1 AND status='sending' FOR UPDATE",[attemptId])).rows[0];
@@ -448,6 +448,23 @@ async function createWaybill(pool, config, { orderId, carrierId, autoShip = fals
       }
     };
     });
+    // SHIP-INBOX-02: Post-commit sweep closes the MVCC race window where a webhook arrived
+    // after the in-tx inbox scan but before createWaybill committed.
+    if (createdResult?.shipment?.id) {
+      try {
+        const postReplay = await replayCarrierWebhookInboxPostCommit(pool, createdResult.shipment.id, {
+          actor: { username: 'carrier_webhook', source: 'webhook_inbox' }
+        });
+        if (postReplay?.replayedCount > 0) {
+          createdResult.replayedWebhookCount = Number(createdResult.replayedWebhookCount || 0) + postReplay.replayedCount;
+          if (postReplay.shipment) {
+            createdResult.shipment.status = postReplay.shipment.status;
+          }
+        }
+      } catch (_) {}
+      try { nudgeCarrierWebhookInboxWorker(); } catch (_) {}
+    }
+    return createdResult;
   } catch (error) {
     if (!providerAcknowledged && !error.ambiguous && !error.ambiguousCancelState && (error.isCarrierRejected || error.status === 400 || error.status === 409)) {
       await pool.query(
@@ -2083,7 +2100,12 @@ async function replayPendingCarrierWebhookInboxInTx(client, shipmentId, { actor 
     });
     await client.query(
       `UPDATE carrier_webhook_inbox
-       SET status = 'replayed', matched_shipment_id = $2, matched_at = now()
+       SET status = 'replayed',
+           matched_shipment_id = $2,
+           matched_at = now(),
+           lease_token = NULL,
+           lease_until = NULL,
+           last_error = NULL
        WHERE id = $1`,
       [item.id, shipmentId]
     );
@@ -2091,6 +2113,246 @@ async function replayPendingCarrierWebhookInboxInTx(client, shipmentId, { actor 
   }
   latestShipment = await loadLockedShipmentWithOrder(client, shipmentId);
   return { replayedCount, shipment: latestShipment || initialShipment };
+}
+
+async function replayCarrierWebhookInboxPostCommit(pool, shipmentId, { actor } = {}) {
+  const result = await withTransaction(pool, async (client) => {
+    const peek = (await client.query('SELECT id, order_id FROM carrier_shipments WHERE id = $1', [shipmentId])).rows[0];
+    if (!peek) return { replayedCount: 0, shipment: null };
+    // Canonical lock order: orders -> carrier_shipments -> carrier_webhook_inbox
+    await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [peek.order_id]);
+    return replayPendingCarrierWebhookInboxInTx(client, shipmentId, { actor });
+  });
+  if (result?.replayedCount > 0) {
+    try { require('./cache').invalidateTags(['orders']); } catch {}
+  }
+  return result;
+}
+
+function inboxBackoffSeconds(attempts) {
+  const n = Math.max(1, Number(attempts) || 1);
+  return Math.min(300, Math.max(5, 5 * (2 ** Math.min(n - 1, 6))));
+}
+
+async function processNextCarrierWebhookInboxBatch(pool, {
+  limit = 10,
+  maxAttempts = 20,
+  leaseSeconds = 60,
+  actor = { username: 'carrier_webhook', source: 'webhook_inbox_worker' }
+} = {}) {
+  const boundedLimit = Math.max(1, Math.min(50, Number(limit) || 10));
+  const boundedMaxAttempts = Math.max(1, Math.min(100, Number(maxAttempts) || 20));
+  const boundedLeaseSeconds = Math.max(10, Math.min(600, Number(leaseSeconds) || 60));
+
+  const check = await pool.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM carrier_webhook_inbox
+        WHERE status = 'pending'
+          AND (expires_at <= now() OR attempts >= $1 OR (next_attempt_at <= now() AND (lease_until IS NULL OR lease_until <= now())))
+     ) AS has_work`,
+    [boundedMaxAttempts]
+  ).catch((err) => {
+    if (err?.code === '42P01' || err?.code === '42703') return { rows: [{ has_work: false }] };
+    throw err;
+  });
+  if (!check.rows[0]?.has_work) {
+    return { claimed: 0, replayed: 0, deferred: 0, expired: 0, failed: 0 };
+  }
+
+  // 1. Quarantine expired or attempt-exhausted rows (never silently deleted)
+  const expiredRes = await pool.query(
+    `UPDATE carrier_webhook_inbox
+        SET status = 'expired',
+            lease_token = NULL,
+            lease_until = NULL,
+            last_error = COALESCE(NULLIF(last_error, ''), CASE WHEN expires_at <= now() THEN 'INBOX_EXPIRED_UNMATCHED' ELSE 'INBOX_MAX_ATTEMPTS_EXCEEDED' END)
+      WHERE status = 'pending'
+        AND (expires_at <= now() OR attempts >= $1)
+      RETURNING id`,
+    [boundedMaxAttempts]
+  );
+  const expiredCount = expiredRes.rows.length;
+
+  // 2. Claim a bounded batch with a durable lease in a short transaction (no business locks held)
+  const leaseToken = crypto.randomUUID();
+  const claimedRows = (await pool.query(
+    `UPDATE carrier_webhook_inbox
+        SET lease_token = $1,
+            lease_until = now() + ($2::int * interval '1 second'),
+            attempts = attempts + 1,
+            last_attempt_at = now()
+      WHERE id IN (
+        SELECT id FROM carrier_webhook_inbox
+         WHERE status = 'pending'
+           AND expires_at > now()
+           AND attempts < $3
+           AND next_attempt_at <= now()
+           AND (lease_until IS NULL OR lease_until <= now())
+         ORDER BY next_attempt_at ASC, received_at ASC, id ASC
+         FOR UPDATE SKIP LOCKED
+         LIMIT $4
+      )
+      RETURNING *`,
+    [leaseToken, boundedLeaseSeconds, boundedMaxAttempts, boundedLimit]
+  )).rows;
+
+  let replayed = 0;
+  let deferred = 0;
+  let failed = 0;
+  let quarantinedNow = 0;
+
+  // 3. Process each claimed item in its own transaction with canonical lock order (orders -> carrier_shipments -> inbox)
+  for (const item of claimedRows) {
+    try {
+      const trimTracking = String(item.tracking_number || '').trim();
+      const trimCarrierOrderId = String(item.carrier_order_id || '').trim();
+      const matched = (await pool.query(
+        `SELECT id, order_id
+           FROM carrier_shipments
+          WHERE carrier_id = $1
+            AND (($2::text <> '' AND tracking_number = $2) OR ($3::text <> '' AND carrier_order_id = $3))
+          ORDER BY (status = 'cancelled')::int ASC, created_at DESC
+          LIMIT 1`,
+        [item.carrier_id, trimTracking, trimCarrierOrderId]
+      )).rows[0];
+
+      if (!matched) {
+        if (Number(item.attempts) >= boundedMaxAttempts) {
+          await pool.query(
+            `UPDATE carrier_webhook_inbox
+                SET status = 'expired',
+                    lease_token = NULL,
+                    lease_until = NULL,
+                    last_error = 'SHIPMENT_NOT_FOUND_MAX_RETRIES'
+              WHERE id = $1 AND lease_token = $2 AND status = 'pending'`,
+            [item.id, leaseToken]
+          );
+          quarantinedNow++;
+        } else {
+          const delaySec = inboxBackoffSeconds(item.attempts);
+          await pool.query(
+            `UPDATE carrier_webhook_inbox
+                SET lease_token = NULL,
+                    lease_until = NULL,
+                    next_attempt_at = now() + ($3::int * interval '1 second'),
+                    last_error = 'SHIPMENT_NOT_FOUND_YET'
+              WHERE id = $1 AND lease_token = $2 AND status = 'pending'`,
+            [item.id, leaseToken, delaySec]
+          );
+          deferred++;
+        }
+        continue;
+      }
+
+      const applied = await withTransaction(pool, async (client) => {
+        // Canonical lock order: orders -> carrier_shipments -> carrier_webhook_inbox
+        await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [matched.order_id]);
+        const lockedShipment = await loadLockedShipmentWithOrder(client, matched.id);
+        if (!lockedShipment) return false;
+        const lockedInbox = (await client.query(
+          `SELECT * FROM carrier_webhook_inbox
+            WHERE id = $1 AND status = 'pending' AND lease_token = $2
+            FOR UPDATE`,
+          [item.id, leaseToken]
+        )).rows[0];
+        if (!lockedInbox) return false;
+
+        await applyCarrierWebhookToLockedShipmentInTx(client, lockedShipment, {
+          carrierId: lockedInbox.carrier_id,
+          rawStatus: lockedInbox.raw_status,
+          normalizedStatus: lockedInbox.normalized_status,
+          providerEventId: lockedInbox.provider_event_id,
+          incomingEventTime: lockedInbox.provider_event_time ? new Date(lockedInbox.provider_event_time) : null,
+          eventTimeMalformed: Boolean(lockedInbox.event_time_malformed),
+          incomingDeliveryTime: lockedInbox.delivery_event_time ? new Date(lockedInbox.delivery_event_time) : null,
+          webhookDesc: lockedInbox.description || '',
+          sanitizedPayload: lockedInbox.raw_payload || {},
+          actor
+        });
+        await client.query(
+          `UPDATE carrier_webhook_inbox
+              SET status = 'replayed',
+                  matched_shipment_id = $2,
+                  matched_at = now(),
+                  lease_token = NULL,
+                  lease_until = NULL,
+                  last_error = NULL
+            WHERE id = $1`,
+          [lockedInbox.id, lockedShipment.id]
+        );
+        return true;
+      });
+      if (applied) replayed++;
+    } catch (err) {
+      failed++;
+      const errCode = String(err?.code || 'INBOX_APPLY_ERROR').replace(/[^A-Za-z0-9_:-]/g, '').slice(0, 64) || 'INBOX_APPLY_ERROR';
+      const delaySec = inboxBackoffSeconds(item.attempts);
+      await pool.query(
+        `UPDATE carrier_webhook_inbox
+            SET lease_token = NULL,
+                lease_until = NULL,
+                next_attempt_at = now() + ($3::int * interval '1 second'),
+                last_error = $4
+          WHERE id = $1 AND lease_token = $2 AND status = 'pending'`,
+        [item.id, leaseToken, delaySec, errCode]
+      ).catch(() => {});
+    }
+  }
+
+  if (replayed > 0) {
+    try { require('./cache').invalidateTags(['orders']); } catch {}
+  }
+
+  return {
+    claimed: claimedRows.length,
+    replayed,
+    deferred,
+    expired: expiredCount + quarantinedNow,
+    failed
+  };
+}
+
+const { registerWorkerNudge, triggerWorkerNudge } = require('./lib/worker-nudge');
+const CARRIER_INBOX_DEFAULT_INTERVAL_MS = () => (process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT) ? 4000 : 15000;
+
+function nudgeCarrierWebhookInboxWorker() {
+  triggerWorkerNudge('carrier_webhook_inbox');
+}
+
+function startCarrierWebhookInboxWorker(pool, _config = {}, { intervalMs = CARRIER_INBOX_DEFAULT_INTERVAL_MS() } = {}) {
+  let stopped = false;
+  let timer;
+  let running;
+  let inFlight = false;
+  const tick = async () => {
+    if (stopped || inFlight) return;
+    inFlight = true;
+    try {
+      for (let i = 0; i < 5 && !stopped; i++) {
+        const res = await processNextCarrierWebhookInboxBatch(pool, { limit: 10 });
+        if (res.claimed === 0 && res.expired === 0) break;
+        if (res.replayed === 0 && res.expired === 0) break;
+      }
+    } catch {
+      console.error('Carrier webhook inbox recovery worker will retry after a database error.');
+    } finally {
+      inFlight = false;
+      if (!stopped) {
+        clearTimeout(timer);
+        timer = setTimeout(run, intervalMs);
+        timer.unref?.();
+      }
+    }
+  };
+  const run = () => { running = tick(); };
+  const unregister = registerWorkerNudge('carrier_webhook_inbox', run);
+  run();
+  return async () => {
+    stopped = true;
+    unregister();
+    clearTimeout(timer);
+    await running;
+  };
 }
 
 async function enqueueUnmatchedCarrierWebhookInTx(client, {
@@ -2337,6 +2599,9 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
   });
   if (txResult?.processed) {
     try { require('./cache').invalidateTags(['orders']); } catch {}
+  }
+  if (txResult?.queued) {
+    try { nudgeCarrierWebhookInboxWorker(); } catch {}
   }
   return txResult;
 }
@@ -2907,6 +3172,10 @@ module.exports = {
   listCodSettlements,
   confirmCarrierPortalStatus,
   handleCarrierWebhook,
+  replayCarrierWebhookInboxPostCommit,
+  processNextCarrierWebhookInboxBatch,
+  startCarrierWebhookInboxWorker,
+  nudgeCarrierWebhookInboxWorker,
   sanitizeWebhookPayload,
   purgeExpiredCarrierWebhookEvents,
   reconcileWaybillAttempt,

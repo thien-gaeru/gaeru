@@ -54,7 +54,8 @@ if (process.env.GAERU_SHUTDOWN_TEST_CHILD) {
     './warranty-email': 'startWarrantyEmailWorker', './care-api': 'startCareEmailWorker',
     './email-marketing': 'startEmailWorker', './abandoned-cart': 'startAbandonedCartWorker',
     './account-retention': 'startRetentionWorker',
-    './momo-reconciliation': 'startMomoReconciliationWorker'
+    './momo-reconciliation': 'startMomoReconciliationWorker',
+    './shipping-management': 'startCarrierWebhookInboxWorker'
   };
   for (const [name, method] of Object.entries(workers)) modules[name] = { [method]: () => () => {} };
   Module._load = function(name, parent, isMain) {

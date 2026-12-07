@@ -15,15 +15,24 @@ function fail(message, status = 400) {
   return Object.assign(new Error(message), { status });
 }
 
+function sanitizeProviderPayload(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw ?? {};
+  // MP-RESTOCK-03: Never accept provider-supplied _reversal keys into provider snapshot.
+  const copy = { ...raw };
+  delete copy._reversal;
+  return copy;
+}
+
 async function recordMarketplaceMovement(client, { eventKey, warehouseId, variant, movementType, delta, quantityBefore, quantityAfter, orderId, reason, actor }) {
-  if (!delta || !variant?.sku) return;
-  await client.query(
+  if (!delta || !variant?.sku) return false;
+  const res = await client.query(
     `INSERT INTO inventory_movements (
        event_key, warehouse_id, variant_id, sku, product_name, variant_name,
        movement_type, delta, quantity_before, quantity_after,
        reference_type, reference_id, reason, actor_id, actor_username
      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'marketplace_order',$11,$12,$13,$14)
-     ON CONFLICT (event_key) DO NOTHING`,
+     ON CONFLICT (event_key) DO NOTHING
+     RETURNING id`,
     [
       eventKey,
       warehouseId,
@@ -41,6 +50,7 @@ async function recordMarketplaceMovement(client, { eventKey, warehouseId, varian
       actor?.username || 'omnichannel_worker'
     ]
   );
+  return res.rows.length > 0;
 }
 
 // -----------------------------------------------------------------------------
@@ -86,14 +96,23 @@ async function ingestMarketplaceOrder(client, { channel, shopId, order, autoDedu
   );
 
   let marketplaceOrder;
-  const previousStatus = existingRes.rows[0]?.status || null;
-  if (!existingRes.rows.length) {
+  const prevRow = existingRes.rows[0] || null;
+  const previousStatus = prevRow?.status || null;
+  const prevHandoverState = prevRow?.handover_state || 'not_handed_over';
+  const prevEverShippedAt = prevRow?.ever_shipped_at || null;
+  const sanitizedProviderPayload = sanitizeProviderPayload(order.rawPayload || order);
+  if (!prevRow) {
+    const initialHandoverState = ['shipped', 'completed'].includes(normStatus)
+      ? 'handed_over'
+      : (['cancelled', 'returned'].includes(normStatus) ? 'unknown' : 'not_handed_over');
+    const initialEverShipped = initialHandoverState === 'handed_over';
     const inserted = await client.query(
       `INSERT INTO marketplace_orders (
          channel, shop_id, external_order_id, order_date, status,
          customer_name, customer_phone, shipping_address, total_amount_vnd,
-         items, stock_deducted, stock_reversed, raw_payload
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, false, $11)
+         items, stock_deducted, stock_reversed, raw_payload,
+         handover_state, ever_shipped_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, false, $11, $12, CASE WHEN $13::boolean THEN now() ELSE NULL END)
        RETURNING *`,
       [
         channel,
@@ -106,12 +125,14 @@ async function ingestMarketplaceOrder(client, { channel, shopId, order, autoDedu
         order.shippingAddress || '',
         order.totalAmountVnd || 0,
         JSON.stringify(order.items || []),
-        JSON.stringify(order.rawPayload || order)
+        JSON.stringify(sanitizedProviderPayload),
+        initialHandoverState,
+        initialEverShipped
       ]
     );
     marketplaceOrder = inserted.rows[0];
   } else {
-    const prev = existingRes.rows[0];
+    const prev = prevRow;
     if (['cancelled', 'returned'].includes(prev.status) && !['cancelled', 'returned'].includes(normStatus)) {
       throw fail(`Đơn hàng sàn đã ở trạng thái kết thúc (${prev.status}), không thể chuyển về ${normStatus}.`, 409);
     }
@@ -121,24 +142,26 @@ async function ingestMarketplaceOrder(client, { channel, shopId, order, autoDedu
     const nextItemsJson = (!prev.stock_deducted && Array.isArray(order.items) && order.items.length > 0)
       ? JSON.stringify(order.items)
       : null;
-    const isReversalMerge = Boolean(order.reversalMeta);
-    const payloadJson = isReversalMerge
-      ? JSON.stringify(order.reversalMeta)
-      : JSON.stringify(order.rawPayload || order);
+    // MP-RESTOCK-02: Monotonic handover lifecycle — once handed_over, NEVER regresses back to not_handed_over.
+    const nextHandoverState = (
+      prevHandoverState === 'handed_over' ||
+      Boolean(prevEverShippedAt) ||
+      ['shipped', 'completed'].includes(prev.status) ||
+      ['shipped', 'completed'].includes(normStatus)
+    )
+      ? 'handed_over'
+      : (prevHandoverState === 'unknown' || prev.status === 'returned' || normStatus === 'returned')
+        ? 'unknown'
+        : 'not_handed_over';
+    // MP-RESTOCK-03: Provider sync ONLY updates raw_payload snapshot; NEVER touches internal reversal_metadata.
     const updated = await client.query(
       `UPDATE marketplace_orders
        SET status = $4, customer_name = COALESCE(NULLIF($5, ''), customer_name),
            total_amount_vnd = CASE WHEN $6 > 0 THEN $6 ELSE total_amount_vnd END,
-           raw_payload = CASE
-             WHEN $9::boolean THEN
-               CASE
-                 WHEN raw_payload IS NULL THEN jsonb_build_object('_reversal', $7::jsonb)
-                 WHEN jsonb_typeof(raw_payload) = 'object' THEN raw_payload || jsonb_build_object('_reversal', $7::jsonb)
-                 ELSE jsonb_build_object('_original', raw_payload, '_reversal', $7::jsonb)
-               END
-             ELSE $7::jsonb
-           END,
+           raw_payload = $7::jsonb,
            items = COALESCE($8::jsonb, items),
+           handover_state = $9,
+           ever_shipped_at = CASE WHEN $9 = 'handed_over' THEN COALESCE(ever_shipped_at, now()) ELSE ever_shipped_at END,
            updated_at = now()
        WHERE channel = $1 AND shop_id = $2 AND external_order_id = $3
        RETURNING *`,
@@ -149,9 +172,9 @@ async function ingestMarketplaceOrder(client, { channel, shopId, order, autoDedu
         normStatus,
         order.customerName || '',
         order.totalAmountVnd || 0,
-        payloadJson,
+        JSON.stringify(sanitizedProviderPayload),
         nextItemsJson,
-        isReversalMerge
+        nextHandoverState
       ]
     );
     marketplaceOrder = updated.rows[0];
@@ -284,13 +307,18 @@ async function ingestMarketplaceOrder(client, { channel, shopId, order, autoDedu
     }
   }
 
-  // Case B (MP-RESTOCK-01): Only auto-release stock for pre-handover cancellations when
-  // auto stock mutation is enabled. Returned / returning / refunded / post-shipment orders
-  // must NEVER auto-restock sellable inventory without warehouse receipt & manual reversal.
+  // Case B (MP-RESTOCK-01 & MP-RESTOCK-02): Only auto-release stock on the FIRST pre-handover
+  // cancellation when durable handover_state === 'not_handed_over' and ever_shipped_at IS NULL.
+  // Repeated CANCELLED syncs (SHIPPED -> CANCELLED -> CANCELLED), returned/refunded orders,
+  // or legacy 'unknown' handover orders MUST NEVER auto-restock without explicit warehouse receipt.
   const canAutoReversePreHandoverCancel = Boolean(
     autoDeductStock &&
     normStatus === 'cancelled' &&
-    !['shipped', 'completed'].includes(previousStatus) &&
+    prevHandoverState === 'not_handed_over' &&
+    !prevEverShippedAt &&
+    marketplaceOrder.handover_state === 'not_handed_over' &&
+    !marketplaceOrder.ever_shipped_at &&
+    !['shipped', 'completed', 'returned', 'cancelled'].includes(previousStatus) &&
     marketplaceOrder.stock_deducted &&
     !marketplaceOrder.stock_reversed
   );
@@ -302,7 +330,13 @@ async function ingestMarketplaceOrder(client, { channel, shopId, order, autoDedu
       externalOrderId: order.externalOrderId,
       statusLabel: normStatus,
       manual: false,
-      reversalMeta: null,
+      reversalMeta: {
+        mode: 'auto_pre_handover_cancel',
+        reversedAt: new Date().toISOString(),
+        reversedBy: actor?.username || 'omnichannel_worker',
+        originalStatus: previousStatus || normStatus,
+        reason: 'marketplace_cancel_before_handover'
+      },
       actor
     });
   }
@@ -320,8 +354,32 @@ async function reverseMarketplaceOrderStock(client, {
   reversalMeta = null,
   actor
 }) {
+  // DB-level atomic idempotency fence: claim stock_reversed = true once under row lock BEFORE mutating stock.
+  const claimMeta = reversalMeta || {
+    mode: manual ? 'manual_reverse_stock' : 'auto_pre_handover_cancel',
+    reversedAt: new Date().toISOString(),
+    reversedBy: actor?.username || 'omnichannel_worker',
+    originalStatus: marketplaceOrder.status || statusLabel,
+    reason: manual ? 'manual_reverse_stock' : 'marketplace_cancel_before_handover'
+  };
+  const claimedRes = await client.query(
+    `UPDATE marketplace_orders
+        SET stock_reversed = true,
+            reversal_metadata = $2::jsonb,
+            updated_at = now()
+      WHERE id = $1
+        AND stock_deducted = true
+        AND stock_reversed = false
+      RETURNING *`,
+    [marketplaceOrder.id, JSON.stringify(claimMeta)]
+  );
+  if (!claimedRes.rows.length) {
+    return marketplaceOrder;
+  }
+  const updatedOrder = claimedRes.rows[0];
+
   const { resolveActiveRestockWarehouse } = require('./inventory');
-  const items = Array.isArray(marketplaceOrder.items) ? marketplaceOrder.items : [];
+  const items = Array.isArray(updatedOrder.items) ? updatedOrder.items : [];
   const reverseItems = [];
   for (const item of items) {
     const variantId = item.variantId || await resolveVariantForSku(client, channel, shopId, item.externalSku);
@@ -349,6 +407,7 @@ async function reverseMarketplaceOrderStock(client, {
       [variantId]
     )).rows[0];
     let reversedInWarehouses = 0;
+    let totalActuallyReversed = 0;
     if (Array.isArray(item.warehouseAllocations) && item.warehouseAllocations.length > 0) {
       const sortedAllocs = [...item.warehouseAllocations]
         .filter(alloc => alloc?.warehouseId && Number(alloc.quantity) > 0)
@@ -361,19 +420,8 @@ async function reverseMarketplaceOrderStock(client, {
         )).rows[0];
         const allocQty = Number(alloc.quantity);
         const qtyBefore = Math.max(0, Number(whRow?.quantity) || 0);
-        await client.query(
-          `INSERT INTO warehouse_stock (warehouse_id, variant_id, quantity, updated_at)
-           VALUES ($1, $2, $3, now())
-           ON CONFLICT (warehouse_id, variant_id) DO UPDATE
-             SET quantity = warehouse_stock.quantity + EXCLUDED.quantity, updated_at = now()`,
-          [target.warehouseId, variantId, allocQty]
-        );
-        reversedInWarehouses += allocQty;
-        if (target.redirected) {
-          redirectedWarehouses.push({ originalWarehouseId: alloc.warehouseId, targetWarehouseId: target.warehouseId, variantId, quantity: allocQty });
-        }
-        if (varLock) {
-          await recordMarketplaceMovement(client, {
+        const insertedMove = varLock
+          ? await recordMarketplaceMovement(client, {
             eventKey: `marketplace-reverse:${channel}:${shopId}:${externalOrderId}:${variantId}:${alloc.warehouseId}${lineSuffix}`,
             warehouseId: target.warehouseId,
             variant: varLock,
@@ -384,7 +432,21 @@ async function reverseMarketplaceOrderStock(client, {
             orderId: externalOrderId,
             reason: `Hoàn tồn đơn sàn ${channel.toUpperCase()} (${statusLabel}) #${externalOrderId}` + (target.redirected ? ' (chuyển về kho đang hoạt động)' : ''),
             actor
-          });
+          })
+          : true;
+        if (insertedMove) {
+          await client.query(
+            `INSERT INTO warehouse_stock (warehouse_id, variant_id, quantity, updated_at)
+             VALUES ($1, $2, $3, now())
+             ON CONFLICT (warehouse_id, variant_id) DO UPDATE
+               SET quantity = warehouse_stock.quantity + EXCLUDED.quantity, updated_at = now()`,
+            [target.warehouseId, variantId, allocQty]
+          );
+          totalActuallyReversed += allocQty;
+        }
+        reversedInWarehouses += allocQty;
+        if (target.redirected) {
+          redirectedWarehouses.push({ originalWarehouseId: alloc.warehouseId, targetWarehouseId: target.warehouseId, variantId, quantity: allocQty });
         }
       }
     }
@@ -406,15 +468,8 @@ async function reverseMarketplaceOrderStock(client, {
         [fallbackTargetId, variantId]
       )).rows[0];
       const qtyBefore = Math.max(0, Number(lockedRem?.quantity) || 0);
-      await client.query(
-        `INSERT INTO warehouse_stock (warehouse_id, variant_id, quantity, updated_at)
-         VALUES ($1, $2, $3, now())
-         ON CONFLICT (warehouse_id, variant_id) DO UPDATE
-           SET quantity = warehouse_stock.quantity + EXCLUDED.quantity, updated_at = now()`,
-        [fallbackTargetId, variantId, remainderForWh]
-      );
-      if (varLock) {
-        await recordMarketplaceMovement(client, {
+      const insertedRem = varLock
+        ? await recordMarketplaceMovement(client, {
           eventKey: `marketplace-reverse:${channel}:${shopId}:${externalOrderId}:${variantId}:${fallbackTargetId}:rem${lineSuffix}`,
           warehouseId: fallbackTargetId,
           variant: varLock,
@@ -425,44 +480,36 @@ async function reverseMarketplaceOrderStock(client, {
           orderId: externalOrderId,
           reason: `Hoàn tồn đơn sàn ${channel.toUpperCase()} (${statusLabel}) #${externalOrderId}`,
           actor
-        });
+        })
+        : true;
+      if (insertedRem) {
+        await client.query(
+          `INSERT INTO warehouse_stock (warehouse_id, variant_id, quantity, updated_at)
+           VALUES ($1, $2, $3, now())
+           ON CONFLICT (warehouse_id, variant_id) DO UPDATE
+             SET quantity = warehouse_stock.quantity + EXCLUDED.quantity, updated_at = now()`,
+          [fallbackTargetId, variantId, remainderForWh]
+        );
+        totalActuallyReversed += remainderForWh;
       }
     }
-    await client.query(
-      `UPDATE product_variants
-       SET stock_quantity = stock_quantity + $2, updated_at = now()
-       WHERE id = $1`,
-      [variantId, qty]
-    );
+    if (totalActuallyReversed > 0) {
+      await client.query(
+        `UPDATE product_variants
+         SET stock_quantity = stock_quantity + $2, updated_at = now()
+         WHERE id = $1`,
+        [variantId, totalActuallyReversed]
+      );
+    }
 
     const eventKey = `marketplace-reverse:${channel}:${shopId}:${externalOrderId}:${variantId}${lineSuffix}`;
     await client.query(
       `INSERT INTO marketplace_sync_events (channel, event_type, external_order_id, event_key, payload, processed)
        VALUES ($1, 'stock_reverse', $2, $3, $4, true)
        ON CONFLICT (event_key) DO NOTHING`,
-      [channel, externalOrderId, eventKey, JSON.stringify({ variantId, quantity: qty, status: statusLabel, manual })]
+      [channel, externalOrderId, eventKey, JSON.stringify({ variantId, quantity: totalActuallyReversed, status: statusLabel, manual })]
     );
   }
-
-  const updatedRes = reversalMeta
-    ? await client.query(
-      `UPDATE marketplace_orders
-       SET stock_reversed = true,
-           raw_payload = CASE
-             WHEN raw_payload IS NULL THEN jsonb_build_object('_reversal', $2::jsonb)
-             WHEN jsonb_typeof(raw_payload) = 'object' THEN raw_payload || jsonb_build_object('_reversal', $2::jsonb)
-             ELSE jsonb_build_object('_original', raw_payload, '_reversal', $2::jsonb)
-           END,
-           updated_at = now()
-       WHERE id = $1
-       RETURNING *`,
-      [marketplaceOrder.id, JSON.stringify(reversalMeta)]
-    )
-    : await client.query(
-      `UPDATE marketplace_orders SET stock_reversed = true, updated_at = now() WHERE id = $1 RETURNING *`,
-      [marketplaceOrder.id]
-    );
-  const updatedOrder = updatedRes.rows[0] || { ...marketplaceOrder, stock_reversed: true };
 
   await appendAudit(client, {
     actor: actor || { username: 'omnichannel_worker', source: 'marketplace' },
@@ -473,9 +520,10 @@ async function reverseMarketplaceOrderStock(client, {
       channel,
       shopId,
       status: updatedOrder.status,
+      handoverState: updatedOrder.handover_state,
       manual,
       itemsCount: items.length,
-      ...(reversalMeta ? { reversalMeta } : {}),
+      reversalMeta: claimMeta,
       ...(redirectedWarehouses.length ? { redirectedWarehouses } : {})
     }
   });

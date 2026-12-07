@@ -1,6 +1,6 @@
 try { require('node:module').enableCompileCache?.(); } catch (_) {}
 if (typeof process.setMaxListeners === 'function') process.setMaxListeners(25);
-let stopOrderEmail;let stopChatFileRetention;let stopTikTokAds;let stopMomoReconciliation;
+let stopOrderEmail;let stopChatFileRetention;let stopTikTokAds;let stopMomoReconciliation;let stopCarrierWebhookInbox;
 require("dotenv").config();
 const path = require("node:path");
 const expressSession = require("express-session");
@@ -185,6 +185,7 @@ async function start() {
     scheduleWorker(() => { stopEmail = require("./email-marketing").startEmailWorker(lowPriorityPool, config); }, 4000);
     scheduleWorker(() => { stopChatFileRetention = require('./shopping-chat-file-retention').startChatFileRetentionWorker(lowPriorityPool); }, 4500);
     scheduleWorker(() => { stopRetention = require("./account-retention").startRetentionWorker(lowPriorityPool); }, 5000);
+    scheduleWorker(() => { stopCarrierWebhookInbox = require('./shipping-management').startCarrierWebhookInboxWorker(lowPriorityPool, config); }, 6200);
     scheduleWorker(() => { stopMomoReconciliation = require('./momo-reconciliation').startMomoReconciliationWorker(lowPriorityPool, config); }, 6500);
     scheduleWorker(() => { require("./shipping-adapters").syncViettelProvinceCatalog().catch(() => {}); }, 5500);
     scheduleWorker(() => {
@@ -402,6 +403,7 @@ async function shutdown() {
   stopCareEmail?.();
   stopOrderEmail?.();
   const momoReconciliationStopped = stopMomoReconciliation?.();
+  const carrierWebhookInboxStopped = stopCarrierWebhookInbox?.();
   try { app?.locals?.failoverSync?.stopBackgroundSync?.(); } catch (_) {}
   try { require('./lib/cache-warmup').stopWarmUpCache?.(); } catch (_) {}
 
@@ -413,12 +415,12 @@ async function shutdown() {
       settleTimer?.unref?.();
     });
     await Promise.race([
-      Promise.allSettled([startTask.catch(() => {}), mediaAuditTask, staticMediaSyncTask, momoReconciliationStopped]),
+      Promise.allSettled([startTask.catch(() => {}), mediaAuditTask, staticMediaSyncTask, momoReconciliationStopped, carrierWebhookInboxStopped]),
       shutdownDeadline
     ]);
     if (typeof clearTimeout !== 'undefined' && settleTimer) clearTimeout(settleTimer);
   } else {
-    await Promise.allSettled([startTask.catch(() => {}), mediaAuditTask, staticMediaSyncTask, momoReconciliationStopped]);
+    await Promise.allSettled([startTask.catch(() => {}), mediaAuditTask, staticMediaSyncTask, momoReconciliationStopped, carrierWebhookInboxStopped]);
   }
   try {
     const { flushPendingVisits } = require('./traffic-tracker');
