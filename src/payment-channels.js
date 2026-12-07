@@ -378,6 +378,18 @@ function verifyGatewayPayload(provider,payload,settings,options={}){
 
 async function reconcilePrepaidOrder(poolOrClient,{provider,orderNumber,amountVnd,successful=true,pending=false,providerTransactionId=null,responseCode=null,providerMeta=null,finance=null,audit=appendAudit,actor=null,evidence='callback'}){
  const run=async client=>{
+  // PAY-LOCK-01: Peek order_id non-locking, then ALWAYS lock orders -> payment_attempts
+  // so reconciliation cannot deadlock against customer/admin cancellation.
+  const peekAttempt=(await client.query(
+   `SELECT p.order_id AS "orderId"
+    FROM payment_attempts p
+    WHERE (p.transaction_ref = $1 OR replace(p.transaction_ref, '-', '') = replace($1, '-', '')) AND p.provider = $2
+    LIMIT 1`,
+   [orderNumber,provider]
+  )).rows[0];
+  if(peekAttempt?.orderId){
+   await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE',[peekAttempt.orderId]);
+  }
   const attemptQuery=await client.query(
    `SELECT p.id, p.amount_vnd AS "amountVnd", p.status AS "attemptStatus",
      o.id AS "orderId", o.order_number AS "orderNumber", o.status AS "orderStatus",
@@ -387,7 +399,7 @@ async function reconcilePrepaidOrder(poolOrClient,{provider,orderNumber,amountVn
      o.return_completed_at AS "returnCompletedAt"
     FROM payment_attempts p JOIN orders o ON o.id = p.order_id
     WHERE (p.transaction_ref = $1 OR replace(p.transaction_ref, '-', '') = replace($1, '-', '')) AND p.provider = $2
-    FOR UPDATE OF p, o`,
+    FOR UPDATE OF o, p`,
    [orderNumber,provider]
   );
   let attempt=attemptQuery.rows[0];

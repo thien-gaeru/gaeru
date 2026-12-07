@@ -500,6 +500,7 @@ async function executeViettelRequest(settings, buildRequestFn, { fetcher = fetch
 
   const isInvalidToken = parsed && (parsed.status === 201 || parsed.status === 203 || (typeof parsed.message === 'string' && /token\s*invalid/i.test(parsed.message)));
   if (isInvalidToken && !secret.startsWith('eyJ')) {
+    let refreshedJwt = null;
     try {
       const loginUrl = 'https://partner.viettelpost.vn/v2/user/LoginVTP';
       const loginRes = await fetcher(loginUrl, {
@@ -512,16 +513,30 @@ async function executeViettelRequest(settings, buildRequestFn, { fetcher = fetch
       if (loginRes.ok) {
         const loginData = await readViettelJson(loginRes);
         if (carrierResponse.succeeded('viettel', loginData) && loginData.data?.token) {
-          const jwtToken = loginData.data.token;
+          refreshedJwt = loginData.data.token;
           const expiresAt = Number(loginData.data.expired) || (Date.now() + 24 * 60 * 60 * 1000);
-          viettelTokenCache.set(secret, { token: jwtToken, expiresAt });
-          const retry = await buildRequestFn(jwtToken);
-          response = retry.response;
-          parsed = retry.parsed;
+          viettelTokenCache.set(secret, { token: refreshedJwt, expiresAt });
         }
       }
-    } catch (_err) {
-      // Preserve original parsed response if login endpoint or mock fetcher does not support LoginVTP
+    } catch (_loginErr) {
+      // LoginVTP failed BEFORE any retry request left GAERU; safe to preserve the original 201/203 response.
+      refreshedJwt = null;
+    }
+
+    // SHIP-RETRY-01: Once a refreshed JWT is obtained and the retry request leaves GAERU, NEVER
+    // swallow network/timeout/5xx errors or fall back to the prior token-rejection response.
+    if (refreshedJwt) {
+      try {
+        const retry = await buildRequestFn(refreshedJwt);
+        response = retry.response;
+        parsed = retry.parsed;
+      } catch (retryErr) {
+        if (!retryErr?.definitiveRejection && !retryErr?.isCarrierRejected) {
+          retryErr.ambiguous = true;
+          retryErr.ambiguousCancelState = true;
+        }
+        throw retryErr;
+      }
     }
   }
 
@@ -593,6 +608,7 @@ const viettelAdapter = {
     );
 
     if (isServiceMismatch) {
+      let fallbackServiceCode = null;
       try {
         const nlpUrl = 'https://partner.viettelpost.vn/v2/order/getPriceAllNlp';
         const { res: nlpRes } = await executeViettelRequest(settings, async (token) => {
@@ -625,7 +641,18 @@ const viettelAdapter = {
         const alternatives = services.filter(s => s && s.MA_DV_CHINH && s.MA_DV_CHINH !== serviceCode);
         const viableService = alternatives.find(s => Number(s.GIA_CUOC) > 0) || alternatives[0] || null;
         if (viableService?.MA_DV_CHINH) {
-          serviceCode = viableService.MA_DV_CHINH;
+          fallbackServiceCode = viableService.MA_DV_CHINH;
+        }
+      } catch (_nlpErr) {
+        // Read-only NLP discovery failed BEFORE any fallback createOrder left GAERU; safe to keep initial 204 rejection.
+        fallbackServiceCode = null;
+      }
+
+      // SHIP-RETRY-01: Once a fallback createOrder leaves GAERU, NEVER catch and revert to the
+      // prior 204 service-mismatch rejection; let ambiguous network/5xx errors propagate as unknown.
+      if (fallbackServiceCode) {
+        serviceCode = fallbackServiceCode;
+        try {
           const retryResult = await executeViettelRequest(settings, async (token) => {
             const resp = await fetcher(url, {
               method: 'POST',
@@ -639,9 +666,12 @@ const viettelAdapter = {
             return { response: resp, parsed: data };
           }, { fetcher });
           res = retryResult.res;
+        } catch (retryErr) {
+          if (!retryErr?.definitiveRejection && !retryErr?.isCarrierRejected) {
+            retryErr.ambiguous = true;
+          }
+          throw retryErr;
         }
-      } catch (_err) {
-        // Giữ nguyên phản hồi lỗi ban đầu của Viettel Post nếu không fallback được
       }
     }
 

@@ -42,7 +42,28 @@ const QUEUES = Object.freeze([
     sql: `SELECT id,status,NULL::integer AS attempts,created_at,NULL::timestamptz AS next_attempt_at,
       created_at AS attempted_at,CASE WHEN status IN ('succeeded','reconciled') THEN updated_at END AS finished_at,
       NULL::timestamptz AS lease_until,NULL::text AS error_code,false AS retry_allowed,
-      status='sending' AND created_at<now()-interval '5 minutes' AS stale FROM carrier_shipment_attempts` }
+      status='sending' AND created_at<now()-interval '5 minutes' AS stale FROM carrier_shipment_attempts` },
+  { id: 'carrier-webhook-inbox', title: 'Webhook vận chuyển chờ ghép vận đơn', href: '#shipping', kind: 'carrier',
+    state: `CASE WHEN status='replayed' THEN 'completed' WHEN status='expired' THEN 'dead' WHEN status='pending' AND lease_until<=now() THEN 'dead' ELSE 'pending' END`,
+    sql: `SELECT id,status,NULL::integer AS attempts,received_at AS created_at,NULL::timestamptz AS next_attempt_at,
+      received_at AS attempted_at,matched_at AS finished_at,
+      expires_at AS lease_until,NULL::text AS error_code,false AS retry_allowed,
+      status='pending' AND received_at<now()-interval '10 minutes' AS stale FROM carrier_webhook_inbox` },
+  { id: 'momo-refund', title: 'Hoàn tiền MoMo chờ đối soát', href: '#orders', kind: 'payment',
+    state: `CASE WHEN status='succeeded' THEN 'completed' WHEN status='failed' THEN 'dead'
+      WHEN status IN ('pending','pending_provider','ambiguous') AND created_at<=now()-interval '72 hours' THEN 'unknown'
+      WHEN status='ambiguous' THEN 'unknown' WHEN status='pending_provider' THEN 'processing' ELSE 'pending' END`,
+    sql: `SELECT id,status,NULL::integer AS attempts,created_at,
+      CASE WHEN status IN ('pending','pending_provider','ambiguous') AND created_at>now()-interval '72 hours'
+        THEN COALESCE(last_checked_at,created_at)+interval '2 minutes' END AS next_attempt_at,
+      last_checked_at AS attempted_at,completed_at AS finished_at,
+      NULL::timestamptz AS lease_until,
+      CASE WHEN status IN ('pending','pending_provider','ambiguous') AND created_at<=now()-interval '72 hours' THEN 'MOMO_REFUND_STALE_72H'
+        WHEN result_code IS NOT NULL AND result_code ~ '^[A-Z0-9_-]{1,40}$' THEN 'MOMO_' || upper(replace(result_code,'-','_'))
+        ELSE NULL END AS error_code,
+      false AS retry_allowed,
+      status IN ('pending','pending_provider','ambiguous') AND created_at<=now()-interval '72 hours' AS stale
+      FROM momo_refunds` }
 ]);
 
 const EMAIL_QUEUE_TABLES = Object.freeze({

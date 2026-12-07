@@ -27,7 +27,7 @@ async function fixture(t, poolOverride) {
 test('operations queues use actual migrated schemas, classify states and paginate without changing jobs', { timeout: 60000 }, async t => {
   const f = await fixture(t);
   const initial = await f.get(''); assert.equal(initial.status, 200); assert.equal(initial.headers.get('cache-control'), 'no-store');
-  const empty = await initial.json(); assert.equal(empty.queues.length, 8); assert.equal(empty.workerHeartbeat, 'not_measured');
+  const empty = await initial.json(); assert.equal(empty.queues.length, 10); assert.equal(empty.workerHeartbeat, 'not_measured');
   assert.ok(empty.queues.every(queue => queue.availability === 'measured' && queue.total === 0));
   await f.pool.query(`INSERT INTO orders(order_number,customer_name,email,phone,address,city,payment_method,subtotal_vnd)
     SELECT 'OPS-'||n,'PRIVATE-CUSTOMER','private@example.test','0912345678','PRIVATE-ADDRESS','Hà Nội','cod',10000 FROM generate_series(1,26) n`);

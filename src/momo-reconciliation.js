@@ -25,7 +25,7 @@ async function reconcileNextMomoPayment(pool, config, options = {}) {
          AND p.next_status_check_at IS NOT NULL AND p.next_status_check_at<=now()
          AND (p.status_check_lease_until IS NULL OR p.status_check_lease_until<now())
        ORDER BY p.next_status_check_at, p.id FOR UPDATE OF p SKIP LOCKED LIMIT 1)
-     RETURNING id, transaction_ref, provider_request_id, amount_vnd`, [token, FINAL_FAILURE_CODES.map(String)]
+     RETURNING id, order_id, transaction_ref, provider_request_id, amount_vnd`, [token, FINAL_FAILURE_CODES.map(String)]
   )).rows[0];
   if (!attempt) return { checked: false };
 
@@ -47,6 +47,10 @@ async function reconcileNextMomoPayment(pool, config, options = {}) {
       await client.query("SELECT pg_advisory_xact_lock(hashtext('gaeru:payment-config:momo'))");
       const current = await readChannelRecord(client, config, 'momo');
       if (!sameMerchant(current.data, record.data)) throw Object.assign(new Error('MoMo configuration changed'), { code: 'PAYMENT_CONFIGURATION_CHANGED' });
+      // PAY-LOCK-01: Canonical lock order ALWAYS orders -> payment_attempts (matching order cancellation)
+      if (attempt.order_id) {
+        await client.query('SELECT id FROM orders WHERE id=$1 FOR UPDATE', [attempt.order_id]);
+      }
       const claim = (await client.query('SELECT status, response_code, expires_at FROM payment_attempts WHERE id=$1 AND status_check_token=$2 FOR UPDATE', [attempt.id, token])).rows[0];
       if (!claim) return null;
       let settled = null;

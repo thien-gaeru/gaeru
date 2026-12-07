@@ -422,27 +422,34 @@ async function createWaybill(pool, config, { orderId, carrierId, autoShip = fals
       }
     });
 
+    // SHIP-INBOX-01: Replay any authenticated webhooks that arrived while waybill creation was in flight
+    const replayed = await replayPendingCarrierWebhookInboxInTx(client, shipment.id, {
+      actor: { username: 'carrier_webhook', source: 'webhook_inbox' }
+    });
+    const finalShipment = replayed.shipment || shipment;
+
     return {
       success: true,
       existing: false,
-      message: `Đã tạo vận đơn ${CARRIER_NAMES[targetCarrierId]} thành công: ${shipment.tracking_number}`,
+      replayedWebhookCount: replayed.replayedCount,
+      message: `Đã tạo vận đơn ${CARRIER_NAMES[targetCarrierId]} thành công: ${finalShipment.tracking_number}`,
       shipment: {
-        id: shipment.id,
-        orderId: shipment.order_id,
-        carrierId: shipment.carrier_id,
-        carrierName: CARRIER_NAMES[shipment.carrier_id] || shipment.carrier_id,
-        trackingNumber: shipment.tracking_number,
-        carrierOrderId: shipment.carrier_order_id,
-        status: shipment.status,
-        shippingFeeVnd: shipment.shipping_fee_vnd,
-        codAmountVnd: shipment.cod_amount_vnd,
-        labelUrl: shipment.label_url,
-        createdAt: shipment.created_at
+        id: finalShipment.id,
+        orderId: finalShipment.order_id,
+        carrierId: finalShipment.carrier_id,
+        carrierName: CARRIER_NAMES[finalShipment.carrier_id] || finalShipment.carrier_id,
+        trackingNumber: finalShipment.tracking_number,
+        carrierOrderId: finalShipment.carrier_order_id,
+        status: finalShipment.status,
+        shippingFeeVnd: finalShipment.shipping_fee_vnd,
+        codAmountVnd: finalShipment.cod_amount_vnd,
+        labelUrl: finalShipment.label_url,
+        createdAt: finalShipment.created_at
       }
     };
     });
   } catch (error) {
-    if (!providerAcknowledged && (error.isCarrierRejected || error.status === 400 || error.status === 409)) {
+    if (!providerAcknowledged && !error.ambiguous && !error.ambiguousCancelState && (error.isCarrierRejected || error.status === 400 || error.status === 409)) {
       await pool.query(
         "UPDATE carrier_shipment_attempts SET status='failed',result=$2,updated_at=now() WHERE id=$1 AND status='sending'",
         [attemptId, error.message || 'Hãng vận chuyển từ chối tạo đơn']
@@ -1770,6 +1777,320 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
   });
 }
 
+async function applyCarrierWebhookToLockedShipmentInTx(client, shipment, {
+  carrierId,
+  rawStatus,
+  normalizedStatus,
+  providerEventId = null,
+  incomingEventTime = null,
+  eventTimeMalformed = false,
+  incomingDeliveryTime = null,
+  webhookDesc = '',
+  sanitizedPayload = {},
+  actor
+}) {
+  const deliveryFpPart = incomingDeliveryTime ? `\0del:${incomingDeliveryTime.toISOString()}` : '';
+  const fingerprintSource = providerEventId
+    ? `${carrierId}\0id\0${String(providerEventId).trim()}`
+    : `${carrierId}\0${shipment.tracking_number}\0${String(rawStatus)}\0${incomingEventTime ? incomingEventTime.toISOString() : ''}${deliveryFpPart}\0${String(webhookDesc || '').trim()}`;
+  const eventFingerprint = crypto.createHash('sha256').update(fingerprintSource).digest('hex');
+
+  const webhookDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
+    normalizedStatus,
+    trackingNumber: shipment.tracking_number,
+    eventTime: incomingDeliveryTime,
+    sourceVerified: Boolean(incomingDeliveryTime),
+    source: 'carrier_event'
+  });
+
+  let transitionCheck = canAdvanceCarrierStatus(
+    shipment.status,
+    normalizedStatus,
+    shipment.provider_event_time,
+    incomingEventTime,
+    { eventTimeMalformed }
+  );
+  if (
+    transitionCheck.allowed &&
+    shipment.status === normalizedStatus &&
+    String(shipment.carrier_status_raw || '') === String(rawStatus) &&
+    (!incomingEventTime || (shipment.provider_event_time && incomingEventTime.getTime() <= new Date(shipment.provider_event_time).getTime()))
+  ) {
+    transitionCheck = { allowed: false, reason: 'same_status_replay' };
+  }
+
+  const isEvidenceUpgradeOnly = !transitionCheck.allowed
+    && shipment.status === 'delivered'
+    && normalizedStatus === 'delivered'
+    && Boolean(webhookDeliveryEvidence)
+    && (canUpgradeDeliveryEvidence(shipment) || canUpgradeDeliveryEvidence({ delivered_at: shipment.orderDeliveredAt, delivered_at_source: shipment.orderDeliveredAtSource }));
+
+  const eventInsert = await client.query(
+    `INSERT INTO carrier_webhook_events (
+       carrier_id, tracking_number, event_fingerprint, provider_event_id,
+       provider_event_time, normalized_status, raw_status, raw_payload, applied
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+     ON CONFLICT (carrier_id, tracking_number, event_fingerprint) DO NOTHING
+     RETURNING id`,
+    [
+      carrierId,
+      shipment.tracking_number,
+      eventFingerprint,
+      providerEventId ? String(providerEventId) : null,
+      incomingEventTime ? incomingEventTime.toISOString() : null,
+      normalizedStatus,
+      String(rawStatus),
+      JSON.stringify(sanitizedPayload),
+      Boolean(transitionCheck.allowed || isEvidenceUpgradeOnly)
+    ]
+  );
+
+  if (!eventInsert.rows.length) {
+    return {
+      success: true,
+      processed: false,
+      duplicate: true,
+      normalizedStatus: shipment.status,
+      reason: 'Sự kiện webhook trùng lặp đã được xử lý trước đó.'
+    };
+  }
+
+  if (isEvidenceUpgradeOnly) {
+    const upgradeHistory = Array.isArray(shipment.tracking_history) ? [...shipment.tracking_history] : [];
+    upgradeHistory.push({
+      providerEventAt: incomingEventTime ? incomingEventTime.toISOString() : null,
+      deliveredAt: webhookDeliveryEvidence.deliveredAt,
+      observedAt: new Date().toISOString(),
+      timestamp: incomingEventTime ? incomingEventTime.toISOString() : webhookDeliveryEvidence.deliveredAt,
+      status: 'delivered',
+      rawStatus: String(rawStatus),
+      description: webhookDesc || `Bổ sung thời điểm giao từ Webhook ${CARRIER_NAMES[carrierId] || carrierId}`
+    });
+    await upgradeDeliveryEvidenceInTx(client, shipment, webhookDeliveryEvidence, {
+      actor,
+      via: 'carrier_webhook',
+      history: upgradeHistory,
+      eventTime: incomingEventTime ? incomingEventTime.toISOString() : null
+    });
+    return {
+      success: true,
+      processed: true,
+      evidenceUpgraded: true,
+      normalizedStatus: 'delivered',
+      orderStatus: shipment.orderStatus,
+      deliveredAt: webhookDeliveryEvidence.deliveredAt,
+      deliveredAtSource: webhookDeliveryEvidence.source
+    };
+  }
+
+  if (!transitionCheck.allowed) {
+    return {
+      success: true,
+      processed: false,
+      normalizedStatus: shipment.status,
+      reason: `Bỏ qua sự kiện webhook cũ hoặc không hợp lệ (${transitionCheck.reason}).`
+    };
+  }
+
+  const history = Array.isArray(shipment.tracking_history) ? [...shipment.tracking_history] : [];
+  const observedNowIso = new Date().toISOString();
+  history.push({
+    providerEventAt: incomingEventTime ? incomingEventTime.toISOString() : null,
+    ...(webhookDeliveryEvidence ? { deliveredAt: webhookDeliveryEvidence.deliveredAt } : {}),
+    observedAt: observedNowIso,
+    timestamp: incomingEventTime ? incomingEventTime.toISOString() : (webhookDeliveryEvidence ? webhookDeliveryEvidence.deliveredAt : null),
+    status: normalizedStatus,
+    rawStatus: String(rawStatus),
+    description: webhookDesc || `Cập nhật từ Webhook ${CARRIER_NAMES[carrierId] || carrierId}`
+  });
+
+  const webhookDeliverySource = normalizedStatus === 'delivered'
+    ? (webhookDeliveryEvidence ? 'carrier_event' : 'sync_fallback')
+    : null;
+
+  await client.query(
+    `UPDATE carrier_shipments
+     SET status = $2,
+         status_version = status_version + 1,
+         cod_settlement_status = CASE WHEN $2 = 'returned' AND cod_settlement_status <> 'settled' THEN 'not_applicable' ELSE cod_settlement_status END,
+         provider_event_time = CASE
+           WHEN $6::timestamptz IS NOT NULL THEN GREATEST(COALESCE(provider_event_time, $6::timestamptz), $6::timestamptz)
+           ELSE provider_event_time
+         END,
+         delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, $7::timestamptz) ELSE delivered_at END,
+         delivered_at_source = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at_source, $8) ELSE delivered_at_source END,
+         carrier_status_raw = $3,
+         carrier_status_desc = $4,
+         tracking_history = $5,
+         last_synced_at = now(),
+         updated_at = now()
+     WHERE id = $1`,
+    [
+      shipment.id,
+      normalizedStatus,
+      String(rawStatus),
+      webhookDesc || '',
+      JSON.stringify(history),
+      incomingEventTime ? incomingEventTime.toISOString() : null,
+      webhookDeliveryEvidence?.deliveredAt || null,
+      webhookDeliverySource
+    ]
+  );
+
+  const nextCodSettlementStatus = (normalizedStatus === 'returned' && shipment.cod_settlement_status !== 'settled')
+    ? 'not_applicable'
+    : shipment.cod_settlement_status;
+  const updatedOrderStatus = await applyCarrierDeliveryTransition(client, shipment, normalizedStatus, actor, webhookDeliveryEvidence);
+
+  await appendAudit(client, {
+    actor,
+    action: 'shipping.webhook.receive',
+    entityType: 'order',
+    entityId: shipment.order_id,
+    metadata: {
+      carrierId,
+      trackingNumber: shipment.tracking_number,
+      rawStatus: String(rawStatus),
+      normalizedStatus,
+      orderStatus: updatedOrderStatus,
+      codSettlementStatus: nextCodSettlementStatus
+    }
+  });
+
+  return {
+    success: true,
+    processed: true,
+    normalizedStatus,
+    orderStatus: updatedOrderStatus,
+    codSettlementStatus: nextCodSettlementStatus
+  };
+}
+
+async function loadLockedShipmentWithOrder(client, shipmentId) {
+  return (await client.query(
+    `SELECT s.*, o.order_number AS "orderNumber", o.total_vnd AS "orderTotalVnd",
+            o.customer_id AS "orderCustomerId", o.return_completed_at AS "orderReturnCompletedAt",
+            o.payment_method AS "orderPaymentMethod", o.payment_status AS "orderPaymentStatus", o.status AS "orderStatus",
+            o.delivered_at AS "orderDeliveredAt", o.delivered_at_source AS "orderDeliveredAtSource"
+     FROM carrier_shipments s
+     JOIN orders o ON o.id = s.order_id
+     WHERE s.id = $1
+     FOR UPDATE OF s, o`,
+    [shipmentId]
+  )).rows[0] || null;
+}
+
+async function replayPendingCarrierWebhookInboxInTx(client, shipmentId, { actor } = {}) {
+  const initialShipment = await loadLockedShipmentWithOrder(client, shipmentId);
+  if (!initialShipment) return { replayedCount: 0, shipment: null };
+
+  await client.query('SAVEPOINT sp_carrier_webhook_inbox_replay');
+  let pendingRows = [];
+  try {
+    pendingRows = (await client.query(
+      `SELECT *
+       FROM carrier_webhook_inbox
+       WHERE carrier_id = $1
+         AND status = 'pending'
+         AND expires_at > now()
+         AND (
+           ($2::text <> '' AND tracking_number = $2)
+           OR ($3::text <> '' AND carrier_order_id = $3)
+         )
+       ORDER BY COALESCE(provider_event_time, received_at) ASC, received_at ASC, id ASC
+       FOR UPDATE SKIP LOCKED`,
+      [initialShipment.carrier_id, String(initialShipment.tracking_number || '').trim(), String(initialShipment.carrier_order_id || '').trim()]
+    )).rows;
+    await client.query('RELEASE SAVEPOINT sp_carrier_webhook_inbox_replay');
+  } catch (err) {
+    await client.query('ROLLBACK TO SAVEPOINT sp_carrier_webhook_inbox_replay').catch(() => {});
+    if (err?.code === '42P01') return { replayedCount: 0, shipment: initialShipment };
+    throw err;
+  }
+
+  let replayedCount = 0;
+  let latestShipment = initialShipment;
+  for (const item of pendingRows) {
+    latestShipment = await loadLockedShipmentWithOrder(client, shipmentId);
+    if (!latestShipment) break;
+    await applyCarrierWebhookToLockedShipmentInTx(client, latestShipment, {
+      carrierId: item.carrier_id,
+      rawStatus: item.raw_status,
+      normalizedStatus: item.normalized_status,
+      providerEventId: item.provider_event_id,
+      incomingEventTime: item.provider_event_time ? new Date(item.provider_event_time) : null,
+      eventTimeMalformed: Boolean(item.event_time_malformed),
+      incomingDeliveryTime: item.delivery_event_time ? new Date(item.delivery_event_time) : null,
+      webhookDesc: item.description || '',
+      sanitizedPayload: item.raw_payload || {},
+      actor: actor || { username: 'carrier_webhook', source: 'webhook_inbox' }
+    });
+    await client.query(
+      `UPDATE carrier_webhook_inbox
+       SET status = 'replayed', matched_shipment_id = $2, matched_at = now()
+       WHERE id = $1`,
+      [item.id, shipmentId]
+    );
+    replayedCount++;
+  }
+  latestShipment = await loadLockedShipmentWithOrder(client, shipmentId);
+  return { replayedCount, shipment: latestShipment || initialShipment };
+}
+
+async function enqueueUnmatchedCarrierWebhookInTx(client, {
+  carrierId,
+  trackingNumber,
+  carrierOrderId,
+  providerEventId,
+  incomingEventTime,
+  eventTimeMalformed,
+  incomingDeliveryTime,
+  normalizedStatus,
+  rawStatus,
+  webhookDesc,
+  sanitizedPayload
+}) {
+  const deliveryFpPart = incomingDeliveryTime ? `\0del:${incomingDeliveryTime.toISOString()}` : '';
+  const keyRef = trackingNumber || carrierOrderId;
+  const fingerprintSource = providerEventId
+    ? `${carrierId}\0id\0${String(providerEventId).trim()}`
+    : `${carrierId}\0${keyRef}\0${String(rawStatus)}\0${incomingEventTime ? incomingEventTime.toISOString() : ''}${deliveryFpPart}\0${String(webhookDesc || '').trim()}`;
+  const eventFingerprint = crypto.createHash('sha256').update(fingerprintSource).digest('hex');
+
+  const inserted = await client.query(
+    `INSERT INTO carrier_webhook_inbox (
+       carrier_id, tracking_number, carrier_order_id, event_fingerprint,
+       provider_event_id, provider_event_time, delivery_event_time, event_time_malformed,
+       normalized_status, raw_status, description, raw_payload
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+     ON CONFLICT (carrier_id, event_fingerprint) DO NOTHING
+     RETURNING id`,
+    [
+      carrierId,
+      trackingNumber,
+      carrierOrderId,
+      eventFingerprint,
+      providerEventId ? String(providerEventId) : null,
+      incomingEventTime ? incomingEventTime.toISOString() : null,
+      incomingDeliveryTime ? incomingDeliveryTime.toISOString() : null,
+      Boolean(eventTimeMalformed),
+      normalizedStatus,
+      String(rawStatus),
+      String(webhookDesc || '').slice(0, 500),
+      JSON.stringify(sanitizedPayload || {})
+    ]
+  );
+
+  return {
+    success: true,
+    processed: false,
+    queued: true,
+    duplicate: inserted.rows.length === 0,
+    inboxId: inserted.rows[0]?.id || null,
+    reason: 'Vận đơn chưa hoàn tất lưu trong hệ thống GAERU; sự kiện webhook đã xác thực được lưu hàng đợi chờ ghép.'
+  };
+}
+
 async function handleCarrierWebhook(pool, config, carrierId, payload, { headers = {}, rawBody = null, actor = { username: 'carrier_webhook', source: 'webhook' } } = {}) {
   getAdapter(carrierId);
   // Never accept public delivery/payment changes without a configured credential.
@@ -1897,7 +2218,19 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
       [carrierId, trimTracking, trimCarrierOrderId]
     );
     if (!orderPeek.rows.length) {
-      return { success: true, processed: false, reason: 'Vận đơn chưa tồn tại trong hệ thống GAERU.' };
+      return enqueueUnmatchedCarrierWebhookInTx(client, {
+        carrierId,
+        trackingNumber: trimTracking,
+        carrierOrderId: trimCarrierOrderId,
+        providerEventId,
+        incomingEventTime,
+        eventTimeMalformed,
+        incomingDeliveryTime,
+        normalizedStatus,
+        rawStatus,
+        webhookDesc,
+        sanitizedPayload
+      });
     }
     await client.query('SELECT id FROM orders WHERE id = $1 FOR UPDATE', [orderPeek.rows[0].order_id]);
 
@@ -1917,185 +2250,34 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     );
 
     if (!result.rows.length) {
-      return { success: true, processed: false, reason: 'Vận đơn chưa tồn tại trong hệ thống GAERU.' };
+      return enqueueUnmatchedCarrierWebhookInTx(client, {
+        carrierId,
+        trackingNumber: trimTracking,
+        carrierOrderId: trimCarrierOrderId,
+        providerEventId,
+        incomingEventTime,
+        eventTimeMalformed,
+        incomingDeliveryTime,
+        normalizedStatus,
+        rawStatus,
+        webhookDesc,
+        sanitizedPayload
+      });
     }
 
     const shipment = result.rows[0];
-    const deliveryFpPart = incomingDeliveryTime ? `\0del:${incomingDeliveryTime.toISOString()}` : '';
-    const fingerprintSource = providerEventId
-      ? `${carrierId}\0id\0${String(providerEventId).trim()}`
-      : `${carrierId}\0${shipment.tracking_number}\0${String(rawStatus)}\0${incomingEventTime ? incomingEventTime.toISOString() : ''}${deliveryFpPart}\0${String(webhookDesc || '').trim()}`;
-    const eventFingerprint = crypto.createHash('sha256').update(fingerprintSource).digest('hex');
-
-    const webhookDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
+    return applyCarrierWebhookToLockedShipmentInTx(client, shipment, {
+      carrierId,
+      rawStatus,
       normalizedStatus,
-      trackingNumber: shipment.tracking_number,
-      eventTime: incomingDeliveryTime,
-      sourceVerified: Boolean(incomingDeliveryTime),
-      source: 'carrier_event'
-    });
-
-    let transitionCheck = canAdvanceCarrierStatus(
-      shipment.status,
-      normalizedStatus,
-      shipment.provider_event_time,
+      providerEventId,
       incomingEventTime,
-      { eventTimeMalformed }
-    );
-    if (
-      transitionCheck.allowed &&
-      shipment.status === normalizedStatus &&
-      String(shipment.carrier_status_raw || '') === String(rawStatus) &&
-      (!incomingEventTime || (shipment.provider_event_time && incomingEventTime.getTime() <= new Date(shipment.provider_event_time).getTime()))
-    ) {
-      transitionCheck = { allowed: false, reason: 'same_status_replay' };
-    }
-
-    const isEvidenceUpgradeOnly = !transitionCheck.allowed
-      && shipment.status === 'delivered'
-      && normalizedStatus === 'delivered'
-      && Boolean(webhookDeliveryEvidence)
-      && (canUpgradeDeliveryEvidence(shipment) || canUpgradeDeliveryEvidence({ delivered_at: shipment.orderDeliveredAt, delivered_at_source: shipment.orderDeliveredAtSource }));
-
-    const eventInsert = await client.query(
-      `INSERT INTO carrier_webhook_events (
-         carrier_id, tracking_number, event_fingerprint, provider_event_id,
-         provider_event_time, normalized_status, raw_status, raw_payload, applied
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-       ON CONFLICT (carrier_id, tracking_number, event_fingerprint) DO NOTHING
-       RETURNING id`,
-      [
-        carrierId,
-        shipment.tracking_number,
-        eventFingerprint,
-        providerEventId ? String(providerEventId) : null,
-        incomingEventTime ? incomingEventTime.toISOString() : null,
-        normalizedStatus,
-        String(rawStatus),
-        JSON.stringify(sanitizedPayload),
-        Boolean(transitionCheck.allowed || isEvidenceUpgradeOnly)
-      ]
-    );
-
-    if (!eventInsert.rows.length) {
-      return {
-        success: true,
-        processed: false,
-        duplicate: true,
-        normalizedStatus: shipment.status,
-        reason: 'Sự kiện webhook trùng lặp đã được xử lý trước đó.'
-      };
-    }
-
-    if (isEvidenceUpgradeOnly) {
-      const upgradeHistory = Array.isArray(shipment.tracking_history) ? [...shipment.tracking_history] : [];
-      upgradeHistory.push({
-        providerEventAt: incomingEventTime ? incomingEventTime.toISOString() : null,
-        deliveredAt: webhookDeliveryEvidence.deliveredAt,
-        observedAt: new Date().toISOString(),
-        timestamp: incomingEventTime ? incomingEventTime.toISOString() : webhookDeliveryEvidence.deliveredAt,
-        status: 'delivered',
-        rawStatus: String(rawStatus),
-        description: webhookDesc || `Bổ sung thời điểm giao từ Webhook ${CARRIER_NAMES[carrierId] || carrierId}`
-      });
-      await upgradeDeliveryEvidenceInTx(client, shipment, webhookDeliveryEvidence, {
-        actor,
-        via: 'carrier_webhook',
-        history: upgradeHistory,
-        eventTime: incomingEventTime ? incomingEventTime.toISOString() : null
-      });
-      return {
-        success: true,
-        processed: true,
-        evidenceUpgraded: true,
-        normalizedStatus: 'delivered',
-        orderStatus: shipment.orderStatus,
-        deliveredAt: webhookDeliveryEvidence.deliveredAt,
-        deliveredAtSource: webhookDeliveryEvidence.source
-      };
-    }
-
-    if (!transitionCheck.allowed) {
-      return {
-        success: true,
-        processed: false,
-        normalizedStatus: shipment.status,
-        reason: `Bỏ qua sự kiện webhook cũ hoặc không hợp lệ (${transitionCheck.reason}).`
-      };
-    }
-
-    const history = Array.isArray(shipment.tracking_history) ? [...shipment.tracking_history] : [];
-    const observedNowIso = new Date().toISOString();
-    history.push({
-      providerEventAt: incomingEventTime ? incomingEventTime.toISOString() : null,
-      ...(webhookDeliveryEvidence ? { deliveredAt: webhookDeliveryEvidence.deliveredAt } : {}),
-      observedAt: observedNowIso,
-      timestamp: incomingEventTime ? incomingEventTime.toISOString() : (webhookDeliveryEvidence ? webhookDeliveryEvidence.deliveredAt : null),
-      status: normalizedStatus,
-      rawStatus: String(rawStatus),
-      description: webhookDesc || `Cập nhật từ Webhook ${CARRIER_NAMES[carrierId] || carrierId}`
+      eventTimeMalformed,
+      incomingDeliveryTime,
+      webhookDesc,
+      sanitizedPayload,
+      actor
     });
-
-    const webhookDeliverySource = normalizedStatus === 'delivered'
-      ? (webhookDeliveryEvidence ? 'carrier_event' : 'sync_fallback')
-      : null;
-
-    await client.query(
-      `UPDATE carrier_shipments
-       SET status = $2,
-           status_version = status_version + 1,
-           cod_settlement_status = CASE WHEN $2 = 'returned' AND cod_settlement_status <> 'settled' THEN 'not_applicable' ELSE cod_settlement_status END,
-           provider_event_time = CASE
-             WHEN $6::timestamptz IS NOT NULL THEN GREATEST(COALESCE(provider_event_time, $6::timestamptz), $6::timestamptz)
-             ELSE provider_event_time
-           END,
-           delivered_at = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at, $7::timestamptz) ELSE delivered_at END,
-           delivered_at_source = CASE WHEN $2 = 'delivered' THEN COALESCE(delivered_at_source, $8) ELSE delivered_at_source END,
-           carrier_status_raw = $3,
-           carrier_status_desc = $4,
-           tracking_history = $5,
-           last_synced_at = now(),
-           updated_at = now()
-       WHERE id = $1`,
-      [
-        shipment.id,
-        normalizedStatus,
-        String(rawStatus),
-        webhookDesc || '',
-        JSON.stringify(history),
-        incomingEventTime ? incomingEventTime.toISOString() : null,
-        webhookDeliveryEvidence?.deliveredAt || null,
-        webhookDeliverySource
-      ]
-    );
-
-    const nextCodSettlementStatus = (normalizedStatus === 'returned' && shipment.cod_settlement_status !== 'settled')
-      ? 'not_applicable'
-      : shipment.cod_settlement_status;
-    const updatedOrderStatus = await applyCarrierDeliveryTransition(client, shipment, normalizedStatus, actor, webhookDeliveryEvidence);
-
-    await appendAudit(client, {
-      actor,
-      action: 'shipping.webhook.receive',
-      entityType: 'order',
-      entityId: shipment.order_id,
-      metadata: {
-        carrierId,
-        trackingNumber: shipment.tracking_number,
-        rawStatus: String(rawStatus),
-        normalizedStatus,
-        orderStatus: updatedOrderStatus,
-        codSettlementStatus: nextCodSettlementStatus
-      }
-    });
-
-    return {
-      success: true,
-      processed: true,
-      normalizedStatus,
-      orderStatus: updatedOrderStatus,
-      codSettlementStatus: nextCodSettlementStatus
-    };
   });
   if (txResult?.processed) {
     try { require('./cache').invalidateTags(['orders']); } catch {}

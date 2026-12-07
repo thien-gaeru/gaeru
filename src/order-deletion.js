@@ -73,6 +73,29 @@ async function deleteOrderPermanently(client, orderId, { actor = { username: 'sy
     }
   }
 
+  // DELETE-CARRIER-01: Unresolved waybill attempts, active carrier shipments, and unsettled COD
+  // must block hard deletion for ALL roles (including owner) so carrier reconciliation proof is never lost.
+  const unresolvedShipment = await client.query(`SELECT a.id FROM carrier_shipment_attempts a WHERE a.order_id=$1 AND (
+    a.status IN ('sending','unknown') OR (a.status='succeeded' AND NOT EXISTS (
+      SELECT 1 FROM carrier_shipments s WHERE s.order_id=a.order_id AND s.carrier_id=a.carrier_id AND (
+        s.tracking_number=NULLIF(a.provider_result->>'trackingNumber','') OR s.carrier_order_id=NULLIF(a.provider_result->>'carrierOrderId','')
+      )
+    ))) LIMIT 1`, [order.id]);
+  if (unresolvedShipment.rows.length) {
+    throw Object.assign(new Error('Yêu cầu tạo vận đơn đang xử lý hoặc chưa đối soát đầy đủ với mã hãng. Giữ đơn và bằng chứng vận chuyển để đối soát trước khi xóa.'), { status: 409 });
+  }
+  const activeShipment = await client.query(
+    `SELECT id FROM carrier_shipments
+     WHERE order_id=$1 AND (
+       status IN ('created','picking','delivering','return_requested','returning','cancel_requested','cancel_reconciliation_required')
+       OR (status = 'delivered' AND cod_amount_vnd > 0 AND cod_settlement_status <> 'settled')
+     ) LIMIT 1`,
+    [order.id]
+  );
+  if (activeShipment.rows.length) {
+    throw Object.assign(new Error('Đơn còn vận đơn đang hoạt động hoặc tiền thu hộ COD tại hãng chưa đối soát. Hủy vận đơn hoặc hoàn tất đối soát trước khi xóa lịch sử đơn.'), { status: 409 });
+  }
+
   const strictFiscalImmutability = Boolean(
     enforceFiscalImmutability ||
     process.env.GAERU_ENFORCE_FISCAL_IMMUTABILITY === 'true' ||
@@ -105,27 +128,10 @@ async function deleteOrderPermanently(client, orderId, { actor = { username: 'sy
         );
       }
     }
-    // Quản trị tối cao có quyền xóa vĩnh viễn đơn hàng (chỉ bật trigger bypass khi vượt qua chốt bảo vệ sổ kế toán)
+    // Quản trị tối cao có quyền xóa vĩnh viễn đơn hàng (chỉ bật trigger bypass khi vượt qua chốt bảo vệ vận đơn & sổ kế toán)
     await client.query("SET LOCAL gaeru.allow_owner_order_purge = 'on'");
   } else {
     // Nhân viên được phân quyền: Giữ nguyên 100% các điều kiện hạn chế và chốt chặn an toàn
-    const unresolvedShipment = await client.query(`SELECT a.id FROM carrier_shipment_attempts a WHERE a.order_id=$1 AND (
-      a.status IN ('sending','unknown') OR (a.status='succeeded' AND NOT EXISTS (
-        SELECT 1 FROM carrier_shipments s WHERE s.order_id=a.order_id AND s.carrier_id=a.carrier_id AND (
-          s.tracking_number=NULLIF(a.provider_result->>'trackingNumber','') OR s.carrier_order_id=NULLIF(a.provider_result->>'carrierOrderId','')
-        )
-      ))) LIMIT 1`, [order.id]);
-    if (unresolvedShipment.rows.length) throw Object.assign(new Error('Yêu cầu tạo vận đơn đang xử lý hoặc chưa đối soát đầy đủ với mã hãng. Giữ đơn và bằng chứng vận chuyển để đối soát trước khi xóa.'), { status: 409 });
-    const activeShipment = await client.query(
-      `SELECT id FROM carrier_shipments
-       WHERE order_id=$1 AND (
-         status IN ('created','picking','delivering','return_requested','returning','cancel_requested','cancel_reconciliation_required')
-         OR (status = 'delivered' AND cod_amount_vnd > 0 AND cod_settlement_status <> 'settled')
-       ) LIMIT 1`,
-      [order.id]
-    );
-    if (activeShipment.rows.length) throw Object.assign(new Error('Đơn còn vận đơn đang hoạt động hoặc tiền thu hộ COD tại hãng chưa đối soát. Hủy vận đơn hoặc hoàn tất đối soát trước khi xóa lịch sử đơn.'), { status: 409 });
-
     // 1b. Check for issued MISA e-invoices (Nghị định 123/2020/NĐ-CP)
     const issuedInvoice = await client.query(
       "SELECT id, invoice_number, invoice_series FROM misa_einvoices WHERE order_id = $1 AND status = 'issued' LIMIT 1",

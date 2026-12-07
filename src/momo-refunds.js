@@ -803,6 +803,27 @@ async function reconcileNextMomoRefund(pool, config, options = {}) {
   }
 }
 
+async function listStaleUnsettledMomoRefunds(pool, { staleHours = 72, limit = 100 } = {}) {
+  const safeHours = Math.max(1, Math.min(24 * 365, Math.floor(Number(staleHours) || 72)));
+  const safeLimit = Math.max(1, Math.min(500, Math.floor(Number(limit) || 100)));
+  const rows = (await pool.query(
+    `SELECT r.*,
+            ROUND(EXTRACT(EPOCH FROM (now() - r.created_at)) / 3600.0, 1) AS age_hours
+     FROM momo_refunds r
+     WHERE r.status IN ('pending', 'pending_provider', 'ambiguous')
+       AND r.created_at <= now() - ($1::int * interval '1 hour')
+     ORDER BY r.created_at ASC
+     LIMIT $2`,
+    [safeHours, safeLimit]
+  )).rows;
+  return rows.map((row) => ({
+    ...formatRefundRow(row),
+    ageHours: Number(row.age_hours || 0),
+    manualReconciliationRequired: true,
+    loyaltyHoldActive: true
+  }));
+}
+
 module.exports = {
   UNSETTLED_MOMO_REFUND_STATUSES,
   calculateRefundLedger,
@@ -811,6 +832,7 @@ module.exports = {
   initiateMomoRefund,
   queryMomoRefundStatus,
   listMomoRefunds,
+  listStaleUnsettledMomoRefunds,
   reconcileNextMomoRefund,
   generateRefundOrderId
 };

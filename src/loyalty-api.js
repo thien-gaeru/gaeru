@@ -561,7 +561,8 @@ async function previewEarnClawbackBatch(client, items = []) {
         if (list) list.push(er);
         else expiresByCust.set(er.customer_id, [er]);
       }
-      const twelveMonthsAgoMs = nowMs - (365 * 24 * 60 * 60 * 1000);
+      const cutoffRow = (await client.query(`SELECT (now() - interval '12 months') AS cutoff`)).rows[0];
+      const twelveMonthsAgoMs = cutoffRow?.cutoff ? Date.parse(cutoffRow.cutoff) : (nowMs - (365 * 24 * 60 * 60 * 1000));
       for (const chk of legacyExpireChecks) {
         const redeemedMs = Date.parse(chk.lastRedeemedAt);
         let expired = Number.isFinite(redeemedMs) && redeemedMs <= twelveMonthsAgoMs;
