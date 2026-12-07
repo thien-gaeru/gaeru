@@ -281,24 +281,28 @@ GAERU_DEPENDENCY_CHECK
 }
 
 gaeru_assert_schema_compatibility() {
-  local target="$1" chroot_target="$1" chroot_app="$APP_DIR" checker="" mode="${RELOAD_MODE:-restart}"
+  local target="$1" label_sha="${2:-$EXPECTED_SHA}" mode="${3:-${RELOAD_MODE:-restart}}"
+  local chroot_target="$1" chroot_app="$APP_DIR" chroot_release="${RELEASE_DIR:-}" checker=""
   case "$chroot_target" in /userdata/storage|/userdata/storage/*) chroot_target="/storage${chroot_target#/userdata/storage}" ;; esac
   case "$chroot_app" in /userdata/storage|/userdata/storage/*) chroot_app="/storage${chroot_app#/userdata/storage}" ;; esac
+  case "$chroot_release" in /userdata/storage|/userdata/storage/*) chroot_release="/storage${chroot_release#/userdata/storage}" ;; esac
   if [ ! -f "$target/release-schema-contract.json" ] || [ -L "$target/release-schema-contract.json" ]; then
-    echo "ERROR: Target release $EXPECTED_SHA is missing release-schema-contract.json; refusing schema-blind deploy/rollback" >&2
+    echo "ERROR: Target release $label_sha is missing release-schema-contract.json; refusing schema-blind deploy/rollback" >&2
     return 1
   fi
   if [ -f "$target/src/schema-contract.js" ] && [ ! -L "$target/src/schema-contract.js" ]; then
     checker="$chroot_target/src/schema-contract.js"
   elif [ -f "$APP_DIR/src/schema-contract.js" ] && [ ! -L "$APP_DIR/src/schema-contract.js" ]; then
     checker="$chroot_app/src/schema-contract.js"
+  elif [ -n "${RELEASE_DIR:-}" ] && [ -f "$RELEASE_DIR/src/schema-contract.js" ] && [ ! -L "$RELEASE_DIR/src/schema-contract.js" ]; then
+    checker="$chroot_release/src/schema-contract.js"
   else
     echo "ERROR: Schema contract verifier src/schema-contract.js is missing; refusing deploy/rollback" >&2
     return 1
   fi
   env -u LD_PRELOAD chroot /storage/ubuntu runuser -u www-data -- /usr/bin/env -u LANGUAGE -u NODE_OPTIONS -u NODE_PATH HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
     node "$checker" --release-dir "$chroot_target" --app-dir "$chroot_app" --reload-mode "$mode" || {
-    echo "ERROR: Schema compatibility gate rejected release $EXPECTED_SHA" >&2
+    echo "ERROR: Schema compatibility gate rejected release $label_sha" >&2
     return 1
   }
 }
@@ -461,6 +465,10 @@ gaeru_activate_release() {
 gaeru_restore_transaction() {
   local present destination backup service name services=''
   echo "RECOVERY: restoring $GAERU_PREVIOUS_SHA from $GAERU_RECOVERY_DIR" >&2
+  if [ ! -f "$GAERU_RECOVERY_DIR/source/release-schema-contract.json" ] || [ -L "$GAERU_RECOVERY_DIR/source/release-schema-contract.json" ]; then
+    echo "RECOVERY_SCHEMA_INCOMPATIBLE: Previous release $GAERU_PREVIOUS_SHA is missing release-schema-contract.json; refusing schema-blind auto-recovery" >&2
+    return 1
+  fi
   gaeru_copy_files "$GAERU_RECOVERY_DIR/source" "$APP_DIR" "$GAERU_OLD_LIST" || return 1
   gaeru_delete_difference "$GAERU_NEW_LIST" "$GAERU_OLD_LIST" || return 1
   rm -rf -- "$APP_DIR/.git" || return 1
@@ -494,6 +502,10 @@ gaeru_restore_transaction() {
   if [ -n "$GAERU_PREVIOUS_LINK" ]; then ln -sfn "$GAERU_PREVIOUS_LINK" "$APP_DIR/current" || return 1; else rm -f -- "$APP_DIR/current" || return 1; fi
   gaeru_git_identity "$APP_DIR" "$GAERU_PREVIOUS_SHA" || return 1
   gaeru_validate_dependencies "$APP_DIR/node_modules" "$GAERU_OLD_LOCK_SHA" || return 1
+  gaeru_assert_schema_compatibility "$APP_DIR" "$GAERU_PREVIOUS_SHA" restart || {
+    echo "RECOVERY_SCHEMA_INCOMPATIBLE: Restored release $GAERU_PREVIOUS_SHA is incompatible with current database schema; refusing to start" >&2
+    return 1
+  }
   gaeru_restart_runtime || return 1
   gaeru_verify_ready "$GAERU_PREVIOUS_SHA" 0 0 || return 1
   echo "RECOVERY_VERIFIED=$GAERU_PREVIOUS_SHA" >&2
