@@ -88,7 +88,7 @@
               <div class="marketing-email-actions">
                 <button type="button" class="secondary-button" data-email-view="${h(c.id)}">${c.status === 'draft' && admin.can('marketing.write') ? 'Mở bản nháp' : 'Xem nội dung'}</button>
                 ${admin.can('marketing.write') && ['draft', 'scheduled', 'sending'].includes(c.status) ? `<button type="button" class="secondary-button" data-email-cancel="${h(c.id)}">${c.status === 'draft' ? 'Hủy bản nháp' : 'Dừng chiến dịch'}</button>` : ''}
-                ${admin.can('marketing.write') && ['draft', 'cancelled', 'completed'].includes(c.status) ? `<button type="button" class="row-button row-button-danger" data-email-delete="${h(c.id)}" style="color:#d32f2f;">Xóa</button>` : ''}
+                ${admin.can('marketing.write') && ['draft', 'cancelled', 'completed'].includes(c.status) ? `<button type="button" class="row-button row-button-danger" data-email-delete="${h(c.id)}" style="color:#d32f2f;">${(Number(c.sent) > 0 || Number(c.unknown) > 0) ? 'Lưu trữ' : 'Xóa'}</button>` : ''}
               </div>
               <div data-email-confirm="${h(c.id)}"></div>
             </article>
@@ -386,48 +386,97 @@
         admin.showGlobal(r.message);
       }
 
-      // Cancel campaign
+      // Cancel campaign (EMAIL-STOP-UI-01: build confirmation box via safe DOM APIs; no missing esc())
       if (b.dataset.emailCancel) {
         const c = data.campaigns.find(x => x.id === b.dataset.emailCancel);
         if (!c) return;
         const safeCid = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(String(c.id)) : String(c.id).replace(/["\\]/g, '\\$&');
         const confirmBox = root.querySelector('[data-email-confirm="' + safeCid + '"]');
-        if (confirmBox) confirmBox.innerHTML = `
-          <div style="margin-top:10px;padding:12px 14px;background:#fff5f5;border:1px solid #fed7d7;border-radius:12px;">
-            <p class="help-text" style="color:#c53030;margin:0 0 8px;">Thư đã chuyển cho SMTP không thể thu hồi; chỉ dừng các thư đang chờ trong hàng đợi.</p>
-            <button type="button" class="secondary-button" data-email-cancel-confirm="${esc(c.id)}" style="color:#c53030;border-color:#feb2b2;">Xác nhận dừng chiến dịch</button>
-          </div>
-        `;
+        if (confirmBox) {
+          const panel = document.createElement('div');
+          panel.dataset.emailCancelPanel = String(c.id);
+          panel.style.cssText = 'margin-top:10px;padding:12px 14px;background:#fff5f5;border:1px solid #fed7d7;border-radius:12px;';
+
+          const meta = document.createElement('p');
+          meta.style.cssText = 'color:#7f1d1d;font-weight:600;margin:0 0 6px;font-size:13.5px;';
+          meta.textContent = `Xác nhận dừng chiến dịch "${c.title || ''}" (phiên bản v${c.version || 1})`;
+
+          const warn = document.createElement('p');
+          warn.className = 'help-text';
+          warn.style.cssText = 'color:#c53030;margin:0 0 10px;';
+          warn.textContent = 'Thư đã chuyển cho SMTP không thể thu hồi; chỉ dừng các thư đang chờ trong hàng đợi.';
+
+          const actionsRow = document.createElement('div');
+          actionsRow.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+
+          const confirmBtn = document.createElement('button');
+          confirmBtn.type = 'button';
+          confirmBtn.className = 'secondary-button';
+          confirmBtn.dataset.emailCancelConfirm = String(c.id);
+          confirmBtn.dataset.emailCancelVersion = String(c.version || 1);
+          confirmBtn.style.cssText = 'color:#c53030;border-color:#feb2b2;';
+          confirmBtn.textContent = 'Xác nhận dừng chiến dịch';
+
+          const dismissBtn = document.createElement('button');
+          dismissBtn.type = 'button';
+          dismissBtn.className = 'secondary-button';
+          dismissBtn.dataset.emailCancelDismiss = String(c.id);
+          dismissBtn.textContent = 'Bỏ qua';
+
+          actionsRow.append(confirmBtn, dismissBtn);
+          panel.append(meta, warn, actionsRow);
+          confirmBox.replaceChildren(panel);
+        }
+      }
+
+      if (b.dataset.emailCancelDismiss) {
+        const safeCid = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(String(b.dataset.emailCancelDismiss)) : String(b.dataset.emailCancelDismiss).replace(/["\\]/g, '\\$&');
+        const confirmBox = root.querySelector('[data-email-confirm="' + safeCid + '"]');
+        if (confirmBox) confirmBox.replaceChildren();
+        return;
       }
 
       if (b.dataset.emailCancelConfirm) {
-        if (b.disabled) return;
+        if (b.disabled || b.dataset.submitting === '1') return;
         const c = data.campaigns.find(x => x.id === b.dataset.emailCancelConfirm);
+        if (!c) return;
+        const version = Number(b.dataset.emailCancelVersion || c.version || 1);
+        b.dataset.submitting = '1';
         admin.setButtonBusy ? admin.setButtonBusy(b, true, 'Đang dừng…') : (b.disabled = true);
-        const r = await admin.request('/api/gaeru_ceo/marketing/emails/' + c.id + '/cancel', {
-          method: 'POST',
-          body: JSON.stringify({ version: c.version })
-        });
-        await load();
-        admin.showGlobal(r.message);
+        try {
+          const r = await admin.request('/api/gaeru_ceo/marketing/emails/' + encodeURIComponent(c.id) + '/cancel', {
+            method: 'POST',
+            body: JSON.stringify({ version })
+          });
+          await load();
+          admin.showGlobal(r.message);
+        } finally {
+          delete b.dataset.submitting;
+        }
       }
 
-      // Delete campaign
+      // Delete or archive campaign
       if (b.dataset.emailDelete) {
         if (b.disabled || b.dataset.confirming === '1') return;
         const c = data.campaigns.find(x => x.id === b.dataset.emailDelete);
+        const hasSent = Number(c?.sent) > 0 || Number(c?.unknown) > 0;
         b.dataset.confirming = '1';
         let ok = false;
         try {
           ok = window.GAERUNotify?.confirm
-            ? await window.GAERUNotify.confirm(`Bạn có chắc chắn muốn xóa vĩnh viễn chiến dịch email "${c?.title || ''}" không? Thao tác không thể hoàn tác.`, { danger: true, confirmText: 'Xóa chiến dịch' })
+            ? await window.GAERUNotify.confirm(
+                hasSent
+                  ? `Lưu trữ chiến dịch đã gửi "${c?.title || ''}"? Chiến dịch sẽ ẩn khỏi màn quản trị nhưng vẫn giữ nguyên lịch sử và liên kết ngừng nhận của người nhận.`
+                  : `Bạn có chắc chắn muốn xóa vĩnh viễn chiến dịch email "${c?.title || ''}" không? Thao tác không thể hoàn tác.`,
+                { danger: !hasSent, confirmText: hasSent ? 'Lưu trữ chiến dịch' : 'Xóa chiến dịch' }
+              )
             : false;
         } finally { delete b.dataset.confirming; }
         if (!ok) return;
-        admin.setButtonBusy ? admin.setButtonBusy(b, true, 'Đang xóa…') : (b.disabled = true);
-        await admin.request('/api/gaeru_ceo/marketing/emails/' + c.id, { method: 'DELETE' });
+        admin.setButtonBusy ? admin.setButtonBusy(b, true, hasSent ? 'Đang lưu trữ…' : 'Đang xóa…') : (b.disabled = true);
+        const r = await admin.request('/api/gaeru_ceo/marketing/emails/' + encodeURIComponent(c.id), { method: 'DELETE' });
         await load();
-        admin.showGlobal('Đã xóa chiến dịch email thành công.');
+        admin.showGlobal(r?.message || (hasSent ? 'Đã lưu trữ chiến dịch email thành công.' : 'Đã xóa chiến dịch email thành công.'));
       }
     } catch (error) {
       admin.setButtonBusy ? admin.setButtonBusy(b, false) : (b.disabled = false);

@@ -109,10 +109,23 @@ async function listing(pool) {
       count(r.id) FILTER(WHERE r.status='skipped')::int AS skipped
     FROM marketing_email_campaigns c
     LEFT JOIN marketing_email_recipients r ON r.campaign_id = c.id
+    WHERE c.archived_at IS NULL
     GROUP BY c.id
     ORDER BY c.created_at DESC, c.id
     LIMIT 25
   `)).rows;
+}
+
+async function findUnsubscribeRecipient(client, tokenHash) {
+  const durable = (await client.query(
+    'SELECT email FROM marketing_email_unsubscribe_tokens WHERE token_hash = $1',
+    [tokenHash]
+  )).rows[0];
+  if (durable?.email) return durable;
+  return (await client.query(
+    'SELECT email FROM marketing_email_recipients WHERE unsubscribe_hash = $1',
+    [tokenHash]
+  )).rows[0] || null;
 }
 
 function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}) {
@@ -232,18 +245,51 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
 
   admin.delete('/marketing/emails/:id', requirePermission('marketing.write'), requireCsrf, wrap(async (req, res) => {
     const id = z.string().uuid().parse(req.params.id);
-    await withTransaction(pool, async c => {
+    const outcome = await withTransaction(pool, async c => {
       const old = (await c.query('SELECT * FROM marketing_email_campaigns WHERE id=$1 FOR UPDATE', [id])).rows[0];
       if (!old) throw fail('Chiến dịch email không tồn tại hoặc đã bị xóa.', 404);
       if (['scheduled', 'sending'].includes(old.status)) {
         throw fail('Vui lòng dừng chiến dịch email trước khi xóa.', 400);
       }
+      // EMAIL-UNSUB-01: Always preserve any issued unsubscribe tokens in the standalone durable table.
+      await c.query(`
+        INSERT INTO marketing_email_unsubscribe_tokens (token_hash, email, campaign_id, created_at)
+        SELECT unsubscribe_hash, lower(trim(email)), campaign_id, COALESCE(attempted_at, now())
+          FROM marketing_email_recipients
+         WHERE campaign_id = $1 AND unsubscribe_hash IS NOT NULL AND trim(unsubscribe_hash) <> ''
+        ON CONFLICT (token_hash) DO NOTHING
+      `, [id]);
+
+      const hasDispatched = (await c.query(`
+        SELECT EXISTS (
+          SELECT 1 FROM marketing_email_recipients
+           WHERE campaign_id = $1
+             AND (status IN ('sent', 'sending', 'unknown') OR unsubscribe_hash IS NOT NULL)
+        ) AS dispatched
+      `, [id])).rows[0]?.dispatched;
+
+      if (hasDispatched) {
+        await c.query(
+          'UPDATE marketing_email_campaigns SET archived_at = COALESCE(archived_at, now()), updated_at = now() WHERE id = $1',
+          [id]
+        );
+        await appendAudit(c, { actor: req.admin, action: 'marketing.email.archive', entityType: 'marketing', entityId: id, before: old });
+        return { archived: true };
+      }
+
       await c.query('DELETE FROM marketing_email_recipients WHERE campaign_id=$1', [id]);
       await c.query('DELETE FROM marketing_email_campaigns WHERE id=$1', [id]);
       await appendAudit(c, { actor: req.admin, action: 'marketing.email.delete', entityType: 'marketing', entityId: id, before: old });
+      return { archived: false };
     });
-    try { require('./realtime-sse').publishAdminEvent('marketing:update', { kind: 'emails', id, deleted: true }); } catch (_) {}
-    res.json({ success: true, message: 'Đã xóa chiến dịch email thành công.' });
+    try { require('./realtime-sse').publishAdminEvent('marketing:update', { kind: 'emails', id, deleted: !outcome.archived, archived: outcome.archived }); } catch (_) {}
+    res.json({
+      success: true,
+      archived: outcome.archived,
+      message: outcome.archived
+        ? 'Đã lưu trữ chiến dịch đã gửi và giữ nguyên hiệu lực liên kết ngừng nhận của người nhận.'
+        : 'Đã xóa chiến dịch email thành công.'
+    });
   }));
 
   admin.post('/marketing/emails/test-send', requirePermission('marketing.write'), requireCsrf, wrap(async (req, res) => {
@@ -304,7 +350,13 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
     };
 
     const existing = (await pool.query('SELECT status FROM marketing_email_subscriptions WHERE email = $1', [email])).rows[0];
-    const suppressed = (await pool.query('SELECT 1 FROM marketing_email_suppressions WHERE lower(trim(email)) = $1 LIMIT 1', [email])).rows.length > 0;
+    const supRow = (await pool.query('SELECT reason FROM marketing_email_suppressions WHERE lower(trim(email)) = $1 LIMIT 1', [email])).rows[0];
+    const suppressed = Boolean(supRow);
+    // EMAIL-CONSENT-01: Non-self-unsubscribe suppressions (admin_block / hard_bounce / complaint)
+    // must never be cleared or sent opt-in confirmations via public footer subscribe.
+    if (supRow && supRow.reason && supRow.reason !== 'unsubscribed') {
+      return res.json(uniformResponse);
+    }
     if (existing && existing.status === 'subscribed' && !suppressed) {
       return res.json(uniformResponse);
     }
@@ -428,7 +480,8 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
 </html>`;
   }
 
-  // Confirm Double Opt-In Link
+  // EMAIL-CONSENT-01: GET /confirm/:token is strictly read-only so mail scanners / prefetchers
+  // cannot auto-subscribe a recipient. Actual confirmation requires explicit POST /confirm/:token.
   publicApi.get('/confirm/:token', wrap(async (req, res) => {
     const rawToken = String(req.params.token || '').trim();
     if (!/^[a-f0-9]{64}$/.test(rawToken)) {
@@ -442,18 +495,42 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
         })
       );
     }
-    const token = rawToken;
-    const tokenHash = hash(token);
-    const ipHash = hash(req.ip || req.socket?.remoteAddress || '');
-    const userAgent = String(req.headers['user-agent'] || '').slice(0, 255);
-
+    const tokenHash = hash(rawToken);
     const row = (await pool.query(
       `SELECT email FROM marketing_email_subscriptions
-       WHERE confirmation_token_hash = $1 AND confirmation_expires_at > now()`,
+       WHERE confirmation_token_hash = $1
+         AND confirmation_expires_at > now()
+         AND (unsubscribed_at IS NULL OR consent_at >= unsubscribed_at)`,
       [tokenHash]
     )).rows[0];
 
     if (!row) {
+      return res.status(400).set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex').type('html').send(
+        renderPublicMarketingCard({
+          title: 'Xác nhận đăng ký — GAERU',
+          heading: 'Liên kết không hợp lệ hoặc đã hết hạn',
+          message: 'Liên kết xác nhận chỉ sử dụng một lần, có hiệu lực trong 24 giờ và sẽ bị hủy nếu bạn đã chọn ngừng nhận tin. Vui lòng đăng ký lại trên website GAERU nếu cần.',
+          iconType: 'error',
+          actionHtml: '<div><a class="mkt-btn" href="/">Về trang chủ GAERU</a></div>'
+        })
+      );
+    }
+
+    res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex').type('html').send(
+      renderPublicMarketingCard({
+        title: 'Xác nhận đăng ký nhận tin — GAERU',
+        heading: 'Xác nhận đăng ký nhận tin GAERU',
+        message: 'Bấm nút bên dưới để hoàn tất đăng ký nhận thông tin sản phẩm và ưu đãi từ GAERU. Nếu bạn không yêu cầu hoặc muốn ngừng nhận tin, hãy đóng trang này.',
+        iconType: 'info',
+        actionHtml: '<form method="post"><button type="submit" class="mkt-btn">Xác nhận đăng ký nhận tin</button></form>'
+      })
+    );
+  }));
+
+  // Atomic single-use Double Opt-In confirmation POST
+  publicApi.post('/confirm/:token', wrap(async (req, res) => {
+    const rawToken = String(req.params.token || '').trim();
+    if (!/^[a-f0-9]{64}$/.test(rawToken)) {
       return res.status(400).set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex').type('html').send(
         renderPublicMarketingCard({
           title: 'Xác nhận đăng ký — GAERU',
@@ -464,22 +541,49 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
         })
       );
     }
+    const tokenHash = hash(rawToken);
+    const ipHash = hash(req.ip || req.socket?.remoteAddress || '');
+    const userAgent = String(req.headers['user-agent'] || '').slice(0, 255);
 
-    await withTransaction(pool, async c => {
-      await c.query(`
+    const confirmedEmail = await withTransaction(pool, async c => {
+      const updated = (await c.query(`
         UPDATE marketing_email_subscriptions
-        SET status = 'subscribed', confirmed_at = now(), confirmation_token_hash = NULL,
-            confirmation_expires_at = NULL, updated_at = now()
-        WHERE email = $1
-      `, [row.email]);
+           SET status = 'subscribed',
+               confirmed_at = now(),
+               confirmation_token_hash = NULL,
+               confirmation_expires_at = NULL,
+               updated_at = now()
+         WHERE confirmation_token_hash = $1
+           AND confirmation_expires_at > now()
+           AND (unsubscribed_at IS NULL OR consent_at >= unsubscribed_at)
+         RETURNING email
+      `, [tokenHash])).rows[0];
+      if (!updated) return null;
 
-      await c.query('DELETE FROM marketing_email_suppressions WHERE lower(trim(email)) = $1', [row.email]);
+      // Only clear self-unsubscribe suppression; preserve admin_block / hard_bounce / complaint blocks.
+      await c.query(
+        "DELETE FROM marketing_email_suppressions WHERE lower(trim(email)) = lower(trim($1)) AND reason = 'unsubscribed'",
+        [updated.email]
+      );
 
       await c.query(`
         INSERT INTO marketing_email_consent_events (email, event_type, source, ip_hash, user_agent)
         VALUES ($1, 'confirmed', 'confirmation_link', $2, $3)
-      `, [row.email, ipHash, userAgent]);
+      `, [updated.email, ipHash, userAgent]);
+      return updated.email;
     });
+
+    if (!confirmedEmail) {
+      return res.status(400).set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex').type('html').send(
+        renderPublicMarketingCard({
+          title: 'Xác nhận đăng ký — GAERU',
+          heading: 'Liên kết không hợp lệ hoặc đã hết hạn',
+          message: 'Liên kết xác nhận đã được sử dụng, hết hạn hoặc đã bị hủy theo yêu cầu ngừng nhận tin gần nhất của bạn.',
+          iconType: 'error',
+          actionHtml: '<div><a class="mkt-btn" href="/">Về trang chủ GAERU</a></div>'
+        })
+      );
+    }
 
     res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex').type('html').send(
       renderPublicMarketingCard({
@@ -518,7 +622,7 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
       );
     }
     const token = rawToken;
-    if (!(await pool.query('SELECT id FROM marketing_email_recipients WHERE unsubscribe_hash=$1', [hash(token)])).rows.length) {
+    if (!(await findUnsubscribeRecipient(pool, hash(token)))) {
       return res.status(404).set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex').type('html').send(
         renderPublicMarketingCard({
           title: 'Không tìm thấy liên kết — GAERU',
@@ -582,7 +686,7 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
     const ipHash = hash(req.ip || req.socket?.remoteAddress || '');
     const userAgent = String(req.headers['user-agent'] || '').slice(0, 255);
 
-    const rec = (await pool.query('SELECT email FROM marketing_email_recipients WHERE unsubscribe_hash = $1', [tokenHash])).rows[0];
+    const rec = await findUnsubscribeRecipient(pool, tokenHash);
     if (!rec) {
       if (isRfc8058 || req.accepts(['html', 'json']) !== 'html') {
         return res.status(404).send('Liên kết không hợp lệ.');
@@ -601,11 +705,17 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
     const normEmail = rec.email.toLowerCase().trim();
 
     await withTransaction(pool, async c => {
-      await c.query('INSERT INTO marketing_email_suppressions (email) VALUES ($1) ON CONFLICT DO NOTHING', [normEmail]);
+      await c.query("INSERT INTO marketing_email_suppressions (email, reason) VALUES ($1, 'unsubscribed') ON CONFLICT (email) DO NOTHING", [normEmail]);
+      // EMAIL-CONSENT-01: Invalidate any pending confirmation token so an older opt-in link
+      // can never override this newer unsubscribe decision.
       await c.query(`
         UPDATE marketing_email_subscriptions
-        SET status = 'unsubscribed', unsubscribed_at = now(), updated_at = now()
-        WHERE email = $1
+           SET status = 'unsubscribed',
+               unsubscribed_at = now(),
+               confirmation_token_hash = NULL,
+               confirmation_expires_at = NULL,
+               updated_at = now()
+         WHERE lower(trim(email)) = $1
       `, [normEmail]);
       await c.query(`
         INSERT INTO marketing_email_consent_events (email, event_type, source, ip_hash, user_agent)
@@ -614,7 +724,7 @@ function createEmailMarketing(pool, config, { mailer = makeMailer(config) } = {}
       await c.query(`
         UPDATE marketing_email_recipients
         SET status = 'skipped', result = 'Đã hủy nhận tin', finished_at = now()
-        WHERE email = $1 AND status = 'pending'
+        WHERE lower(trim(email)) = $1 AND status = 'pending'
       `, [normEmail]);
     });
 
@@ -661,6 +771,8 @@ async function processEmailQueue(pool, config, mailer) {
   for (let pass = 0; pass < 50; pass++) {
     const claimed = await withTransaction(pool, async c => {
       await c.query("SELECT pg_advisory_xact_lock(hashtext('gaeru:marketing-email-daily-quota'))");
+      // Close campaigns that already have no pending/sending recipients even if the 24h quota is full.
+      await c.query("UPDATE marketing_email_campaigns c SET status='completed',updated_at=now() WHERE status IN ('scheduled','sending') AND NOT EXISTS(SELECT 1 FROM marketing_email_recipients r WHERE r.campaign_id=c.id AND r.status IN ('pending','sending'))");
       const sentTodayRes = await c.query(
         "SELECT count(*)::int AS count FROM marketing_email_recipients WHERE status IN ('sent', 'sending') AND COALESCE(finished_at, attempted_at) >= now() - interval '24 hours'"
       );
@@ -668,7 +780,6 @@ async function processEmailQueue(pool, config, mailer) {
       if (sentToday >= dailyLimit) {
         return { dailyLimitReached: true, sentToday };
       }
-      await c.query("UPDATE marketing_email_campaigns c SET status='completed',updated_at=now() WHERE status IN ('scheduled','sending') AND NOT EXISTS(SELECT 1 FROM marketing_email_recipients r WHERE r.campaign_id=c.id AND r.status IN ('pending','sending'))");
       const campaign = (await c.query("SELECT * FROM marketing_email_campaigns WHERE status IN ('scheduled','sending') AND scheduled_at<=now() AND (next_send_at IS NULL OR next_send_at<=now()) ORDER BY scheduled_at,id FOR UPDATE SKIP LOCKED LIMIT 1")).rows[0];
       if (!campaign) return null;
       const row = (await c.query("SELECT * FROM marketing_email_recipients WHERE campaign_id=$1 AND status='pending' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1", [campaign.id])).rows[0];
@@ -678,7 +789,12 @@ async function processEmailQueue(pool, config, mailer) {
         return { skipped: true };
       }
       const token = randomBytes(32).toString('hex');
-      await c.query("UPDATE marketing_email_recipients SET status='sending',attempted_at=now(),unsubscribe_hash=$2 WHERE id=$1", [row.id, hash(token)]);
+      const tokenHash = hash(token);
+      await c.query("UPDATE marketing_email_recipients SET status='sending',attempted_at=now(),unsubscribe_hash=$2 WHERE id=$1", [row.id, tokenHash]);
+      await c.query(
+        "INSERT INTO marketing_email_unsubscribe_tokens (token_hash, email, campaign_id) VALUES ($1, lower(trim($2)), $3) ON CONFLICT (token_hash) DO NOTHING",
+        [tokenHash, row.email, campaign.id]
+      );
       await c.query("UPDATE marketing_email_campaigns SET status='sending',next_send_at=now()+($2::text||' seconds')::interval,updated_at=now() WHERE id=$1", [campaign.id, 60 / campaign.rate_per_minute]);
       return { row, campaign, token };
     });

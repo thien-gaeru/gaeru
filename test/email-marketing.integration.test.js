@@ -144,12 +144,18 @@ test('Double Opt-In subscribe flow, RFC 8058 One-Click unsubscribe and Admin tes
   assert.equal(messages[0].to, 'new-fan@gaeru.test');
   assert.ok(messages[0].subject.includes('Xác nhận đăng ký nhận tin'));
 
-  // 3. User clicks confirmation link
+  // 3. GET confirmation link only renders explicit button (no auto-subscribe on GET); POST confirms!
   const confirmLinkMatch = messages[0].text.match(/https:\/\/[^\s]+\/confirm\/([a-f0-9]{64})/);
   assert.ok(confirmLinkMatch);
   const token = confirmLinkMatch[1];
 
-  const confirmRes = await fetch(base + '/api/marketing-email/confirm/' + token);
+  const confirmGetRes = await fetch(base + '/api/marketing-email/confirm/' + token);
+  assert.equal(confirmGetRes.status, 200);
+  const confirmGetHtml = await confirmGetRes.text();
+  assert.ok(confirmGetHtml.includes('<form method="post">'));
+  assert.equal((await pool.query("SELECT status FROM marketing_email_subscriptions WHERE email='new-fan@gaeru.test'")).rows[0].status, 'pending', 'GET must not auto-subscribe');
+
+  const confirmRes = await fetch(base + '/api/marketing-email/confirm/' + token, { method: 'POST' });
   assert.equal(confirmRes.status, 200);
   const confirmHtml = await confirmRes.text();
   assert.ok(confirmHtml.includes('Đăng ký nhận tin thành công!'));

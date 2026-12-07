@@ -267,7 +267,11 @@ test('PGlite integration: abandoned-cart safeguards and newsletter opt-out recov
   assert.equal(subJson.status, 'pending');
   assert.equal(sentTokens.length, 1);
 
-  const confRes = await fetch(`${base}/api/marketing-email/confirm/${sentTokens[0]}`);
+  const confGetRes = await fetch(`${base}/api/marketing-email/confirm/${sentTokens[0]}`);
+  assert.equal(confGetRes.status, 200);
+  assert.equal((await pool.query('SELECT status FROM marketing_email_subscriptions WHERE email = $1', [reEmail])).rows[0].status, 'pending');
+
+  const confRes = await fetch(`${base}/api/marketing-email/confirm/${sentTokens[0]}`, { method: 'POST' });
   assert.equal(confRes.status, 200);
   assert.equal((await pool.query('SELECT 1 FROM marketing_email_suppressions WHERE email = $1', [reEmail])).rows.length, 0);
   assert.equal((await pool.query('SELECT status FROM marketing_email_subscriptions WHERE email = $1', [reEmail])).rows[0].status, 'subscribed');
