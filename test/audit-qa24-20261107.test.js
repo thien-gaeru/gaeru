@@ -780,11 +780,14 @@ test('QA14, QA15 & QA18: Quote cache key isolation, 5-province & multi-weight CO
   assert.equal((await fetch(`${base}/GR-GUEST-01`)).status, 401, 'Bare orderNumber without token must return 401');
 
   const tokenG1 = signGuestTrackingToken(config, 'GR-GUEST-01');
-  const okGuest = await fetch(`${base}/GR-GUEST-01?token=${encodeURIComponent(tokenG1)}`);
+  const queryTokenDenied = await fetch(`${base}/GR-GUEST-01?token=${encodeURIComponent(tokenG1)}`);
+  assert.equal(queryTokenDenied.status, 400, 'SEC-01: Guest tracking token in URL query string must be rejected');
+
+  const okGuest = await fetch(`${base}/GR-GUEST-01`, { headers: { 'X-Tracking-Token': tokenG1 } });
   assert.equal(okGuest.status, 200);
   assert.equal((await okGuest.json()).trackingNumber, 'VTP-G1');
 
-  const crossOrderAttempt = await fetch(`${base}/GR-GUEST-02?token=${encodeURIComponent(tokenG1)}`);
+  const crossOrderAttempt = await fetch(`${base}/GR-GUEST-02`, { headers: { 'X-Tracking-Token': tokenG1 } });
   assert.equal(crossOrderAttempt.status, 401, 'QA18: Token bound to GR-GUEST-01 cannot read GR-GUEST-02');
 });
 

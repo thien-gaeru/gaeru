@@ -382,29 +382,37 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
       const tokenHash = createHash("sha256").update(parsed.data.token).digest("hex");
       const passwordHash = await bcrypt.hash(parsed.data.password, 12);
       const updated = await withTransaction(pool, async (client) => {
+        const tokenOwner = await client.query(
+          `SELECT customer_id AS "customerId"
+           FROM customer_password_reset_tokens
+           WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()`,
+          [tokenHash]
+        );
+        const customerId = tokenOwner.rows[0]?.customerId;
+        if (!customerId) return false;
+
+        // Canonical lock order (ACC-02): account_security -> customers -> token/challenge
+        const { lockCustomer } = require("./account-retention");
+        const lockedCustomer = await lockCustomer(client, customerId);
+        if (!lockedCustomer || !lockedCustomer.active || lockedCustomer.deleted_at) return false;
+
         const tokenResult = await client.query(
           `SELECT id, customer_id AS "customerId"
            FROM customer_password_reset_tokens
-           WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
+           WHERE token_hash = $1 AND customer_id = $2 AND used_at IS NULL AND expires_at > now()
            FOR UPDATE`,
-          [tokenHash]
+          [tokenHash, lockedCustomer.id]
         );
         const resetToken = tokenResult.rows[0];
         if (!resetToken) return false;
 
-        if (accountSecurity) {
-          await client.query("INSERT INTO account_security(account_key) VALUES($1) ON CONFLICT DO NOTHING", ["customer:" + resetToken.customerId]);
-          await client.query("SELECT account_key FROM account_security WHERE account_key = $1 FOR UPDATE", ["customer:" + resetToken.customerId]);
-        }
         const updateResult = await client.query(
           `UPDATE customers SET password_hash = $2, checkout_pending=false, updated_at = now()
            WHERE id = $1 AND active = true AND deleted_at IS NULL`,
-          [resetToken.customerId, passwordHash]
+          [lockedCustomer.id, passwordHash]
         );
         if (updateResult.rowCount !== 1) return false;
-        await client.query("UPDATE customer_account_setup_tokens SET used_at=now() WHERE customer_id=$1 AND used_at IS NULL",[resetToken.customerId]);
-        if(accountSecurity){await client.query("UPDATE account_security SET version=version+1,updated_at=now() WHERE account_key=$1",["customer:"+resetToken.customerId]);}
-        await client.query("UPDATE security_challenges SET used_at = now() WHERE account_key = $1 AND used_at IS NULL", ["customer:" + resetToken.customerId]);
+        await client.query("UPDATE customer_account_setup_tokens SET used_at=now() WHERE customer_id=$1 AND used_at IS NULL", [lockedCustomer.id]);
         await client.query(
           "UPDATE customer_password_reset_tokens SET used_at = now() WHERE id = $1",
           [resetToken.id]
@@ -412,13 +420,15 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
         await client.query(
           `UPDATE customer_password_reset_tokens SET used_at = now()
            WHERE customer_id = $1 AND used_at IS NULL`,
-          [resetToken.customerId]
+          [lockedCustomer.id]
         );
+        await client.query("UPDATE security_challenges SET used_at = now() WHERE account_key = $1 AND used_at IS NULL", ["customer:" + lockedCustomer.id]);
+        await client.query("UPDATE account_security SET version=version+1,updated_at=now() WHERE account_key=$1", ["customer:" + lockedCustomer.id]);
         await require("./audit").appendAudit(client, {
-          actor: { id: resetToken.customerId, username: resetToken.customerId, source: "customer" },
+          actor: { id: lockedCustomer.id, username: lockedCustomer.id, source: "customer" },
           action: "customer.password.reset_completed",
           entityType: "account",
-          entityId: "customer:" + resetToken.customerId
+          entityId: "customer:" + lockedCustomer.id
         });
         return true;
       });
@@ -539,13 +549,15 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
         const customerId = tokenOwner.rows[0]?.customerId;
         if (!customerId) return null;
 
-        await client.query("SELECT id FROM customers WHERE id = $1 FOR UPDATE", [customerId]);
+        const { lockCustomer } = require("./account-retention");
+        const lockedCustomer = await lockCustomer(client, customerId);
+        if (!lockedCustomer || !lockedCustomer.active || lockedCustomer.deleted_at) return null;
         const tokenResult = await client.query(
           `SELECT id FROM customer_email_verification_tokens
            WHERE token_hash = $1 AND customer_id = $2
              AND used_at IS NULL AND expires_at > now()
            FOR UPDATE`,
-          [tokenHash, customerId]
+          [tokenHash, lockedCustomer.id]
         );
         const verificationToken = tokenResult.rows[0];
         if (!verificationToken) return null;

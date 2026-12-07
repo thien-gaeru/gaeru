@@ -279,11 +279,28 @@ test('Public Order Tracking & Verification Suite', async (t) => {
       assert.equal(postData.found, true);
       assert.equal(postData.order.orderNumber, 'GAE-261028-1111');
 
-      // 2. GET Happy Path with Email
+      // 2. POST Happy Path with Email
+      const postEmailRes = await fetch(`${baseUrl}/tracking/lookup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderNumber: 'GAE-261028-1111',
+          challenge: 'khach.hang@gaeru.com'
+        })
+      });
+      assert.equal(postEmailRes.status, 200);
+      assert.equal(postEmailRes.headers.get('cache-control'), 'no-store');
+      const postEmailData = await postEmailRes.json();
+      assert.equal(postEmailData.found, true);
+
+      // 2b. SEC-01: GET /tracking/lookup must reject with 405 Allow: POST and never echo query PII
       const getRes = await fetch(`${baseUrl}/tracking/lookup?orderNumber=GAE-261028-1111&challenge=khach.hang@gaeru.com`);
-      assert.equal(getRes.status, 200);
-      const getData = await getRes.json();
-      assert.equal(getData.found, true);
+      assert.equal(getRes.status, 405);
+      assert.equal(getRes.headers.get('allow'), 'POST');
+      assert.equal(getRes.headers.get('cache-control'), 'no-store');
+      const getBodyText = await getRes.text();
+      assert.ok(!getBodyText.includes('khach.hang@gaeru.com'));
+      assert.ok(!getBodyText.includes('GAE-261028-1111'));
 
       // 3. POST Mismatched Challenge returns 404 with generic error
       const badChallengeRes = await fetch(`${baseUrl}/tracking/lookup`, {

@@ -369,10 +369,40 @@ function afterSalesRouter(pool) {
     rateLimit({ ...require('./security-hardening').sharedStore(pool, {}, 'after-sales'), windowMs: 60000, limit: 60, standardHeaders: 'draft-8', legacyHeaders: false })
   );
 
+  const AFTER_SALES_CURSOR_TS_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/;
+
+  function isValidMicrosecondUtcTimestamp(value) {
+    if (typeof value !== 'string') return false;
+    const match = AFTER_SALES_CURSOR_TS_RE.exec(value);
+    if (!match) return false;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = Number(match[6]);
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+      return false;
+    }
+    const probe = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+    return (
+      probe.getUTCFullYear() === year &&
+      probe.getUTCMonth() === month - 1 &&
+      probe.getUTCDate() === day &&
+      probe.getUTCHours() === hour &&
+      probe.getUTCMinutes() === minute &&
+      probe.getUTCSeconds() === second
+    );
+  }
+
   function encodeAfterSalesCursor(row, sortMode) {
     const group = ['resolved', 'rejected'].includes(row.status) ? 1 : 0;
-    const createdAtIso = row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString();
-    return Buffer.from(JSON.stringify({ g: group, ts: createdAtIso, id: String(row.id), s: sortMode }), 'utf8').toString('base64url');
+    let createdAtPrecise = typeof row.cursor_created_at === 'string' ? row.cursor_created_at.trim() : '';
+    if (!isValidMicrosecondUtcTimestamp(createdAtPrecise)) {
+      const iso = row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString();
+      createdAtPrecise = iso.replace(/(\.\d{3})Z$/, '$1000Z');
+    }
+    return Buffer.from(JSON.stringify({ v: 2, g: group, ts: createdAtPrecise, id: String(row.id), s: sortMode }), 'utf8').toString('base64url');
   }
 
   function decodeAfterSalesCursor(raw, expectedSort) {
@@ -381,12 +411,12 @@ function afterSalesRouter(pool) {
     try {
       const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { invalid: true };
+      if (parsed.v !== 2) return { invalid: true };
       if (parsed.g !== 0 && parsed.g !== 1) return { invalid: true };
       if (parsed.s !== expectedSort) return { invalid: true };
       if (!z.string().uuid().safeParse(parsed.id).success) return { invalid: true };
-      const ts = new Date(parsed.ts);
-      if (!Number.isFinite(ts.getTime())) return { invalid: true };
-      return { g: parsed.g, ts: ts.toISOString(), id: parsed.id, s: parsed.s };
+      if (!isValidMicrosecondUtcTimestamp(parsed.ts)) return { invalid: true };
+      return { v: 2, g: parsed.g, ts: parsed.ts, id: parsed.id, s: parsed.s };
     } catch {
       return { invalid: true };
     }
@@ -456,7 +486,9 @@ function afterSalesRouter(pool) {
         const orderDir = sort === 'oldest' ? 'ASC' : 'DESC';
 
         const result = await readClient.query(
-          `SELECT a.*, o.order_number, o.customer_id, o.customer_name, o.phone, o.email, o.status AS order_status, o.payment_status, o.total_vnd
+          `SELECT a.*,
+                  to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
+                  o.order_number, o.customer_id, o.customer_name, o.phone, o.email, o.status AS order_status, o.payment_status, o.total_vnd
            FROM order_after_sales a
            JOIN orders o ON o.id = a.order_id
            WHERE ${whereParts.join(' AND ')}
@@ -516,6 +548,7 @@ function afterSalesRouter(pool) {
       }
 
       for (const item of pageRows) {
+        delete item.cursor_created_at;
         item.exchange_issue = issuesMap ? (issuesMap.get(item.id) || null) : null;
         const ledger = ledgerMap.get(item.order_id);
         item.momo_pending_refund_vnd = String(ledger?.unsettledMomoVnd || 0);

@@ -436,7 +436,6 @@
     const challengeInput = document.getElementById('challenge');
     const params = new URLSearchParams(window.location.search);
     const orderFromUrl = params.get('order') || params.get('orderNumber') || params.get('code') || '';
-    const challengeFromUrl = params.get('phone') || params.get('email') || params.get('challenge') || '';
     if ((params.has('phone') || params.has('email') || params.has('challenge') || params.has('code')) && typeof history !== 'undefined' && typeof history.replaceState === 'function') {
       const cleanParams = new URLSearchParams(window.location.search);
       cleanParams.delete('phone');
@@ -449,9 +448,6 @@
 
     if (orderFromUrl && orderInput) {
       orderInput.value = orderFromUrl;
-    }
-    if (challengeFromUrl && challengeInput) {
-      challengeInput.value = challengeFromUrl;
     }
 
     let autoLookedUp = false;
@@ -487,11 +483,6 @@
         const challenge = challengeInput?.value?.trim() || '';
         performLookup(orderNumber, challenge);
       });
-    }
-
-    if (orderFromUrl && challengeFromUrl && !autoLookedUp) {
-      autoLookedUp = true;
-      performLookup(orderFromUrl, challengeFromUrl);
     }
   }
 

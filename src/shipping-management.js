@@ -1580,16 +1580,25 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
   if (newNormalizedStatus === 'pending') {
     return { success: false, processed: false, trackingNumber: preShipment.tracking_number, orderStatus: preShipment.orderStatus, message: 'Hãng chưa trả trạng thái hành trình được hỗ trợ. Giữ nguyên dữ liệu hiện tại.' };
   }
-  const explicitProviderTime = trackingData.providerEventAt ?? trackingData.eventTime ?? (
-    newNormalizedStatus === 'delivered'
-      ? (Array.isArray(trackingData.history)
-          ? (trackingData.history.find(h => h && h.status === 'delivered' && h.providerEventAt)?.providerEventAt || null)
-          : null)
-      : (Array.isArray(trackingData.history) && trackingData.history.length > 0
-          ? (trackingData.history[trackingData.history.length - 1]?.providerEventAt || null)
-          : null)
-  );
+  const explicitProviderTime = newNormalizedStatus === 'delivered'
+    ? (
+        trackingData.deliveryTimeVerified === false
+          ? null
+          : (trackingData.verifiedDeliveryAt ?? trackingData.providerEventAt ?? trackingData.eventTime ?? (
+              Array.isArray(trackingData.history)
+                ? (trackingData.history.find(h => h && h.status === 'delivered' && h.providerEventAt)?.providerEventAt || null)
+                : null
+            ))
+      )
+    : (
+        trackingData.providerEventAt ?? trackingData.eventTime ?? (
+          Array.isArray(trackingData.history) && trackingData.history.length > 0
+            ? (trackingData.history[trackingData.history.length - 1]?.providerEventAt || null)
+            : null
+        )
+      );
   const incomingEventTime = parseProviderEventTime(explicitProviderTime);
+  const deliveryTimeVerified = newNormalizedStatus === 'delivered' && trackingData.deliveryTimeVerified !== false && Boolean(incomingEventTime);
 
   return withTransaction(pool, async client => {
     if (preShipment.order_id) {
@@ -1611,8 +1620,8 @@ async function syncShipmentTracking(pool, config, { orderId, trackingNumber, act
     const syncDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
       normalizedStatus: newNormalizedStatus,
       trackingNumber: shipment.tracking_number,
-      eventTime: incomingEventTime,
-      sourceVerified: true,
+      eventTime: deliveryTimeVerified ? incomingEventTime : null,
+      sourceVerified: deliveryTimeVerified,
       source: 'carrier_event'
     });
     const transitionCheck = canAdvanceCarrierStatus(shipment.status, newNormalizedStatus, shipment.provider_event_time, incomingEventTime);
@@ -1806,6 +1815,7 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
   let carrierOrderId = null;
   let providerEventId = null;
   let rawEventTime = null;
+  let rawDeliveryTime = null;
   let webhookDesc = payload.desc || payload.description || '';
 
   if (carrierId === 'viettel') {
@@ -1815,11 +1825,15 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     webhookDesc = vtp.NOTE || vtp.STATUS_NAME || webhookDesc;
     providerEventId = vtp.EVENT_ID || vtp.event_id || payload.event_id || null;
     rawEventTime = vtp.ORDER_STATUSDATE || vtp.DATE || vtp.timestamp || payload.timestamp || null;
+    rawDeliveryTime = rawEventTime;
   } else if (carrierId === 'spx') {
     trackingNumber = payload.tracking_number;
     rawStatus = payload.status;
     providerEventId = payload.event_id || payload.id || null;
-    rawEventTime = payload.timestamp || payload.event_time || null;
+    // VT-02 (fail-closed): For SPX delivered webhooks, only explicit delivered_time / delivery_time
+    // counts as verified delivery evidence; generic event_time / update_time stays unverified.
+    rawDeliveryTime = payload.delivered_time || payload.delivery_time || null;
+    rawEventTime = rawDeliveryTime || payload.timestamp || payload.event_time || null;
   }
 
   if (!trackingNumber && !carrierOrderId) {
@@ -1830,6 +1844,9 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
   if (normalizedStatus === 'pending') return { success: false, processed: false, reason: 'Trạng thái hành trình chưa được hỗ trợ; chưa cập nhật đơn hoặc thanh toán.' };
 
   const incomingEventTime = parseProviderEventTime(rawEventTime);
+  const incomingDeliveryTime = normalizedStatus === 'delivered'
+    ? parseProviderEventTime(carrierId === 'spx' ? rawDeliveryTime : rawEventTime)
+    : null;
   const sanitizedPayload = sanitizeWebhookPayload(payload);
 
   const txResult = await withTransaction(pool, async client => {
@@ -1877,8 +1894,8 @@ async function handleCarrierWebhook(pool, config, carrierId, payload, { headers 
     const webhookDeliveryEvidence = resolveVerifiedDeliveryEvent(shipment, {
       normalizedStatus,
       trackingNumber: shipment.tracking_number,
-      eventTime: incomingEventTime,
-      sourceVerified: true,
+      eventTime: incomingDeliveryTime,
+      sourceVerified: Boolean(incomingDeliveryTime),
       source: 'carrier_event'
     });
 
@@ -2527,13 +2544,16 @@ function createShippingManagement(pool, config, { fetcher, finance } = {}) {
   const handleGuestTrackingLookup = async (req, res, next) => {
       try {
         res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+        res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+        if (req.method === 'GET' && req.query && Object.prototype.hasOwnProperty.call(req.query, 'token') && String(req.query.token || '').trim() !== '') {
+          return res.status(400).json({
+            error: 'Không truyền mã tra cứu qua URL. Vui lòng gửi qua header X-Tracking-Token hoặc POST /api/shipping/tracking/:orderNumber.'
+          });
+        }
         const orderNumber = String(req.params.orderNumber).trim();
         const customerId = req.session?.customer?.id || null;
         const bearerToken = parseBearerToken(req.headers.authorization);
-        const guestToken = String((req.method === 'POST' ? req.body?.token : req.query?.token) || req.headers['x-tracking-token'] || bearerToken || '').trim();
-        if (req.method === 'GET' && req.query?.token) {
-          res.set('X-GAERU-Deprecation', 'Use X-Tracking-Token header or POST /api/shipping/tracking/:orderNumber');
-        }
+        const guestToken = String((req.method === 'POST' ? req.body?.token : '') || req.headers['x-tracking-token'] || bearerToken || '').trim();
         const hasValidGuestToken = guestToken ? verifyGuestTrackingToken(config, orderNumber, guestToken) : false;
 
         if (!customerId && !hasValidGuestToken) {

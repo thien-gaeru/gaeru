@@ -483,8 +483,8 @@ function createTrackingApi(pool, config = {}) {
 
   async function handleLookup(req, res, next) {
     try {
-      const data = req.method === 'POST' ? req.body : req.query;
-      const parsed = lookupSchema.safeParse(data);
+      res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+      const parsed = lookupSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({
           error: parsed.error.issues[0]?.message || 'Dữ liệu tra cứu chưa hợp lệ.'
@@ -492,10 +492,6 @@ function createTrackingApi(pool, config = {}) {
       }
 
       const result = await getOrderTrackingDetails(pool, parsed.data);
-      res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-      if (req.method === 'GET' && req.query?.challenge) {
-        res.set('X-GAERU-Deprecation', 'Use POST /api/tracking/lookup so challenge is not sent in URL query string');
-      }
       if (!result.found) {
         return res.status(404).json({ error: result.error });
       }
@@ -507,7 +503,16 @@ function createTrackingApi(pool, config = {}) {
   }
 
   router.post('/tracking/lookup', lookupLimiter, handleLookup);
-  router.get('/tracking/lookup', lookupLimiter, handleLookup);
+  router.get('/tracking/lookup', lookupLimiter, (_req, res) => {
+    res.set({
+      'Allow': 'POST',
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer'
+    });
+    return res.status(405).json({
+      error: 'Vui lòng sử dụng phương thức POST /api/tracking/lookup để bảo vệ thông tin tra cứu.'
+    });
+  });
 
   const returnSchema = z.object({
     orderNumber: z.string().trim().min(3).max(64),

@@ -43,16 +43,30 @@ function isValidCalendarParts(year, month, day, hour = 0, minute = 0, second = 0
 
 function parseCarrierEventTime(raw) {
   if (raw === null || raw === undefined || raw === '') return null;
-  if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? raw : null;
+  if (raw instanceof Date) {
+    if (!Number.isFinite(raw.getTime())) return null;
+    const year = raw.getUTCFullYear();
+    return year >= 2000 && year <= 2100 ? raw : null;
+  }
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw) || raw <= 0) return null;
     const ms = raw >= 1e11 ? raw : (raw >= 1e9 ? raw * 1000 : NaN);
     if (!Number.isFinite(ms)) return null;
     const d = new Date(ms);
-    return Number.isFinite(d.getTime()) ? d : null;
+    if (!Number.isFinite(d.getTime())) return null;
+    const year = d.getUTCFullYear();
+    return year >= 2000 && year <= 2100 ? d : null;
   }
   const str = String(raw).trim();
   if (!str) return null;
+  if (/^\d{10}(?:\d{3})?$/.test(str)) {
+    const num = Number(str);
+    const ms = str.length === 13 ? num : num * 1000;
+    const d = new Date(ms);
+    if (!Number.isFinite(d.getTime())) return null;
+    const year = d.getUTCFullYear();
+    return year >= 2000 && year <= 2100 ? d : null;
+  }
 
   const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/.exec(str);
   if (dmy) {
@@ -776,6 +790,8 @@ const viettelAdapter = {
       statusDescription: authoritative?.description || 'Đang cập nhật hành trình',
       eventTime: providerEventAt,
       providerEventAt,
+      verifiedDeliveryAt: finalStatus === 'delivered' ? providerEventAt : null,
+      deliveryTimeVerified: finalStatus === 'delivered' && Boolean(providerEventAt),
       observedAt,
       history: cleanHistory
     };
@@ -916,22 +932,74 @@ const spxAdapter = {
     const res = await readBoundedJson(response, { label: 'SPX' });
     if (!carrierResponse.succeeded('spx', res)) throw fail('SPX chưa xác nhận kết quả tra cứu.', 502);
     const rawStatus = res.data?.status || 'pending';
+    const normalizedStatus = normalizeCarrierStatus('spx', rawStatus);
     const observedAt = new Date().toISOString();
-    const rawSpxTime = res.data?.delivered_time || res.data?.delivery_time || res.data?.event_time || res.data?.update_time || null;
-    const parsedSpxTime = parseCarrierEventTime(rawSpxTime);
-    const providerEventAt = parsedSpxTime ? parsedSpxTime.toISOString() : null;
+
+    // VT-02 (fail-closed): Parse optional SPX tracking history array if provided, and NEVER treat
+    // generic top-level `event_time` / `update_time` as verified delivery evidence for `delivered`.
+    const rawHistory = Array.isArray(res.data?.tracking_list)
+      ? res.data.tracking_list
+      : (Array.isArray(res.data?.history) ? res.data.history : []);
+    const mappedHistory = rawHistory.map((item, index) => {
+      const itemRawStatus = item?.status || item?.tracking_code || '';
+      const itemStatus = normalizeCarrierStatus('spx', itemRawStatus);
+      const itemRawTime = item?.delivered_time || item?.delivery_time || item?.actual_time || item?.timestamp || item?.event_time || item?.time || null;
+      const itemParsed = parseCarrierEventTime(itemRawTime);
+      const itemEventAt = itemParsed ? itemParsed.toISOString() : null;
+      return {
+        providerEventAt: itemEventAt,
+        observedAt,
+        timestamp: itemEventAt,
+        status: itemStatus,
+        rawStatus: String(itemRawStatus),
+        location: item?.location || item?.current_location || '',
+        description: item?.message || item?.description || item?.status_description || String(itemRawStatus),
+        _parsedMs: itemParsed ? itemParsed.getTime() : null,
+        _index: index
+      };
+    });
+
+    const explicitDeliveryRaw = res.data?.delivered_time || res.data?.delivery_time || null;
+    const parsedExplicitDelivery = parseCarrierEventTime(explicitDeliveryRaw);
+    let verifiedDeliveryAt = null;
+    if (normalizedStatus === 'delivered') {
+      if (parsedExplicitDelivery) {
+        verifiedDeliveryAt = parsedExplicitDelivery.toISOString();
+      } else {
+        const deliveredEvents = mappedHistory
+          .filter((entry) => entry.status === 'delivered' && entry._parsedMs !== null)
+          .sort((a, b) => a._parsedMs - b._parsedMs || a._index - b._index);
+        verifiedDeliveryAt = deliveredEvents.length > 0 ? deliveredEvents[0].providerEventAt : null;
+      }
+    }
+
+    const genericEventRaw = res.data?.event_time || res.data?.update_time || null;
+    const parsedGenericEvent = parseCarrierEventTime(genericEventRaw);
+    const genericEventAt = parsedGenericEvent ? parsedGenericEvent.toISOString() : null;
+    const history = mappedHistory.map(({ _parsedMs, _index, ...publicEntry }) => publicEntry);
+    const lastHistoryEventAt = history.length > 0 ? (history[history.length - 1]?.providerEventAt || null) : null;
+
+    // For delivered shipments: expose ONLY verifiedDeliveryAt as providerEventAt/eventTime.
+    // Unverified update_time/event_time stays informational (`unverifiedUpdatedAt`) so shipping-management
+    // records `sync_fallback` instead of locking an immutable `carrier_event` timestamp.
+    const providerEventAt = normalizedStatus === 'delivered'
+      ? verifiedDeliveryAt
+      : (genericEventAt || lastHistoryEventAt);
 
     return {
       success: true,
       carrierId: 'spx',
       trackingNumber,
       carrierStatusRaw: rawStatus,
-      status: normalizeCarrierStatus('spx', rawStatus),
+      status: normalizedStatus,
       statusDescription: res.data?.status_description || rawStatus,
       eventTime: providerEventAt,
       providerEventAt,
+      verifiedDeliveryAt,
+      deliveryTimeVerified: normalizedStatus === 'delivered' && Boolean(verifiedDeliveryAt),
+      unverifiedUpdatedAt: normalizedStatus === 'delivered' && !verifiedDeliveryAt ? genericEventAt : null,
       observedAt,
-      history: []
+      history
     };
   },
 

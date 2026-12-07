@@ -169,7 +169,10 @@ test("password reset requires matching email and phone, sends a single-use link,
     connect: async () => ({
       query: async (sql, values) => {
         if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
-        if (sql.includes("SELECT id FROM customers WHERE id = $1 FOR UPDATE")) return { rows: [{ id: customer.id }] };
+        if (sql.includes("SELECT 1 FROM customers WHERE id=$1")) return { rows: [{ 1: 1 }] };
+        if (sql.includes("FROM customers WHERE id=$1 FOR UPDATE") || sql.includes("SELECT id FROM customers WHERE id = $1 FOR UPDATE")) {
+          return { rows: [{ ...customer, active: true, deleted_at: null }] };
+        }
         if (sql.includes("DELETE FROM customer_password_reset_tokens")) {
           savedTokens.clear();
           return { rows: [] };
@@ -177,6 +180,9 @@ test("password reset requires matching email and phone, sends a single-use link,
         if (sql.includes("INSERT INTO customer_password_reset_tokens")) {
           savedTokens.set(values[1], customer.id);
           return { rows: [] };
+        }
+        if (sql.includes("SELECT customer_id AS") && sql.includes("FROM customer_password_reset_tokens") && !sql.includes("FOR UPDATE")) {
+          return { rows: !tokenUsed && savedTokens.has(values[0]) ? [{ customerId: customer.id }] : [] };
         }
         if (sql.includes("FROM customer_password_reset_tokens") && sql.includes("FOR UPDATE")) {
           return { rows: !tokenUsed && savedTokens.has(values[0]) ? [{
@@ -286,7 +292,10 @@ test("unverified customers can log in and verify their email with a single-use l
           const storedToken = verificationTokens.get(values[0]);
           return { rows: storedToken ? [{ customerId: storedToken.customerId }] : [] };
         }
-        if (sql.includes("SELECT id FROM customers WHERE id = $1 FOR UPDATE")) return { rows: [{ id: customer.id }] };
+        if (sql.includes("SELECT 1 FROM customers WHERE id=$1")) return { rows: [{ 1: 1 }] };
+        if (sql.includes("FROM customers WHERE id=$1 FOR UPDATE") || sql.includes("SELECT id FROM customers WHERE id = $1 FOR UPDATE")) {
+          return { rows: [{ ...customer, active: true, deleted_at: null }] };
+        }
         if (sql.includes("SELECT id FROM customer_email_verification_tokens") && sql.includes("FOR UPDATE")) {
           return { rows: verificationTokens.has(values[0]) ? [{ id: verificationTokens.get(values[0]).id }] : [] };
         }
