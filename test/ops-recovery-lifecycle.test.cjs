@@ -176,3 +176,43 @@ test('REL-01: auto-recovery fails closed and preserves recovery assets if previo
   const backups2=fs.readdirSync(f2.releases).filter(n=>n.startsWith('.gaeru-recovery.'));
   assert.equal(backups2.length,1);
 });
+
+test('OPS-03: pre-deploy warns on missing active manifest, fails closed under GAERU_REQUIRE_PREVIOUS_MANIFEST=1, and rehearses post-DDL compatible rollback',t=>{
+  // 1. Default mode emits pre-deploy warning when active release lacks release-schema-contract.json
+  const fWarn=fixture(t);
+  git(fWarn.active,'rm','--quiet','release-schema-contract.json');
+  git(fWarn.active,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','legacy-no-manifest');
+  const rWarn=run(fWarn,'success');
+  assert.equal(rWarn.status,0,rWarn.stderr);
+  assert.match(rWarn.stderr,/WARNING: Active release .* missing release-schema-contract\.json/);
+  consistent(fWarn,'two');
+
+  // 2. Strict mode GAERU_REQUIRE_PREVIOUS_MANIFEST=1 fails closed BEFORE mutating APP_DIR
+  const fStrict=fixture(t);
+  git(fStrict.active,'rm','--quiet','release-schema-contract.json');
+  git(fStrict.active,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','legacy-no-manifest');
+  const prevEnv=process.env.GAERU_REQUIRE_PREVIOUS_MANIFEST;
+  process.env.GAERU_REQUIRE_PREVIOUS_MANIFEST='1';
+  let rStrict;
+  try { rStrict=run(fStrict,'success'); } finally {
+    if (prevEnv === undefined) delete process.env.GAERU_REQUIRE_PREVIOUS_MANIFEST;
+    else process.env.GAERU_REQUIRE_PREVIOUS_MANIFEST=prevEnv;
+  }
+  assert.notEqual(rStrict.status,0);
+  assert.match(rStrict.stderr,/GAERU_REQUIRE_PREVIOUS_MANIFEST=1 rejected deploy/);
+  consistent(fStrict,'one');
+
+  // 3. Post-DDL compatible rollback rehearsal: new release adds additive migration file,
+  // activation fails health check -> auto-recovery verifies previous manifest compatibility and boots previous release cleanly
+  const fRehearse=fixture(t);
+  write(path.join(fRehearse.target,'db/additive-rehearsal-20261207.sql'),'-- additive rehearsal migration\n');
+  git(fRehearse.target,'add','.');
+  git(fRehearse.target,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--quiet','-m','additive-ddl');
+  fRehearse.sha=git(fRehearse.target,'rev-parse','HEAD');
+  const rRehearse=run(fRehearse,'health-failure');
+  assert.notEqual(rRehearse.status,0);
+  assert.match(rRehearse.stderr,/RECOVERY_VERIFIED=/,rRehearse.stderr);
+  consistent(fRehearse,'one');
+  assert.equal(fs.existsSync(path.join(fRehearse.active,'db/additive-rehearsal-20261207.sql')),false);
+  recoveryOwnership(fRehearse);
+});

@@ -6,7 +6,7 @@ const nodemailer = require("nodemailer");
 const { z } = require("zod");
 const { requireCsrf } = require("./security");
 const { withTransaction } = require("./db");
-const { isDisposableEmail, isPermanentSendMailError, isValidVietnamMobile, checkCustomerPhoneStatus, checkCustomerRegEmailStatus, sendRegistrationNotificationEmail, autoLockAccount } = require("./customer-lifecycle");
+const { isDisposableEmail, isPermanentSendMailError, isValidVietnamMobile, checkCustomerPhoneStatus, checkCustomerRegEmailStatus, deliverRegistrationNotificationEmail, autoLockAccount } = require("./customer-lifecycle");
 
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync(randomBytes(24).toString("hex"), 12);
 const registrationSchema = z.object({
@@ -94,20 +94,31 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
       const customer = result.rows[0];
 
       if (mailer && smtpConfig?.publicBaseUrl) {
-        let sendOk = false;
+        let delivery = { sent: false, recipientRejected: false, category: "system_error", errorCode: null, responseCode: null };
         try {
-          if (!isDisposableEmail(customer.email)) {
-            sendOk = await sendRegistrationNotificationEmail({
+          if (isDisposableEmail(customer.email)) {
+            delivery = { sent: false, recipientRejected: true, category: "disposable_email", errorCode: null, responseCode: null };
+          } else {
+            delivery = await deliverRegistrationNotificationEmail({
               mailer,
               smtpConfig,
               to: customer.email,
               fullName: customer.fullName
             });
           }
-        } catch (_) {
-          sendOk = false;
+        } catch (err) {
+          const rejected = isPermanentSendMailError(err);
+          delivery = {
+            sent: false,
+            recipientRejected: rejected,
+            category: rejected ? "recipient_rejected" : "system_error",
+            errorCode: err?.code ? String(err.code) : null,
+            responseCode: Number.isFinite(Number(err?.responseCode)) ? Number(err.responseCode) : null
+          };
         }
-        if (!sendOk) {
+        // AUTH-MAIL-01: Only start the 12h auto-lock clock for disposable addresses or confirmed
+        // permanent recipient rejections; never penalize customers for GAERU/SMTP system outages.
+        if (!delivery.sent && delivery.recipientRejected) {
           try {
             await pool.query(
               "UPDATE customers SET reg_email_failed_at = now() WHERE id = $1",
@@ -117,6 +128,28 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
             customer.regEmailWarningRemainingHours = 12;
             customer.regEmailWarningExpiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString();
             customer.regEmailWarningMessage = "Không thể gửi email thông báo đăng ký. Vui lòng kiểm tra hoặc cập nhật lại email trong vòng 12 giờ.";
+          } catch (_) {}
+        } else if (!delivery.sent && delivery.category === "system_error") {
+          try {
+            await require("./audit").appendAudit(pool, {
+              actor: { username: "system", source: "customer_auth" },
+              action: "customer.registration_email.delivery_deferred",
+              entityType: "customer",
+              entityId: customer.id,
+              metadata: {
+                category: delivery.category,
+                errorCode: delivery.errorCode || null,
+                responseCode: delivery.responseCode || null
+              }
+            });
+          } catch (_) {}
+          try {
+            console.warn(JSON.stringify({
+              event: "customer_registration_email_system_error",
+              customerId: customer.id,
+              errorCode: delivery.errorCode || null,
+              responseCode: delivery.responseCode || null
+            }));
           } catch (_) {}
         }
       }
@@ -333,19 +366,26 @@ function createCustomerAuthRouter(pool, { smtpConfig = null, mailer = createMail
 
       const token = randomBytes(32).toString("base64url");
       const tokenHash = createHash("sha256").update(token).digest("hex");
-      await withTransaction(pool, async (client) => {
-        await client.query("SELECT id FROM customers WHERE id = $1 FOR UPDATE", [customer.id]);
+      const tokenIssued = await withTransaction(pool, async (client) => {
+        // Canonical lock order (ACC-02 / AUTH-MAIL-01): account_security -> customers -> reset tokens
+        const { lockCustomer } = require("./account-retention");
+        const lockedCustomer = await lockCustomer(client, customer.id);
+        if (!lockedCustomer || !lockedCustomer.active || lockedCustomer.deleted_at) return false;
         await client.query(
           `DELETE FROM customer_password_reset_tokens
            WHERE customer_id = $1 AND used_at IS NULL`,
-          [customer.id]
+          [lockedCustomer.id]
         );
         await client.query(
           `INSERT INTO customer_password_reset_tokens (customer_id, token_hash, expires_at)
            VALUES ($1, $2, now() + interval '30 minutes')`,
-          [customer.id, tokenHash]
+          [lockedCustomer.id, tokenHash]
         );
+        return true;
       });
+      if (!tokenIssued) {
+        return res.json({ message: "Nếu thông tin khớp với tài khoản, GAERU sẽ gửi hướng dẫn khôi phục đến email đã đăng ký." });
+      }
 
       const resetUrl = new URL("/tai-khoan", smtpConfig.publicBaseUrl);
       resetUrl.hash = "password-reset";

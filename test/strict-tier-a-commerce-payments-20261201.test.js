@@ -589,6 +589,7 @@ test('TA-005: customer-auth registration 23505 race, SMTP failures, non-enumerat
   const mailer = {
     async sendMail(msg) {
       if (smtpMode === 'throw') throw Object.assign(new Error('Synthetic SMTP transient failure'), { code: 'ETIMEDOUT' });
+      if (smtpMode === 'reject') throw Object.assign(new Error('550 5.1.1 User unknown: recipient address rejected'), { responseCode: 550 });
       sentEmails.push(msg);
       return { messageId: 'ok' };
     }
@@ -616,8 +617,8 @@ test('TA-005: customer-auth registration 23505 race, SMTP failures, non-enumerat
     assert.equal((await pool.query("SELECT COUNT(*)::int AS n FROM customers WHERE email = 'race@gaeru.com'")).rows[0].n, 1);
   });
 
-  await t.test('registration SMTP throw records reg_email_failed_at warning while no-SMTP router registers cleanly', async () => {
-    smtpMode = 'throw';
+  await t.test('registration permanent recipient rejection records reg_email_failed_at while transient SMTP outage and no-SMTP do not', async () => {
+    smtpMode = 'reject';
     const cWarn = createHttpsClient(base);
     const csrfW = (await cWarn.request('/fixture/csrf')).data.csrfToken;
     const rWarn = await cWarn.request('/api/customer-auth/register', {
@@ -625,11 +626,24 @@ test('TA-005: customer-auth registration 23505 race, SMTP failures, non-enumerat
       csrf: csrfW,
       body: { fullName: 'Warn User', email: 'warn@gaeru.com', phone: '0912345679', password: 'Strong-Password-123!' }
     });
-    smtpMode = 'ok';
     assert.equal(rWarn.status, 200);
     assert.equal(rWarn.data.customer.regEmailWarning, true);
     const warnRow = (await pool.query("SELECT reg_email_failed_at FROM customers WHERE email = 'warn@gaeru.com'")).rows[0];
     assert.ok(warnRow.reg_email_failed_at);
+
+    smtpMode = 'throw';
+    const cTransient = createHttpsClient(base);
+    const csrfT = (await cTransient.request('/fixture/csrf')).data.csrfToken;
+    const rTransient = await cTransient.request('/api/customer-auth/register', {
+      method: 'POST',
+      csrf: csrfT,
+      body: { fullName: 'Transient User', email: 'transient@gaeru.com', phone: '0912345681', password: 'Strong-Password-123!' }
+    });
+    smtpMode = 'ok';
+    assert.equal(rTransient.status, 200);
+    assert.equal(rTransient.data.customer.regEmailWarning, undefined);
+    const transientRow = (await pool.query("SELECT reg_email_failed_at FROM customers WHERE email = 'transient@gaeru.com'")).rows[0];
+    assert.equal(transientRow.reg_email_failed_at, null);
 
     const cNoSmtp = createHttpsClient(base);
     const csrfN = (await cNoSmtp.request('/fixture/csrf')).data.csrfToken;

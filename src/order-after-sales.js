@@ -237,12 +237,15 @@ async function restockReturnedItems(client, row, actor) {
   }
   for (const item of items) {
     await client.query('SELECT id FROM product_variants WHERE id=$1 FOR UPDATE', [item.replacement_variant_id]);
+    const target = await inventory.resolveActiveRestockWarehouse(client, item.warehouse_id);
     const stock = (await client.query('SELECT quantity FROM warehouse_stock WHERE warehouse_id=$1 AND variant_id=$2',
-      [item.warehouse_id, item.replacement_variant_id])).rows[0];
+      [target.warehouseId, item.replacement_variant_id])).rows[0];
     await inventory.adjustWarehouseStock(client, {
-      warehouseId: item.warehouse_id, variantId: item.replacement_variant_id,
+      warehouseId: target.warehouseId, variantId: item.replacement_variant_id,
       delta: Number(item.quantity), expectedQuantity: Number(stock?.quantity || 0),
-      reason: 'Tái nhập kho hàng đã xuất đổi từ hồ sơ hoàn trả RMA',
+      reason: target.redirected
+        ? 'Tái nhập kho hàng đã xuất đổi từ hồ sơ hoàn trả RMA (chuyển về kho đang hoạt động do kho xuất gốc đã ngừng hoạt động)'
+        : 'Tái nhập kho hàng đã xuất đổi từ hồ sơ hoàn trả RMA',
       requestKey: `after-sales-exch-restock:${row.id}:${item.id}`, actor
     });
   }

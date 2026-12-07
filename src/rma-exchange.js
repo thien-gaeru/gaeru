@@ -230,10 +230,25 @@ async function voidExchange(pool, { caseId, data, actor }) {
   const result = await withTransaction(pool, client => request(client, caseId, data, actor, 'rma_exchange_void', async () => {
     const row = await lockCase(client, caseId, data.version), issue = await readIssue(client, caseId, data.issueId);
     if (!issue || issue.status !== 'posted' || row.status !== 'received' || !['none', 'preparing'].includes(row.outbound_status)) throw fail('Chỉ hoàn lại chứng từ đang hiệu lực trước khi bàn giao hàng đổi cho vận chuyển.');
-    await adjust(client, issue.id, issue.warehouseId, issue.items, 1, actor, 'Hoàn lại xuất đổi RMA ' + (row.rma_number || caseId) + ': ' + data.reason);
+    const target = await inventory.resolveActiveRestockWarehouse(client, issue.warehouseId);
+    const voidReason = 'Hoàn lại xuất đổi RMA ' + (row.rma_number || caseId) + ': ' + data.reason
+      + (target.redirected ? ' (chuyển về kho đang hoạt động do kho xuất gốc đã ngừng hoạt động)' : '');
+    await adjust(client, issue.id, target.warehouseId, issue.items, 1, actor, voidReason);
     await client.query("UPDATE rma_exchange_issues SET status='voided',voided_by=$2,voided_at=now(),void_reason=$3 WHERE id=$1", [issue.id, actor.username, data.reason]);
     const version = (await client.query("UPDATE order_after_sales SET version=version+1,outbound_status='none',outbound_carrier=NULL,outbound_tracking_number=NULL,updated_at=now() WHERE id=$1 RETURNING version", [caseId])).rows[0].version;
-    await appendAudit(client, { actor, action: 'rma.exchange.void', entityType: 'order_after_sales', entityId: caseId, metadata: { issueId: issue.id, reason: data.reason, requestKey: data.requestKey } });
+    await appendAudit(client, {
+      actor,
+      action: 'rma.exchange.void',
+      entityType: 'order_after_sales',
+      entityId: caseId,
+      metadata: {
+        issueId: issue.id,
+        reason: data.reason,
+        requestKey: data.requestKey,
+        restockWarehouseId: target.warehouseId,
+        ...(target.redirected ? { redirectedFromWarehouseId: issue.warehouseId } : {})
+      }
+    });
     return { issue: await readIssue(client, caseId, issue.id), version, existing: false };
   }));
   try { require('./cache').invalidateTags(['orders', 'product:list', 'catalog', 'search-index', 'stock'], { immediate: true }); } catch {}

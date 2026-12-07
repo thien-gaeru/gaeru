@@ -73,7 +73,9 @@
       '<small>Mã hồ sơ: ' + escape(w.id) + '</small>' +
       (editable && action === 'active' ?
         '<div class="warranty-quick-bar">' +
-          (!isSpam ? '<button type="button" class="primary-button warranty-quick-btn" data-w-quick-approve="' + escape(w.id) + '" data-w-date="' + escape(w.claimedPurchaseDate || w.purchaseDate || today) + '">✓ Duyệt nhanh 1 chạm</button>' : '') +
+          (!isSpam && (w.claimedPurchaseDate || w.purchaseDate)
+            ? '<button type="button" class="primary-button warranty-quick-btn" data-w-quick-approve="' + escape(w.id) + '" data-w-date="' + escape(w.claimedPurchaseDate || w.purchaseDate) + '">✓ Duyệt nhanh 1 chạm</button>'
+            : (!isSpam ? '<button type="button" class="secondary-button warranty-quick-btn" data-w-open-manual="' + escape(w.id) + '">Nhập ngày mua theo chứng từ</button>' : '')) +
           (isSpam ? '<button type="button" class="secondary-button warranty-quick-btn is-danger" data-w-quick-reject="' + escape(w.id) + '">✕ Không duyệt (Rác)</button>' : '') +
         '</div>' : '') +
       (!w.automatic && ['pending', 'rejected'].includes(w.status) && admin.can('warranty.approve') ?
@@ -256,13 +258,33 @@
       return;
     }
 
+    const openManual = e.target.closest('[data-w-open-manual]');
+    if (openManual) {
+      const card = openManual.closest('.warranty-product');
+      const disclosure = card?.querySelector('.warranty-manual-disclosure');
+      const dateInput = card?.querySelector('input[name="purchaseDate"]');
+      if (disclosure) disclosure.open = true;
+      if (dateInput && typeof dateInput.focus === 'function') dateInput.focus();
+      admin.showGlobal('Hồ sơ chưa có ngày mua. Hãy đối chiếu chứng từ và nhập ngày mua thủ công.', true);
+      return;
+    }
+
     const quickApprove = e.target.closest('[data-w-quick-approve]');
     if (quickApprove) {
       if (quickApprove.dataset.busy === 'true') return;
       const w = rows.find(item => item.id === quickApprove.dataset.wQuickApprove);
       if (!w) return;
+      const purchaseDate = quickApprove.dataset.wDate || w.claimedPurchaseDate || w.purchaseDate || '';
+      if (!purchaseDate) {
+        const card = quickApprove.closest('.warranty-product');
+        const disclosure = card?.querySelector('.warranty-manual-disclosure');
+        const dateInput = card?.querySelector('input[name="purchaseDate"]');
+        if (disclosure) disclosure.open = true;
+        if (dateInput && typeof dateInput.focus === 'function') dateInput.focus();
+        admin.showGlobal('Hồ sơ chưa có ngày mua. Hãy đối chiếu chứng từ và nhập ngày mua thủ công.', true);
+        return;
+      }
       quickApprove.dataset.busy = 'true';
-      const purchaseDate = quickApprove.dataset.wDate || w.claimedPurchaseDate || w.purchaseDate || new Date().toISOString().slice(0, 10);
       const ok = window.GAERUNotify?.confirm
         ? await window.GAERUNotify.confirm('Kích hoạt bảo hành 12 tháng cho ' + (w.productName || 'sản phẩm') + ' (ngày mua: ' + purchaseDate + ')?', { title: 'Duyệt nhanh bảo hành', confirmText: 'Xác nhận kích hoạt' })
         : false;

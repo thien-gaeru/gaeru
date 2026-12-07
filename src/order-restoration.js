@@ -71,8 +71,30 @@ async function restoreOrder(client,{id,data,actor,inventory=require('./inventory
    }
   }
  }
+ const reopenedWarranties=(await client.query(
+  `UPDATE warranty_activations w
+      SET status='pending',
+          reason='',
+          auto_rejected_reason_code=NULL,
+          auto_rejected_order_version=NULL,
+          version=w.version+1,
+          updated_at=now()
+     FROM order_items oi
+    WHERE w.order_item_id=oi.id
+      AND oi.order_id=$1
+      AND w.automatic=true
+      AND w.status='rejected'
+      AND w.auto_rejected_reason_code='order_cancelled'
+      AND w.withdrawn_at IS NULL
+      AND oi.warranty_months=12
+   RETURNING w.id,w.order_item_id AS "orderItemId",w.unit_number AS "unitNumber",w.version`,
+  [id]
+ )).rows;
  const restored=(await client.query("UPDATE orders SET status='pending',updated_at=now() WHERE id=$1 RETURNING id,order_number AS \"orderNumber\",status,payment_status AS \"paymentStatus\",management_version AS version",[id])).rows[0];
- await audit(client,{actor,action:'order.restore',entityType:'order',entityId:id,before:{status:'cancelled',version:order.management_version},after:restored,metadata:{requestKey:data.requestKey,reason:data.reason,confirmedUnpaid:true}});
+ if(reopenedWarranties.length){
+  await audit(client,{actor,action:'warranty.reopen_on_order_restore',entityType:'order',entityId:id,metadata:{requestKey:data.requestKey,reason:data.reason,reopenedWarrantyIds:reopenedWarranties.map(w=>w.id),count:reopenedWarranties.length}});
+ }
+ await audit(client,{actor,action:'order.restore',entityType:'order',entityId:id,before:{status:'cancelled',version:order.management_version},after:restored,metadata:{requestKey:data.requestKey,reason:data.reason,confirmedUnpaid:true,reopenedWarrantiesCount:reopenedWarranties.length}});
  await client.query('INSERT INTO order_restoration_requests(request_key,order_id,request_hash,result,actor_username) VALUES($1,$2,$3,$4,$5)',[data.requestKey,id,hash,JSON.stringify(restored),actor.username]);
  return restored;
 }

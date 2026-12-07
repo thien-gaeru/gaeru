@@ -86,6 +86,7 @@ async function ingestMarketplaceOrder(client, { channel, shopId, order, autoDedu
   );
 
   let marketplaceOrder;
+  const previousStatus = existingRes.rows[0]?.status || null;
   if (!existingRes.rows.length) {
     const inserted = await client.query(
       `INSERT INTO marketplace_orders (
@@ -283,136 +284,202 @@ async function ingestMarketplaceOrder(client, { channel, shopId, order, autoDedu
     }
   }
 
-  // Case B: Order cancelled or returned ➔ REVERSE STOCK LEDGER (HOÀN TỒN ĐƠN SÀN HỦY/TRẢ)
-  if (['cancelled', 'returned'].includes(normStatus) && marketplaceOrder.stock_deducted && !marketplaceOrder.stock_reversed) {
-    const sourceItems = Array.isArray(marketplaceOrder.items) ? marketplaceOrder.items : items;
-    const reverseItems = [];
-    for (const item of sourceItems) {
-      const variantId = item.variantId || await resolveVariantForSku(client, channel, shopId, item.externalSku);
-      const qty = item.deductedQuantity !== undefined
-        ? Math.max(0, Math.floor(Number(item.deductedQuantity) || 0))
-        : Math.max(1, Math.floor(Number(item.quantity) || 1));
-      if (variantId && qty > 0) {
-        reverseItems.push({ item, variantId: String(variantId), qty });
-      }
-    }
-    reverseItems.sort((a, b) => a.variantId.localeCompare(b.variantId));
-
-    const seenReverseCounts = new Map();
-    for (let revIdx = 0; revIdx < reverseItems.length; revIdx++) {
-      const { item, variantId, qty } = reverseItems[revIdx];
-      const lineOccurrence = (seenReverseCounts.get(variantId) || 0) + 1;
-      seenReverseCounts.set(variantId, lineOccurrence);
-      const lineSuffix = lineOccurrence > 1 ? `:line${lineOccurrence}` : '';
-      const varLock = (await client.query(
-        `SELECT v.id, v.sku, v.name AS "variantName", p.name AS "productName"
-         FROM product_variants v
-         JOIN products p ON p.id = v.product_id
-         WHERE v.id = $1 FOR UPDATE OF v`,
-        [variantId]
-      )).rows[0];
-      let reversedInWarehouses = 0;
-      if (Array.isArray(item.warehouseAllocations) && item.warehouseAllocations.length > 0) {
-        const sortedAllocs = [...item.warehouseAllocations]
-          .filter(alloc => alloc?.warehouseId && Number(alloc.quantity) > 0)
-          .sort((a, b) => String(a.warehouseId).localeCompare(String(b.warehouseId)));
-        for (const alloc of sortedAllocs) {
-          const whRow = (await client.query(
-            'SELECT warehouse_id, quantity FROM warehouse_stock WHERE warehouse_id = $1 AND variant_id = $2 FOR UPDATE',
-            [alloc.warehouseId, variantId]
-          )).rows[0];
-          const allocQty = Number(alloc.quantity);
-          const qtyBefore = Math.max(0, Number(whRow?.quantity) || 0);
-          await client.query(
-            `INSERT INTO warehouse_stock (warehouse_id, variant_id, quantity, updated_at)
-             VALUES ($1, $2, $3, now())
-             ON CONFLICT (warehouse_id, variant_id) DO UPDATE
-               SET quantity = warehouse_stock.quantity + EXCLUDED.quantity, updated_at = now()`,
-            [alloc.warehouseId, variantId, allocQty]
-          );
-          reversedInWarehouses += allocQty;
-          if (varLock) {
-            await recordMarketplaceMovement(client, {
-              eventKey: `marketplace-reverse:${channel}:${shopId}:${order.externalOrderId}:${variantId}:${alloc.warehouseId}${lineSuffix}`,
-              warehouseId: alloc.warehouseId,
-              variant: varLock,
-              movementType: 'sale_release',
-              delta: allocQty,
-              quantityBefore: qtyBefore,
-              quantityAfter: qtyBefore + allocQty,
-              orderId: order.externalOrderId,
-              reason: `Hoàn tồn đơn sàn ${channel.toUpperCase()} (${normStatus}) #${order.externalOrderId}`,
-              actor
-            });
-          }
-        }
-      }
-      const remainderForWh = qty - reversedInWarehouses;
-      if (remainderForWh > 0) {
-        const existingWh = (await client.query(
-          `SELECT ws.warehouse_id, ws.quantity
-           FROM warehouse_stock ws
-           JOIN warehouses w ON w.id = ws.warehouse_id
-           WHERE ws.variant_id = $1
-           ORDER BY (w.code = 'MAIN') DESC, w.active DESC, ws.warehouse_id ASC
-           LIMIT 1
-           FOR UPDATE OF ws`,
-          [variantId]
-        )).rows[0];
-        if (existingWh) {
-          const qtyBefore = Math.max(0, Number(existingWh.quantity) || 0);
-          await client.query(
-            'UPDATE warehouse_stock SET quantity = quantity + $3, updated_at = now() WHERE warehouse_id = $1 AND variant_id = $2',
-            [existingWh.warehouse_id, variantId, remainderForWh]
-          );
-          if (varLock) {
-            await recordMarketplaceMovement(client, {
-              eventKey: `marketplace-reverse:${channel}:${shopId}:${order.externalOrderId}:${variantId}:${existingWh.warehouse_id}:rem${lineSuffix}`,
-              warehouseId: existingWh.warehouse_id,
-              variant: varLock,
-              movementType: 'sale_release',
-              delta: remainderForWh,
-              quantityBefore: qtyBefore,
-              quantityAfter: qtyBefore + remainderForWh,
-              orderId: order.externalOrderId,
-              reason: `Hoàn tồn đơn sàn ${channel.toUpperCase()} (${normStatus}) #${order.externalOrderId}`,
-              actor
-            });
-          }
-        }
-      }
-      await client.query(
-        `UPDATE product_variants
-         SET stock_quantity = stock_quantity + $2, updated_at = now()
-         WHERE id = $1`,
-        [variantId, qty]
-      );
-
-      const eventKey = `marketplace-reverse:${channel}:${shopId}:${order.externalOrderId}:${variantId}${lineSuffix}`;
-      await client.query(
-        `INSERT INTO marketplace_sync_events (channel, event_type, external_order_id, event_key, payload, processed)
-         VALUES ($1, 'stock_reverse', $2, $3, $4, true)
-         ON CONFLICT (event_key) DO NOTHING`,
-        [channel, order.externalOrderId, eventKey, JSON.stringify({ variantId, quantity: qty, status: normStatus })]
-      );
-    }
-
-    await client.query(
-      `UPDATE marketplace_orders SET stock_reversed = true, updated_at = now() WHERE id = $1`,
-      [marketplaceOrder.id]
-    );
-    marketplaceOrder.stock_reversed = true;
-
-    await appendAudit(client, {
-      actor: actor || { username: 'omnichannel_worker', source: 'marketplace' },
-      action: 'marketplace.stock_reverse',
-      entityType: 'marketplace_order',
-      entityId: order.externalOrderId,
-      metadata: { channel, shopId, status: normStatus, itemsCount: items.length }
+  // Case B (MP-RESTOCK-01): Only auto-release stock for pre-handover cancellations when
+  // auto stock mutation is enabled. Returned / returning / refunded / post-shipment orders
+  // must NEVER auto-restock sellable inventory without warehouse receipt & manual reversal.
+  const canAutoReversePreHandoverCancel = Boolean(
+    autoDeductStock &&
+    normStatus === 'cancelled' &&
+    !['shipped', 'completed'].includes(previousStatus) &&
+    marketplaceOrder.stock_deducted &&
+    !marketplaceOrder.stock_reversed
+  );
+  if (canAutoReversePreHandoverCancel) {
+    marketplaceOrder = await reverseMarketplaceOrderStock(client, {
+      marketplaceOrder,
+      channel,
+      shopId,
+      externalOrderId: order.externalOrderId,
+      statusLabel: normStatus,
+      manual: false,
+      reversalMeta: null,
+      actor
     });
   }
 
   return marketplaceOrder;
+}
+
+async function reverseMarketplaceOrderStock(client, {
+  marketplaceOrder,
+  channel,
+  shopId,
+  externalOrderId,
+  statusLabel,
+  manual = false,
+  reversalMeta = null,
+  actor
+}) {
+  const { resolveActiveRestockWarehouse } = require('./inventory');
+  const items = Array.isArray(marketplaceOrder.items) ? marketplaceOrder.items : [];
+  const reverseItems = [];
+  for (const item of items) {
+    const variantId = item.variantId || await resolveVariantForSku(client, channel, shopId, item.externalSku);
+    const qty = item.deductedQuantity !== undefined
+      ? Math.max(0, Math.floor(Number(item.deductedQuantity) || 0))
+      : Math.max(1, Math.floor(Number(item.quantity) || 1));
+    if (variantId && qty > 0) {
+      reverseItems.push({ item, variantId: String(variantId), qty });
+    }
+  }
+  reverseItems.sort((a, b) => a.variantId.localeCompare(b.variantId));
+
+  const seenReverseCounts = new Map();
+  const redirectedWarehouses = [];
+  for (let revIdx = 0; revIdx < reverseItems.length; revIdx++) {
+    const { item, variantId, qty } = reverseItems[revIdx];
+    const lineOccurrence = (seenReverseCounts.get(variantId) || 0) + 1;
+    seenReverseCounts.set(variantId, lineOccurrence);
+    const lineSuffix = lineOccurrence > 1 ? `:line${lineOccurrence}` : '';
+    const varLock = (await client.query(
+      `SELECT v.id, v.sku, v.name AS "variantName", p.name AS "productName"
+       FROM product_variants v
+       JOIN products p ON p.id = v.product_id
+       WHERE v.id = $1 FOR UPDATE OF v`,
+      [variantId]
+    )).rows[0];
+    let reversedInWarehouses = 0;
+    if (Array.isArray(item.warehouseAllocations) && item.warehouseAllocations.length > 0) {
+      const sortedAllocs = [...item.warehouseAllocations]
+        .filter(alloc => alloc?.warehouseId && Number(alloc.quantity) > 0)
+        .sort((a, b) => String(a.warehouseId).localeCompare(String(b.warehouseId)));
+      for (const alloc of sortedAllocs) {
+        const target = await resolveActiveRestockWarehouse(client, alloc.warehouseId);
+        const whRow = (await client.query(
+          'SELECT warehouse_id, quantity FROM warehouse_stock WHERE warehouse_id = $1 AND variant_id = $2 FOR UPDATE',
+          [target.warehouseId, variantId]
+        )).rows[0];
+        const allocQty = Number(alloc.quantity);
+        const qtyBefore = Math.max(0, Number(whRow?.quantity) || 0);
+        await client.query(
+          `INSERT INTO warehouse_stock (warehouse_id, variant_id, quantity, updated_at)
+           VALUES ($1, $2, $3, now())
+           ON CONFLICT (warehouse_id, variant_id) DO UPDATE
+             SET quantity = warehouse_stock.quantity + EXCLUDED.quantity, updated_at = now()`,
+          [target.warehouseId, variantId, allocQty]
+        );
+        reversedInWarehouses += allocQty;
+        if (target.redirected) {
+          redirectedWarehouses.push({ originalWarehouseId: alloc.warehouseId, targetWarehouseId: target.warehouseId, variantId, quantity: allocQty });
+        }
+        if (varLock) {
+          await recordMarketplaceMovement(client, {
+            eventKey: `marketplace-reverse:${channel}:${shopId}:${externalOrderId}:${variantId}:${alloc.warehouseId}${lineSuffix}`,
+            warehouseId: target.warehouseId,
+            variant: varLock,
+            movementType: 'sale_release',
+            delta: allocQty,
+            quantityBefore: qtyBefore,
+            quantityAfter: qtyBefore + allocQty,
+            orderId: externalOrderId,
+            reason: `Hoàn tồn đơn sàn ${channel.toUpperCase()} (${statusLabel}) #${externalOrderId}` + (target.redirected ? ' (chuyển về kho đang hoạt động)' : ''),
+            actor
+          });
+        }
+      }
+    }
+    const remainderForWh = qty - reversedInWarehouses;
+    if (remainderForWh > 0) {
+      const existingWh = (await client.query(
+        `SELECT ws.warehouse_id, ws.quantity
+         FROM warehouse_stock ws
+         JOIN warehouses w ON w.id = ws.warehouse_id
+         WHERE ws.variant_id = $1 AND w.active = true
+         ORDER BY (w.code = 'MAIN') DESC, ws.warehouse_id ASC
+         LIMIT 1
+         FOR UPDATE OF ws`,
+        [variantId]
+      )).rows[0];
+      const fallbackTargetId = existingWh?.warehouse_id || (await resolveActiveRestockWarehouse(client, null)).warehouseId;
+      const lockedRem = existingWh || (await client.query(
+        'SELECT warehouse_id, quantity FROM warehouse_stock WHERE warehouse_id = $1 AND variant_id = $2 FOR UPDATE',
+        [fallbackTargetId, variantId]
+      )).rows[0];
+      const qtyBefore = Math.max(0, Number(lockedRem?.quantity) || 0);
+      await client.query(
+        `INSERT INTO warehouse_stock (warehouse_id, variant_id, quantity, updated_at)
+         VALUES ($1, $2, $3, now())
+         ON CONFLICT (warehouse_id, variant_id) DO UPDATE
+           SET quantity = warehouse_stock.quantity + EXCLUDED.quantity, updated_at = now()`,
+        [fallbackTargetId, variantId, remainderForWh]
+      );
+      if (varLock) {
+        await recordMarketplaceMovement(client, {
+          eventKey: `marketplace-reverse:${channel}:${shopId}:${externalOrderId}:${variantId}:${fallbackTargetId}:rem${lineSuffix}`,
+          warehouseId: fallbackTargetId,
+          variant: varLock,
+          movementType: 'sale_release',
+          delta: remainderForWh,
+          quantityBefore: qtyBefore,
+          quantityAfter: qtyBefore + remainderForWh,
+          orderId: externalOrderId,
+          reason: `Hoàn tồn đơn sàn ${channel.toUpperCase()} (${statusLabel}) #${externalOrderId}`,
+          actor
+        });
+      }
+    }
+    await client.query(
+      `UPDATE product_variants
+       SET stock_quantity = stock_quantity + $2, updated_at = now()
+       WHERE id = $1`,
+      [variantId, qty]
+    );
+
+    const eventKey = `marketplace-reverse:${channel}:${shopId}:${externalOrderId}:${variantId}${lineSuffix}`;
+    await client.query(
+      `INSERT INTO marketplace_sync_events (channel, event_type, external_order_id, event_key, payload, processed)
+       VALUES ($1, 'stock_reverse', $2, $3, $4, true)
+       ON CONFLICT (event_key) DO NOTHING`,
+      [channel, externalOrderId, eventKey, JSON.stringify({ variantId, quantity: qty, status: statusLabel, manual })]
+    );
+  }
+
+  const updatedRes = reversalMeta
+    ? await client.query(
+      `UPDATE marketplace_orders
+       SET stock_reversed = true,
+           raw_payload = CASE
+             WHEN raw_payload IS NULL THEN jsonb_build_object('_reversal', $2::jsonb)
+             WHEN jsonb_typeof(raw_payload) = 'object' THEN raw_payload || jsonb_build_object('_reversal', $2::jsonb)
+             ELSE jsonb_build_object('_original', raw_payload, '_reversal', $2::jsonb)
+           END,
+           updated_at = now()
+       WHERE id = $1
+       RETURNING *`,
+      [marketplaceOrder.id, JSON.stringify(reversalMeta)]
+    )
+    : await client.query(
+      `UPDATE marketplace_orders SET stock_reversed = true, updated_at = now() WHERE id = $1 RETURNING *`,
+      [marketplaceOrder.id]
+    );
+  const updatedOrder = updatedRes.rows[0] || { ...marketplaceOrder, stock_reversed: true };
+
+  await appendAudit(client, {
+    actor: actor || { username: 'omnichannel_worker', source: 'marketplace' },
+    action: 'marketplace.stock_reverse',
+    entityType: 'marketplace_order',
+    entityId: externalOrderId,
+    metadata: {
+      channel,
+      shopId,
+      status: updatedOrder.status,
+      manual,
+      itemsCount: items.length,
+      ...(reversalMeta ? { reversalMeta } : {}),
+      ...(redirectedWarehouses.length ? { redirectedWarehouses } : {})
+    }
+  });
+  return updatedOrder;
 }
 
 // -----------------------------------------------------------------------------
@@ -621,21 +688,27 @@ function createOmnichannelSync(pool, config, { fetcher = fetch } = {}) {
           const order = orderRes.rows[0];
           if (!order.stock_deducted) throw fail('Đơn hàng sàn chưa từng trừ tồn kho nội bộ.', 409);
           if (order.stock_reversed) throw fail('Đơn hàng sàn đã được hoàn tồn kho trước đó.', 409);
-          return await ingestMarketplaceOrder(client, {
+          const customReason = typeof req.body?.reason === 'string' && req.body.reason.trim()
+            ? req.body.reason.trim().slice(0, 300)
+            : 'manual_reverse_stock';
+          const receiptRef = typeof req.body?.receiptRef === 'string' && req.body.receiptRef.trim()
+            ? req.body.receiptRef.trim().slice(0, 120)
+            : null;
+          // MP-RESTOCK-01: Preserve original marketplace order status; do NOT overwrite to 'cancelled'.
+          return await reverseMarketplaceOrderStock(client, {
+            marketplaceOrder: order,
             channel: order.channel,
             shopId: order.shop_id,
-            order: {
-              externalOrderId: order.external_order_id,
-              rawStatus: 'cancelled',
-              items: order.items,
-              reversalMeta: {
-                reversedAt: new Date().toISOString(),
-                reversedBy: req.admin?.username || 'admin',
-                previousStatus: order.status,
-                reason: 'manual_reverse_stock'
-              }
+            externalOrderId: order.external_order_id,
+            statusLabel: order.status,
+            manual: true,
+            reversalMeta: {
+              reversedAt: new Date().toISOString(),
+              reversedBy: req.admin?.username || 'admin',
+              originalStatus: order.status,
+              reason: customReason,
+              ...(receiptRef ? { receiptRef } : {})
             },
-            autoDeductStock: false,
             actor: req.admin
           });
         });

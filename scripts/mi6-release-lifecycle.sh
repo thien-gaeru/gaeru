@@ -320,6 +320,13 @@ gaeru_prepare_transaction() {
   GAERU_NEW_LOCK_SHA=$(sha256sum "$target/package-lock.json" | awk '{print $1}') || return 1
   gaeru_validate_dependencies "$APP_DIR/node_modules" "$GAERU_OLD_LOCK_SHA" || { echo 'ERROR: Existing dependencies do not match the production lock; rebuild with npm ci --omit=dev before release' >&2; return 1; }
   gaeru_assert_schema_compatibility "$target" || return 1
+  if [ ! -f "$APP_DIR/release-schema-contract.json" ] || [ -L "$APP_DIR/release-schema-contract.json" ]; then
+    echo "WARNING: Active release $GAERU_PREVIOUS_SHA is missing release-schema-contract.json; automatic rollback will fail closed if activation fails after DDL" >&2
+    if [ "${GAERU_REQUIRE_PREVIOUS_MANIFEST:-0}" = "1" ]; then
+      echo "ERROR: GAERU_REQUIRE_PREVIOUS_MANIFEST=1 rejected deploy over active release $GAERU_PREVIOUS_SHA without release-schema-contract.json" >&2
+      return 1
+    fi
+  fi
   GAERU_RECOVERY_DIR=$(mktemp -d "$RELEASES_ROOT/.gaeru-recovery.XXXXXX") || return 1
   chmod 0700 "$GAERU_RECOVERY_DIR" || return 1
   GAERU_OLD_LIST="$GAERU_RECOVERY_DIR/old-files"

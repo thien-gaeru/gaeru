@@ -77,8 +77,24 @@ function isDisposableEmail(email) {
 
 function isPermanentSendMailError(error) {
   if (!error) return false;
+  const errCode = String(error.code || '').toUpperCase();
+  const transientOrSystemCodes = new Set([
+    'EAUTH',
+    'ETIMEDOUT',
+    'ESOCKET',
+    'ECONNECTION',
+    'ECONNREFUSED',
+    'ECONNRESET',
+    'EHOSTUNREACH',
+    'ENETUNREACH',
+    'EAI_AGAIN',
+    'ENOTFOUND',
+    'EDNS'
+  ]);
+  if (transientOrSystemCodes.has(errCode)) return false;
   const code = Number(error.responseCode);
-  if ([550, 551, 552, 553, 554].includes(code)) return true;
+  if (code === 530 || code === 534 || code === 535 || (code >= 400 && code < 500)) return false;
+  if ([550, 551, 553, 554].includes(code)) return true;
   const msg = String(error.message || '').toLowerCase();
   const markers = [
     'address rejected',
@@ -89,8 +105,9 @@ function isPermanentSendMailError(error) {
     'no mailbox',
     'domain not found',
     'no mx record',
-    'enotfound',
-    'recipient rejected'
+    'recipient rejected',
+    'does not exist',
+    'no such user'
   ];
   return markers.some(m => msg.includes(m));
 }
@@ -240,12 +257,12 @@ function checkCustomerRegEmailStatus(customer, now = new Date()) {
   };
 }
 
-async function sendRegistrationNotificationEmail({ mailer, smtpConfig, to, fullName }) {
+async function deliverRegistrationNotificationEmail({ mailer, smtpConfig, to, fullName }) {
   if (!mailer || !smtpConfig?.from || !smtpConfig?.publicBaseUrl) {
-    return false;
+    return { sent: false, recipientRejected: false, category: 'not_configured', errorCode: null, responseCode: null };
   }
   if (isDisposableEmail(to)) {
-    return false;
+    return { sent: false, recipientRejected: true, category: 'disposable_email', errorCode: null, responseCode: null };
   }
   const accountUrl = new URL('/tai-khoan', smtpConfig.publicBaseUrl).toString();
 
@@ -259,10 +276,22 @@ async function sendRegistrationNotificationEmail({ mailer, smtpConfig, to, fullN
       html: require('./smtp-delivery').renderGaeruEmailHtml({ config: { smtp: smtpConfig }, heading: 'Chào mừng bạn gia nhập GAERU', badge: 'THÀNH VIÊN MỚI', badgeTone: 'green', preheader: `Tài khoản GAERU (${to}) đã sẵn sàng để đặt hàng và kích hoạt bảo hành CARE+.`, leadText: `Xin chào ${fullName}, chúc mừng bạn đã đăng ký tài khoản thành viên GAERU thành công. Từ nay bạn có thể theo dõi đơn hàng, quản lý bảo hành điện tử và nhận ưu đãi riêng trong một nơi duy nhất.`, htmlBodyText: '', summaryRows: [{ label: 'Chủ tài khoản', value: fullName }, { label: 'Email đăng nhập', value: to }, { label: 'Tiện ích tài khoản', value: 'Đơn hàng · Bảo hành CARE+ · Ưu đãi thành viên' }], actionUrl: accountUrl, actionLabel: 'Mở tài khoản GAERU' }),
       messageId: require('./smtp-delivery').buildMessageId('welcome', { smtp: smtpConfig })
     });
-    return true;
+    return { sent: true, recipientRejected: false, category: 'sent', errorCode: null, responseCode: null };
   } catch (err) {
-    return false;
+    const rejected = isPermanentSendMailError(err);
+    return {
+      sent: false,
+      recipientRejected: rejected,
+      category: rejected ? 'recipient_rejected' : 'system_error',
+      errorCode: err?.code ? String(err.code) : null,
+      responseCode: Number.isFinite(Number(err?.responseCode)) ? Number(err.responseCode) : null
+    };
   }
+}
+
+async function sendRegistrationNotificationEmail({ mailer, smtpConfig, to, fullName }) {
+  const result = await deliverRegistrationNotificationEmail({ mailer, smtpConfig, to, fullName });
+  return result.sent;
 }
 
 async function autoLockAccount(pool, customerId, reason, actor = { username: 'system', source: 'auto_lock' }) {
@@ -575,6 +604,7 @@ module.exports = {
   checkCustomerPhoneStatus,
   phoneInvalidAtAfterReactivation,
   checkCustomerRegEmailStatus,
+  deliverRegistrationNotificationEmail,
   sendRegistrationNotificationEmail,
   autoLockAccount,
   softDeleteCustomer,

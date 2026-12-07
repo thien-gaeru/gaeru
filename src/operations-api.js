@@ -129,9 +129,13 @@ function createOperationsApi(pool) {
           `SELECT EXISTS (SELECT 1 FROM warehouse_stock WHERE warehouse_id=$1 AND quantity>0)
             OR EXISTS (SELECT 1 FROM order_stock_allocations a JOIN orders o ON o.id=a.order_id
                        WHERE a.warehouse_id=$1 AND a.released_at IS NULL AND o.status NOT IN ('completed','cancelled'))
+            OR EXISTS (SELECT 1 FROM order_stock_allocations a JOIN order_after_sales oas ON oas.order_id=a.order_id
+                       WHERE a.warehouse_id=$1 AND a.released_at IS NULL AND oas.status NOT IN ('resolved','rejected'))
+            OR EXISTS (SELECT 1 FROM rma_exchange_issues rei JOIN order_after_sales oas ON oas.id=rei.case_id
+                       WHERE rei.warehouse_id=$1 AND rei.status='posted' AND oas.status NOT IN ('resolved','rejected'))
             OR EXISTS (SELECT 1 FROM purchase_orders WHERE warehouse_id=$1 AND status IN ('draft','submitted','approved','partially_received')) AS busy`, [id]
         );
-        if (busy.rows[0].busy) throw inventory.operationError("Kho còn tồn khả dụng, đơn mua hoặc đơn hàng đang phân bổ. Hãy xử lý trước khi ngừng hoạt động.");
+        if (busy.rows[0].busy) throw inventory.operationError("Kho còn tồn khả dụng, đơn mua, đơn hàng đang phân bổ hoặc hồ sơ đổi/trả RMA đang mở. Hãy xử lý trước khi ngừng hoạt động.");
       }
       const merged = { ...current, ...data };
       const result = await client.query("UPDATE warehouses SET name=$2,address=$3,active=$4,updated_at=now() WHERE id=$1 RETURNING id,code,name,address,active", [id, merged.name, merged.address, merged.active]);

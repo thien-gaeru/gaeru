@@ -39,6 +39,21 @@ async function getMainWarehouse(client) {
   return result.rows[0].id;
 }
 
+async function resolveActiveRestockWarehouse(client, preferredWarehouseId, fallbackWarehouseId = null) {
+  if (preferredWarehouseId) {
+    const preferred = (await client.query("SELECT id,active FROM warehouses WHERE id=$1 FOR SHARE", [preferredWarehouseId])).rows[0];
+    if (preferred?.active) {
+      return { warehouseId: preferred.id, redirected: false, originalWarehouseId: preferred.id };
+    }
+    const targetId = fallbackWarehouseId || await getMainWarehouse(client);
+    await lockWarehouse(client, targetId);
+    return { warehouseId: targetId, redirected: true, originalWarehouseId: preferredWarehouseId };
+  }
+  const targetId = fallbackWarehouseId || await getMainWarehouse(client);
+  await lockWarehouse(client, targetId);
+  return { warehouseId: targetId, redirected: false, originalWarehouseId: null };
+}
+
 async function lockBalance(client, warehouseId, variantId) {
   await client.query(
     "INSERT INTO warehouse_stock (warehouse_id,variant_id,quantity) VALUES ($1,$2,0) ON CONFLICT (warehouse_id,variant_id) DO NOTHING",
@@ -221,20 +236,42 @@ async function releaseOrderStock(client, { orderId, actor, reason } = {}) {
     const balances = await allBalances(client, variantId);
     await verifyBalanceTotal(client, variant, balances);
     let released = 0;
+    const redirectedAllocations = [];
     for (const allocation of allocations.rows) {
-      const before = await lockBalance(client, allocation.warehouseId, variantId);
-      await move(client, { variant, warehouseId: allocation.warehouseId, before, delta: allocation.quantity,
+      const target = await resolveActiveRestockWarehouse(client, allocation.warehouseId, fallbackWarehouseId);
+      const before = await lockBalance(client, target.warehouseId, variantId);
+      const movementReason = target.redirected
+        ? `${releaseReason} (chuyển về kho đang hoạt động do kho gốc đã ngừng hoạt động)`
+        : releaseReason;
+      await move(client, { variant, warehouseId: target.warehouseId, before, delta: allocation.quantity,
         type: "sale_release", eventKey: `release:${orderId}:${variantId}:${allocation.warehouseId}${allocation.reservationCycle ? ':cycle:'+allocation.reservationCycle : ''}`,
-        referenceType: "order", referenceId: orderId, reason: releaseReason, actor });
+        referenceType: "order", referenceId: orderId, reason: movementReason, actor });
       await client.query(
         "UPDATE order_stock_allocations SET released_at=now() WHERE order_id=$1 AND variant_id=$2 AND warehouse_id=$3",
         [orderId, variantId, allocation.warehouseId]
       );
+      if (target.redirected) {
+        redirectedAllocations.push({
+          originalWarehouseId: allocation.warehouseId,
+          targetWarehouseId: target.warehouseId,
+          quantity: allocation.quantity
+        });
+      }
       released += allocation.quantity;
     }
     if (released) {
       await updateAggregate(client, variantId, variant.stockQuantity + released);
-      await appendAudit(client, { actor, action: "inventory.release", entityType: "order", entityId: orderId, metadata: { variantId, quantity: released } });
+      await appendAudit(client, {
+        actor,
+        action: "inventory.release",
+        entityType: "order",
+        entityId: orderId,
+        metadata: {
+          variantId,
+          quantity: released,
+          ...(redirectedAllocations.length ? { redirectedAllocations } : {})
+        }
+      });
     }
   }
 }
@@ -316,4 +353,4 @@ async function receiveStock(client, { warehouseId, variantId, quantity, receiptI
 }
 
 module.exports = { initializeVariantStock, setVariantStock, reserveStock, releaseOrderStock,restoreOrderStock,
-  adjustWarehouseStock, transferStock, receiveStock, operationError, MAX_STOCK };
+  adjustWarehouseStock, transferStock, receiveStock, resolveActiveRestockWarehouse, operationError, MAX_STOCK };

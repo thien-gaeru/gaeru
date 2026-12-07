@@ -534,7 +534,8 @@
         contact.address = '';
         contact.city = '';
       }
-      if (!String(contact.email || '').trim()) delete contact.email;
+      if (!editing && !String(contact.email || '').trim()) delete contact.email;
+      else if (editing) contact.email = String(contact.email || '').trim();
 
       if (account && (form.elements.orderItemId.disabled || !form.elements.orderItemId.value)) {
         throw Error('Chọn sản phẩm trong đơn hàng trước khi đăng ký.');
@@ -554,7 +555,7 @@
       const data = await api(editing ? '/api/warranty-requests/' + editing.id : (account ? '/api/customer/warranties' : '/api/warranty-requests'), editing ? 'PATCH' : 'POST', editing ? { ...body, serial: form.elements.serial?.value || editing?.serial || '', version: editing.version } : { ...body, requestKey: key });
       if (data.managementToken) storeToken(data.activation.id, data.managementToken);
       feedback.textContent = '✓ Đã tiếp nhận đăng ký (Mã hồ sơ: ' + data.activation.id.slice(0, 8).toUpperCase() + '). GAERU sẽ đối chiếu đơn và xác nhận kích hoạt.';
-      if (!customer) feedback.textContent += ' Vui lòng lưu mã hồ sơ ' + data.activation.id + ' để theo dõi kết quả.';
+      if (!customer) feedback.textContent += ' Vui lòng lưu mã hồ sơ ' + data.activation.id + ' (chỉ theo dõi/chỉnh sửa trực tiếp trên trình duyệt này; nếu đổi thiết bị hoặc mất phiên, hãy gửi mã hồ sơ kèm chứng từ cho GAERU Care+ để được hỗ trợ).';
       if (form.elements.externalOrderNumber) form.elements.externalOrderNumber.value = '';
       if (form.elements.productName) form.elements.productName.value = '';
       if (form.elements.serial) form.elements.serial.value = '';
@@ -679,7 +680,7 @@
       if (form.elements.serial) form.elements.serial.value = row.serial || '';
       form.elements.purchaseDate.value = row.claimedPurchaseDate || '';
       for (const name of ['fullName', 'phone', 'address', 'city', 'email']) if (form.elements[name]) form.elements[name].value = '';
-      fillContact({ fullName: row.contactName, phone: row.contactPhone, address: row.contactAddress, city: row.contactCity, email: row.contactEmail || customer?.email });
+      fillContact({ fullName: row.contactName, phone: row.contactPhone, address: row.contactAddress, city: row.contactCity, email: row.contactEmail || '' });
       if ((row.contactEmail || row.claimedPurchaseDate || row.contactAddress) && optionalBox) optionalBox.open = true;
       form.querySelector('[type=submit]').textContent = 'Gửi lại hồ sơ';
       section.querySelector('[data-w-cancel-edit]').hidden = false;
