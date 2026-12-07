@@ -45,6 +45,10 @@ const orderSchema = z.object({
   shippingCarrierId:z.enum(['viettel','spx']).optional(),
   expectedShippingFeeVnd:z.number().int().min(0).max(1000000000).optional(),
   expectedSubtotalVnd:z.number().int().min(0).max(2000000000).optional(),
+  expectedBundleDiscountVnd:z.number().int().min(0).max(2000000000).optional(),
+  expectedVoucherDiscountVnd:z.number().int().min(0).max(2000000000).optional(),
+  expectedLoyaltyDiscountVnd:z.number().int().min(0).max(2000000000).optional(),
+  expectedTotalVnd:z.number().int().min(0).max(2000000000).optional(),
   isTest: z.boolean().optional(),
   voucherCode: z.string().trim().toUpperCase().max(40).optional(),
   loyaltyPointsToRedeem: z.number().int().min(0).max(2000000000).optional(),
@@ -1444,7 +1448,14 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     if (parsedData.expectedSubtotalVnd !== undefined && parsedData.expectedSubtotalVnd !== subtotal) {
       throw Object.assign(
         new Error("Giá hoặc chương trình đã thay đổi. Tải lại trang để xác nhận giá mới trước khi đặt hàng."),
-        { status: 409 }
+        {
+          status: 409,
+          code: "PRICE_CHANGED",
+          pricing: {
+            previous: { subtotalVnd: parsedData.expectedSubtotalVnd, totalVnd: parsedData.expectedTotalVnd },
+            current: { subtotalVnd: subtotal }
+          }
+        }
       );
     }
 
@@ -1464,7 +1475,17 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       ? await require("./shipping-choice").validateSelection(client, parsedData.shippingCarrierId)
       : null;
     if (parsedData.expectedShippingFeeVnd !== undefined && parsedData.expectedShippingFeeVnd !== shippingFee) {
-      throw Object.assign(new Error("Phí vận chuyển đã thay đổi. Tải lại trang trước khi đặt hàng."), { status: 409 });
+      throw Object.assign(
+        new Error("Phí vận chuyển đã thay đổi. Tải lại trang trước khi đặt hàng."),
+        {
+          status: 409,
+          code: "PRICE_CHANGED",
+          pricing: {
+            previous: { shippingFeeVnd: parsedData.expectedShippingFeeVnd, totalVnd: parsedData.expectedTotalVnd },
+            current: { subtotalVnd: subtotal, shippingFeeVnd: shippingFee }
+          }
+        }
+      );
     }
 
     // Sequential discount waterfall (GAERU-006): Combo -> Voucher -> GAERU Xu (capped at remaining payable product subtotal)
@@ -1510,6 +1531,43 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
 
     const totalDiscountVnd = bundleDiscountVnd + voucherDiscountVnd + effectivePointsToRedeem;
     const finalTotal = subtotal + shippingFee - totalDiscountVnd;
+
+    // CHECKOUT-PRICE-01: Reject before holding stock/Xu/voucher or calling payment gateways
+    // if server-recalculated discounts or final payable total differ from what the customer confirmed.
+    const bundleMismatch = parsedData.expectedBundleDiscountVnd !== undefined && parsedData.expectedBundleDiscountVnd !== bundleDiscountVnd;
+    const voucherMismatch = parsedData.expectedVoucherDiscountVnd !== undefined && parsedData.expectedVoucherDiscountVnd !== voucherDiscountVnd;
+    const loyaltyMismatch = parsedData.expectedLoyaltyDiscountVnd !== undefined && parsedData.expectedLoyaltyDiscountVnd !== effectivePointsToRedeem;
+    const totalMismatch = parsedData.expectedTotalVnd !== undefined && parsedData.expectedTotalVnd !== finalTotal;
+    if (bundleMismatch || voucherMismatch || loyaltyMismatch || totalMismatch) {
+      const fmtVnd = (n) => `${new Intl.NumberFormat("vi-VN").format(Number(n) || 0)} ₫`;
+      const message = parsedData.expectedTotalVnd !== undefined && parsedData.expectedTotalVnd !== finalTotal
+        ? `Ưu đãi hoặc tổng thanh toán đã thay đổi từ ${fmtVnd(parsedData.expectedTotalVnd)} thành ${fmtVnd(finalTotal)}. Vui lòng kiểm tra lại và xác nhận trước khi đặt hàng.`
+        : `Chi tiết ưu đãi đơn hàng đã thay đổi (tổng thanh toán hiện tại: ${fmtVnd(finalTotal)}). Vui lòng kiểm tra lại và xác nhận trước khi đặt hàng.`;
+      throw Object.assign(new Error(message), {
+        status: 409,
+        code: "PRICE_CHANGED",
+        pricing: {
+          previous: {
+            ...(parsedData.expectedSubtotalVnd !== undefined ? { subtotalVnd: parsedData.expectedSubtotalVnd } : {}),
+            ...(parsedData.expectedShippingFeeVnd !== undefined ? { shippingFeeVnd: parsedData.expectedShippingFeeVnd } : {}),
+            ...(parsedData.expectedBundleDiscountVnd !== undefined ? { bundleDiscountVnd: parsedData.expectedBundleDiscountVnd } : {}),
+            ...(parsedData.expectedVoucherDiscountVnd !== undefined ? { voucherDiscountVnd: parsedData.expectedVoucherDiscountVnd } : {}),
+            ...(parsedData.expectedLoyaltyDiscountVnd !== undefined ? { loyaltyDiscountVnd: parsedData.expectedLoyaltyDiscountVnd } : {}),
+            ...(parsedData.expectedTotalVnd !== undefined ? { totalVnd: parsedData.expectedTotalVnd } : {})
+          },
+          current: {
+            subtotalVnd: subtotal,
+            shippingFeeVnd: shippingFee,
+            bundleDiscountVnd,
+            voucherDiscountVnd,
+            loyaltyDiscountVnd: effectivePointsToRedeem,
+            totalDiscountVnd,
+            totalVnd: finalTotal
+          }
+        }
+      });
+    }
+
     validateFinalTotalForPayment(parsedData.paymentMethod, finalTotal, paymentChannelsObj);
 
     return {
@@ -2360,7 +2418,14 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           );
         }).catch(() => {});
       }
-      if (error.status) return res.status(error.status).json({ error: error.message, ...(error.status < 500 && !error.ambiguousOrderState ? { orderNotCreated: true } : {}) });
+      if (error.status) {
+        return res.status(error.status).json({
+          error: error.message,
+          ...(error.code ? { code: error.code } : {}),
+          ...(error.pricing ? { pricing: error.pricing } : {}),
+          ...(error.status < 500 && !error.ambiguousOrderState ? { orderNotCreated: true } : {})
+        });
+      }
       next(error);
     }
   });

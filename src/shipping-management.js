@@ -2144,11 +2144,13 @@ async function processNextCarrierWebhookInboxBatch(pool, {
   const boundedMaxAttempts = Math.max(1, Math.min(100, Number(maxAttempts) || 20));
   const boundedLeaseSeconds = Math.max(10, Math.min(600, Number(leaseSeconds) || 60));
 
+  // SHIP-LEASE-01: Never sweep or quarantine rows that currently hold an active unexpired lease.
   const check = await pool.query(
     `SELECT EXISTS (
        SELECT 1 FROM carrier_webhook_inbox
         WHERE status = 'pending'
-          AND (expires_at <= now() OR attempts >= $1 OR (next_attempt_at <= now() AND (lease_until IS NULL OR lease_until <= now())))
+          AND (lease_until IS NULL OR lease_until <= now())
+          AND (expires_at <= now() OR attempts >= $1 OR next_attempt_at <= now())
      ) AS has_work`,
     [boundedMaxAttempts]
   ).catch((err) => {
@@ -2159,7 +2161,7 @@ async function processNextCarrierWebhookInboxBatch(pool, {
     return { claimed: 0, replayed: 0, deferred: 0, expired: 0, failed: 0 };
   }
 
-  // 1. Quarantine expired or attempt-exhausted rows (never silently deleted)
+  // 1. Quarantine expired or attempt-exhausted rows ONLY when no active lease is held (never silently deleted)
   const expiredRes = await pool.query(
     `UPDATE carrier_webhook_inbox
         SET status = 'expired',
@@ -2167,6 +2169,7 @@ async function processNextCarrierWebhookInboxBatch(pool, {
             lease_until = NULL,
             last_error = COALESCE(NULLIF(last_error, ''), CASE WHEN expires_at <= now() THEN 'INBOX_EXPIRED_UNMATCHED' ELSE 'INBOX_MAX_ATTEMPTS_EXCEEDED' END)
       WHERE status = 'pending'
+        AND (lease_until IS NULL OR lease_until <= now())
         AND (expires_at <= now() OR attempts >= $1)
       RETURNING id`,
     [boundedMaxAttempts]
@@ -2228,29 +2231,33 @@ async function processNextCarrierWebhookInboxBatch(pool, {
       )).rows[0];
 
       if (!matched) {
-        if (Number(item.attempts) >= boundedMaxAttempts) {
-          await pool.query(
+        const isExpiredNow = Boolean(item.expires_at && new Date(item.expires_at).getTime() <= Date.now());
+        if (Number(item.attempts) >= boundedMaxAttempts || isExpiredNow) {
+          const qErr = isExpiredNow ? 'INBOX_EXPIRED_UNMATCHED' : 'SHIPMENT_NOT_FOUND_MAX_RETRIES';
+          const qRes = await pool.query(
             `UPDATE carrier_webhook_inbox
                 SET status = 'expired',
                     lease_token = NULL,
                     lease_until = NULL,
-                    last_error = 'SHIPMENT_NOT_FOUND_MAX_RETRIES'
-              WHERE id = $1 AND lease_token = $2 AND status = 'pending'`,
-            [item.id, leaseToken]
+                    last_error = $3
+              WHERE id = $1 AND lease_token = $2 AND status = 'pending'
+              RETURNING id`,
+            [item.id, leaseToken, qErr]
           );
-          quarantinedNow++;
+          if (qRes.rowCount > 0) quarantinedNow++;
         } else {
           const delaySec = inboxBackoffSeconds(item.attempts);
-          await pool.query(
+          const dRes = await pool.query(
             `UPDATE carrier_webhook_inbox
                 SET lease_token = NULL,
                     lease_until = NULL,
                     next_attempt_at = now() + ($3::int * interval '1 second'),
                     last_error = 'SHIPMENT_NOT_FOUND_YET'
-              WHERE id = $1 AND lease_token = $2 AND status = 'pending'`,
+              WHERE id = $1 AND lease_token = $2 AND status = 'pending'
+              RETURNING id`,
             [item.id, leaseToken, delaySec]
           );
-          deferred++;
+          if (dRes.rowCount > 0) deferred++;
         }
         continue;
       }
@@ -2297,16 +2304,31 @@ async function processNextCarrierWebhookInboxBatch(pool, {
     } catch (err) {
       failed++;
       const errCode = String(err?.code || 'INBOX_APPLY_ERROR').replace(/[^A-Za-z0-9_:-]/g, '').slice(0, 64) || 'INBOX_APPLY_ERROR';
-      const delaySec = inboxBackoffSeconds(item.attempts);
-      await pool.query(
-        `UPDATE carrier_webhook_inbox
-            SET lease_token = NULL,
-                lease_until = NULL,
-                next_attempt_at = now() + ($3::int * interval '1 second'),
-                last_error = $4
-          WHERE id = $1 AND lease_token = $2 AND status = 'pending'`,
-        [item.id, leaseToken, delaySec, errCode]
-      ).catch(() => {});
+      const isExpiredNow = Boolean(item.expires_at && new Date(item.expires_at).getTime() <= Date.now());
+      if (Number(item.attempts) >= boundedMaxAttempts || isExpiredNow) {
+        const qRes = await pool.query(
+          `UPDATE carrier_webhook_inbox
+              SET status = 'expired',
+                  lease_token = NULL,
+                  lease_until = NULL,
+                  last_error = $3
+            WHERE id = $1 AND lease_token = $2 AND status = 'pending'
+            RETURNING id`,
+          [item.id, leaseToken, errCode]
+        ).catch(() => ({ rowCount: 0 }));
+        if (qRes?.rowCount > 0) quarantinedNow++;
+      } else {
+        const delaySec = inboxBackoffSeconds(item.attempts);
+        await pool.query(
+          `UPDATE carrier_webhook_inbox
+              SET lease_token = NULL,
+                  lease_until = NULL,
+                  next_attempt_at = now() + ($3::int * interval '1 second'),
+                  last_error = $4
+            WHERE id = $1 AND lease_token = $2 AND status = 'pending'`,
+          [item.id, leaseToken, delaySec, errCode]
+        ).catch(() => {});
+      }
     }
   }
 
@@ -2330,39 +2352,64 @@ function nudgeCarrierWebhookInboxWorker() {
   triggerWorkerNudge('carrier_webhook_inbox');
 }
 
-function startCarrierWebhookInboxWorker(pool, _config = {}, { intervalMs = CARRIER_INBOX_DEFAULT_INTERVAL_MS() } = {}) {
+function startCarrierWebhookInboxWorker(pool, _config = {}, {
+  intervalMs = CARRIER_INBOX_DEFAULT_INTERVAL_MS(),
+  batchRunner = processNextCarrierWebhookInboxBatch
+} = {}) {
   let stopped = false;
-  let timer;
-  let running;
-  let inFlight = false;
+  let timer = null;
+  let activePromise = null;
+  let rerunRequested = false;
+
+  const scheduleNext = () => {
+    if (stopped) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => { void run(); }, intervalMs);
+    timer.unref?.();
+  };
+
   const tick = async () => {
-    if (stopped || inFlight) return;
-    inFlight = true;
     try {
-      for (let i = 0; i < 5 && !stopped; i++) {
-        const res = await processNextCarrierWebhookInboxBatch(pool, { limit: 10 });
-        if (res.claimed === 0 && res.expired === 0) break;
-        if (res.replayed === 0 && res.expired === 0) break;
-      }
+      do {
+        rerunRequested = false;
+        for (let i = 0; i < 5 && !stopped; i++) {
+          const res = await batchRunner(pool, { limit: 10 });
+          if (res.claimed === 0 && res.expired === 0) break;
+          if (res.replayed === 0 && res.expired === 0) break;
+        }
+      } while (rerunRequested && !stopped);
     } catch {
       console.error('Carrier webhook inbox recovery worker will retry after a database error.');
     } finally {
-      inFlight = false;
-      if (!stopped) {
-        clearTimeout(timer);
-        timer = setTimeout(run, intervalMs);
-        timer.unref?.();
-      }
+      activePromise = null;
+      scheduleNext();
     }
   };
-  const run = () => { running = tick(); };
+
+  // SHIP-STOP-01: Never overwrite the active batch promise when nudged mid-flight;
+  // flag a bounded follow-up pass instead and ignore nudges queued before unregister().
+  const run = () => {
+    if (stopped) return activePromise || Promise.resolve();
+    if (activePromise) {
+      rerunRequested = true;
+      return activePromise;
+    }
+    clearTimeout(timer);
+    timer = null;
+    activePromise = tick();
+    return activePromise;
+  };
+
   const unregister = registerWorkerNudge('carrier_webhook_inbox', run);
-  run();
+  void run();
   return async () => {
     stopped = true;
+    rerunRequested = false;
     unregister();
     clearTimeout(timer);
-    await running;
+    timer = null;
+    const inflight = activePromise;
+    if (inflight) await inflight;
   };
 }
 

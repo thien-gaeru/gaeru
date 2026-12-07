@@ -57,6 +57,7 @@ async function apiRequest(url, options = {}, _retriedCsrf = false) {
     const error = new Error(result.error || `Không thể hoàn tất yêu cầu (${response.status}).`);
     error.status = response.status;
     if (result.code) error.code = result.code;
+    if (result.pricing) error.pricing = result.pricing;
     if (result.orderNotCreated === true) error.orderNotCreated = true;
     throw error;
   }
@@ -1769,6 +1770,7 @@ async function renderCheckout() {
       <p class="checkout-account-notice">Khi đặt hàng, GAERU tạo tài khoản theo email nếu bạn chưa có tài khoản và gửi hướng dẫn đặt mật khẩu. Bạn không tự động đăng ký nhận tin quảng cáo.</p><p class="checkout-privacy-notice">Thông tin bạn cung cấp được sử dụng để tiếp nhận và xử lý đơn hàng theo <a href="/chinh-sach/quyen-rieng-tu">Chính sách quyền riêng tư</a>. <a href="/chinh-sach/dieu-khoan">Điều khoản mua hàng</a>.</p>
       <label class="checkout-recovery-consent"><input type="checkbox" name="recoveryConsent" id="checkout-recovery-consent"><span>Tôi đồng ý lưu tên, email, số điện thoại và sản phẩm trong giỏ để GAERU gửi email nhắc khi chưa hoàn tất đơn.</span></label>
       <p role="status" data-recovery-status></p><button type="button" class="secondary-button" data-recovery-retry hidden>Thử lại yêu cầu nhắc giỏ</button>
+      <div class="checkout-price-change-banner" data-price-change-notice role="alert" hidden></div>
       <div class="checkout-pending-guard" data-pending-checkout-guard role="status" hidden></div>
       <button class="button button-blue" type="submit">Đặt hàng</button>
       <p class="checkout-feedback" id="checkout-feedback" aria-live="polite"></p>
@@ -1906,27 +1908,58 @@ async function renderCheckout() {
     }
     syncPaymentHelp();
   };
+  const syncBundleDiscountUi = (nextBundleDiscount) => {
+    bundleDiscount = Math.max(0, Number(nextBundleDiscount) || 0);
+    const bRow = root.querySelector("[data-checkout-bundle-row]");
+    const bEl = root.querySelector("[data-checkout-bundle-discount]");
+    if (bRow) bRow.hidden = bundleDiscount <= 0;
+    if (bEl) bEl.textContent = "−" + formatPrice(bundleDiscount);
+  };
+  let bundleQuoteVersion = 0;
+  let bundleQuotePromise = Promise.resolve();
   if (rows.length >= 2) {
-    apiRequest("/api/bundles/quote", {
+    const qVer = ++bundleQuoteVersion;
+    bundleQuotePromise = apiRequest("/api/bundles/quote", {
       method: "POST",
       body: JSON.stringify({ items: rows.map(({ variantId, quantity }) => ({ variantId, quantity })) }),
       gaeruBackground: true
     }).then(q => {
+      if (!form.isConnected || !belongsToFormOwner() || qVer !== bundleQuoteVersion) return;
       const disc = Number(q?.bundleDiscountVnd ?? q?.totalBundleDiscountVnd ?? 0);
-      if (disc > 0) {
-        bundleDiscount = disc;
-        const bRow = root.querySelector("[data-checkout-bundle-row]");
-        const bEl = root.querySelector("[data-checkout-bundle-discount]");
-        if (bRow) bRow.hidden = false;
-        if (bEl) bEl.textContent = "−" + formatPrice(bundleDiscount);
-        updateShippingTotal();
-      }
+      syncBundleDiscountUi(disc);
+      updateShippingTotal();
     }).catch(() => {});
   }
   const voucherInput=root.querySelector('#checkout-voucher-code'),voucherFeedback=root.querySelector('[data-voucher-feedback]');
   const resetVoucher=()=>{voucherDiscount=0;appliedVoucher='';root.querySelector('[data-checkout-discount]').textContent=formatPrice(0);updateShippingTotal();};
   let voucherRevision=0,voucherTimer;
-  const validateVoucher=async({silentError=false}={})=>{const revision=++voucherRevision,code=voucherInput.value.trim().toUpperCase();if(!code)return false;try{const quote=await apiRequest('/api/customer/marketing/quote',{method:'POST',body:JSON.stringify({code,items:rows.map(({variantId,quantity})=>({variantId,quantity}))}),...(silentError?{gaeruBackground:true}:{})});if(revision!==voucherRevision||voucherInput.value.trim().toUpperCase()!==code)return false;if(quote.subtotalVnd!==total)throw Error('Giá đã thay đổi. Tải lại trang trước khi áp dụng.');appliedVoucher=quote.code;voucherDiscount=quote.discountVnd;root.querySelector('[data-checkout-discount]').textContent='−'+formatPrice(voucherDiscount);voucherFeedback.textContent=quote.message;if(window.GAERUNotify?.toast)window.GAERUNotify.toast(quote.message,'success');updateShippingTotal();return true;}catch(error){if(revision===voucherRevision){resetVoucher();voucherFeedback.textContent=error.message;if(!silentError&&window.GAERUNotify?.toast)window.GAERUNotify.toast(error.message,'error');}return false;}};
+  const validateVoucher=async({silentError=false}={})=>{
+    const revision=++voucherRevision,code=voucherInput.value.trim().toUpperCase();
+    if(!code)return false;
+    try{
+      const quote=await apiRequest('/api/customer/marketing/quote',{method:'POST',body:JSON.stringify({code,items:rows.map(({variantId,quantity})=>({variantId,quantity}))}),...(silentError?{gaeruBackground:true}:{})});
+      if(!form.isConnected||!belongsToFormOwner()||revision!==voucherRevision||voucherInput.value.trim().toUpperCase()!==code)return false;
+      if(quote.subtotalVnd!==total)throw Error('Giá đã thay đổi. Tải lại trang trước khi áp dụng.');
+      if(Number.isFinite(Number(quote.bundleDiscountVnd))){
+        bundleQuoteVersion++;
+        syncBundleDiscountUi(quote.bundleDiscountVnd);
+      }
+      appliedVoucher=quote.code;
+      voucherDiscount=quote.discountVnd;
+      root.querySelector('[data-checkout-discount]').textContent='−'+formatPrice(voucherDiscount);
+      voucherFeedback.textContent=quote.message;
+      if(window.GAERUNotify?.toast)window.GAERUNotify.toast(quote.message,'success');
+      updateShippingTotal();
+      return true;
+    }catch(error){
+      if(form.isConnected&&belongsToFormOwner()&&revision===voucherRevision){
+        resetVoucher();
+        voucherFeedback.textContent=error.message;
+        if(!silentError&&window.GAERUNotify?.toast)window.GAERUNotify.toast(error.message,'error');
+      }
+      return false;
+    }
+  };
   voucherInput.addEventListener('input',()=>{voucherRevision++;clearTimeout(voucherTimer);resetVoucher();voucherFeedback.textContent='';if(voucherInput.value.trim())voucherTimer=setTimeout(()=>validateVoucher({silentError:true}),650);});
   voucherInput.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();clearTimeout(voucherTimer);void validateVoucher();}});
   root.querySelector('[data-voucher-wallet]').addEventListener('click',event=>{window.GAERUVoucherWallet?.open({request:apiRequest,total,opener:event.currentTarget,onSelect:async code=>{voucherRevision++;clearTimeout(voucherTimer);voucherInput.value=code;resetVoucher();voucherFeedback.textContent='';if(!code)return {ok:true};const ok=await validateVoucher();return {ok,message:voucherFeedback.textContent};}});});
@@ -2039,6 +2072,68 @@ async function renderCheckout() {
   syncPaymentCards();
   updatePaymentHelp();
 
+  const priceChangeEl = form.querySelector("[data-price-change-notice]");
+  const submitButtonEl = form.querySelector('button[type="submit"]');
+  const clearPriceChangeNotice = () => {
+    if (priceChangeEl) {
+      priceChangeEl.hidden = true;
+      priceChangeEl.innerHTML = "";
+    }
+    if (submitButtonEl) submitButtonEl.textContent = "Đặt hàng";
+  };
+  const applyServerPriceChangeNotice = (pricing, expectedShippingFeeVnd) => {
+    if (!priceChangeEl || !pricing?.current) return;
+    const prev = pricing.previous || {};
+    const cur = pricing.current;
+    const needsReload = (cur.subtotalVnd !== undefined && cur.subtotalVnd !== total) ||
+      (cur.shippingFeeVnd !== undefined && expectedShippingFeeVnd !== undefined && cur.shippingFeeVnd !== expectedShippingFeeVnd);
+    const changes = [];
+    if (prev.bundleDiscountVnd !== undefined && cur.bundleDiscountVnd !== undefined && prev.bundleDiscountVnd !== cur.bundleDiscountVnd) {
+      changes.push(`Ưu đãi combo: −${formatPrice(prev.bundleDiscountVnd)} → −${formatPrice(cur.bundleDiscountVnd)}`);
+    }
+    if (prev.voucherDiscountVnd !== undefined && cur.voucherDiscountVnd !== undefined && prev.voucherDiscountVnd !== cur.voucherDiscountVnd) {
+      changes.push(`Voucher: −${formatPrice(prev.voucherDiscountVnd)} → −${formatPrice(cur.voucherDiscountVnd)}`);
+    }
+    if (prev.loyaltyDiscountVnd !== undefined && cur.loyaltyDiscountVnd !== undefined && prev.loyaltyDiscountVnd !== cur.loyaltyDiscountVnd) {
+      changes.push(`GAERU Xu: −${formatPrice(prev.loyaltyDiscountVnd)} → −${formatPrice(cur.loyaltyDiscountVnd)}`);
+    }
+    if (!needsReload) {
+      if (cur.bundleDiscountVnd !== undefined) {
+        bundleQuoteVersion++;
+        syncBundleDiscountUi(cur.bundleDiscountVnd);
+      }
+      if (cur.voucherDiscountVnd !== undefined) {
+        voucherDiscount = Math.max(0, Number(cur.voucherDiscountVnd) || 0);
+        const dEl = root.querySelector("[data-checkout-discount]");
+        if (dEl) dEl.textContent = voucherDiscount > 0 ? "−" + formatPrice(voucherDiscount) : formatPrice(0);
+      }
+      if (cur.loyaltyDiscountVnd !== undefined && loyaltyCheckbox?.checked) {
+        loyaltyDiscount = Math.max(0, Number(cur.loyaltyDiscountVnd) || 0);
+        if (loyaltyInput) {
+          loyaltyInput.value = String(loyaltyDiscount);
+          loyaltyCustomDirty = true;
+        }
+      }
+      updateShippingTotal();
+    }
+    const totalLine = prev.totalVnd !== undefined && cur.totalVnd !== undefined
+      ? `Tổng thanh toán thay đổi: <strong>${escapeHtml(formatPrice(prev.totalVnd))}</strong> → <strong>${escapeHtml(formatPrice(cur.totalVnd))}</strong>.`
+      : (cur.totalVnd !== undefined ? `Tổng thanh toán mới: <strong>${escapeHtml(formatPrice(cur.totalVnd))}</strong>.` : "Giá hoặc ưu đãi đơn hàng đã thay đổi.");
+    const detailHtml = changes.length ? `<ul style="margin:6px 0 8px 18px;padding:0;font-size:13px;">${changes.map(c => `<li>${escapeHtml(c)}</li>`).join("")}</ul>` : "";
+    const hint = needsReload
+      ? "Giá sản phẩm hoặc phí giao hàng đã thay đổi. Vui lòng tải lại trang để cập nhật trước khi đặt hàng."
+      : "Đơn hàng chưa được tạo. Vui lòng kiểm tra lại tổng thanh toán mới và bấm xác nhận nếu bạn đồng ý.";
+    priceChangeEl.hidden = false;
+    priceChangeEl.innerHTML = `<div style="padding:10px 12px;border:1px solid #f59e0b;border-radius:10px;background:#fffbeb;color:#92400e;margin-bottom:10px;font-size:13.5px;line-height:1.5;"><p style="margin:0 0 4px;">${totalLine}</p>${detailHtml}<p style="margin:0;">${escapeHtml(hint)}</p></div>`;
+    if (submitButtonEl && !needsReload) submitButtonEl.textContent = "Xác nhận đặt hàng với giá mới";
+  };
+  const onPricingControlChanged = () => clearPriceChangeNotice();
+  form.elements.city.addEventListener("change", onPricingControlChanged);
+  paymentMethod.addEventListener("change", onPricingControlChanged);
+  voucherInput.addEventListener("input", onPricingControlChanged);
+  loyaltyCheckbox?.addEventListener("change", onPricingControlChanged);
+  loyaltyInput?.addEventListener("input", onPricingControlChanged);
+
   const pendingGuardEl = form.querySelector("[data-pending-checkout-guard]");
   const renderPendingGuardNotice = (message) => {
     if (!pendingGuardEl) return;
@@ -2133,7 +2228,15 @@ async function renderCheckout() {
       if(!belongsToFormOwner()) return;
       if(!checkoutCsrf) throw Error("Phiên đặt hàng chưa sẵn sàng. Vui lòng tải lại trang.");
       if(voucherInput.value.trim()&&appliedVoucher!==voucherInput.value.trim().toUpperCase()){clearTimeout(voucherTimer);if(!await validateVoucher())throw Error('Voucher chưa hợp lệ. Kiểm tra hoặc bỏ mã để tiếp tục.');}
+      await bundleQuotePromise;
       if(!belongsToFormOwner()) return;
+      const shippingFeeVnd = window.GAERUCheckout.shippingFee(shippingRates,form.elements.city.value);
+      if (shippingFeeVnd === undefined) throw Error("Chưa có phí giao hàng cho tỉnh/thành phố này. Kiểm tra lại địa chỉ.");
+      updateLoyaltyDiscount(shippingFeeVnd);
+      const expectedBundleDiscountVnd = Math.max(0, Number(bundleDiscount) || 0);
+      const expectedVoucherDiscountVnd = Math.max(0, Number(voucherDiscount) || 0);
+      const expectedLoyaltyDiscountVnd = (loyaltyCheckbox?.checked && loyaltyDiscount > 0) ? loyaltyDiscount : 0;
+      const expectedTotalVnd = Math.max(0, total + shippingFeeVnd - expectedBundleDiscountVnd - expectedVoucherDiscountVnd - expectedLoyaltyDiscountVnd);
       const payload = {
           cartSource:purchase.direct?"direct":"cart",
           customer: {
@@ -2145,11 +2248,15 @@ async function renderCheckout() {
             note: form.elements.note.value
           },
           shippingCarrierId:form.elements.shippingCarrierId?.value||undefined,
-          expectedShippingFeeVnd:window.GAERUCheckout.shippingFee(shippingRates,form.elements.city.value),
+          expectedShippingFeeVnd:shippingFeeVnd,
           voucherCode:appliedVoucher||undefined,
-          loyaltyPointsToRedeem: (loyaltyCheckbox?.checked && loyaltyDiscount > 0) ? loyaltyDiscount : undefined,
+          loyaltyPointsToRedeem: expectedLoyaltyDiscountVnd > 0 ? expectedLoyaltyDiscountVnd : undefined,
           paymentMethod: paymentMethod.value,
           expectedSubtotalVnd:total,
+          expectedBundleDiscountVnd,
+          expectedVoucherDiscountVnd,
+          expectedLoyaltyDiscountVnd,
+          expectedTotalVnd,
           items: rows.map(({ variantId, quantity }) => ({ variantId, quantity }))
       };
       const intent=await checkoutIntent(payload);
@@ -2203,6 +2310,9 @@ async function renderCheckout() {
           renderPendingGuardNotice();
         } else {
           renderPendingGuardNotice("Chưa nhận được phản hồi xác nhận từ máy chủ cho lần đặt vừa rồi. Bấm \"Kiểm tra lại trạng thái\" hoặc giữ nguyên thông tin để thử lại cùng mã chống trùng.");
+        }
+        if (error.code === "PRICE_CHANGED" && error.pricing?.current) {
+          applyServerPriceChangeNotice(error.pricing, shippingFeeVnd);
         }
         throw error;
       }
