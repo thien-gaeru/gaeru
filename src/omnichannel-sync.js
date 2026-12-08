@@ -226,11 +226,9 @@ async function ingestMarketplaceOrder(client, { channel, shopId, order, autoDedu
          FOR UPDATE OF ws`,
         [variantId]
       )).rows;
-      if (allWhRows.length > 0) {
-        const totalWhQty = allWhRows.reduce((sum, w) => sum + Number(w.quantity || 0), 0);
-        if (totalWhQty !== Number(varLock.stock_quantity)) {
-          throw fail('Tồn kho tổng chưa khớp các kho cho SKU ' + String(item.externalSku || '') + '. Cần đối soát kho trước khi đồng bộ.', 409);
-        }
+      const totalWhQty = allWhRows.reduce((sum, w) => sum + Number(w.quantity), 0);
+      if (totalWhQty !== Number(varLock.stock_quantity)) {
+        throw fail('Tồn kho tổng chưa khớp các kho cho SKU ' + varLock.sku + '. Cần đối soát kho trước khi đồng bộ.', 409);
       }
       const whRows = allWhRows.filter(w => w.active === true);
       const allocRows = [...whRows].sort((a, b) =>
@@ -270,11 +268,7 @@ async function ingestMarketplaceOrder(client, { channel, shopId, order, autoDedu
           remaining -= take;
         }
       } else {
-        const hasAnyWh = (await client.query('SELECT 1 FROM warehouse_stock WHERE variant_id = $1 LIMIT 1', [variantId])).rows.length > 0;
-        if (hasAnyWh) {
-          throw fail('Tồn kho đang hoạt động không đủ cho SKU ' + String(item.externalSku || '') + '. Chưa trừ tồn của đơn sàn.', 409);
-        }
-        actualDeducted = Math.min(requestedQty, Math.max(0, Number(varLock.stock_quantity) || 0));
+        throw fail('Tồn kho đang hoạt động không đủ cho SKU ' + varLock.sku + '. Chưa trừ tồn của đơn sàn.', 409);
       }
 
       if (actualDeducted > 0) {
@@ -400,97 +394,60 @@ async function reverseMarketplaceOrderStock(client, {
     seenReverseCounts.set(variantId, lineOccurrence);
     const lineSuffix = lineOccurrence > 1 ? `:line${lineOccurrence}` : '';
     const varLock = (await client.query(
-      `SELECT v.id, v.sku, v.name AS "variantName", p.name AS "productName"
+      `SELECT v.id, v.stock_quantity, v.sku, v.name AS "variantName", p.name AS "productName"
        FROM product_variants v
        JOIN products p ON p.id = v.product_id
        WHERE v.id = $1 FOR UPDATE OF v`,
       [variantId]
     )).rows[0];
-    let reversedInWarehouses = 0;
-    let totalActuallyReversed = 0;
-    if (Array.isArray(item.warehouseAllocations) && item.warehouseAllocations.length > 0) {
-      const sortedAllocs = [...item.warehouseAllocations]
-        .filter(alloc => alloc?.warehouseId && Number(alloc.quantity) > 0)
-        .sort((a, b) => String(a.warehouseId).localeCompare(String(b.warehouseId)));
-      for (const alloc of sortedAllocs) {
-        const target = await resolveActiveRestockWarehouse(client, alloc.warehouseId);
-        const whRow = (await client.query(
-          'SELECT warehouse_id, quantity FROM warehouse_stock WHERE warehouse_id = $1 AND variant_id = $2 FOR UPDATE',
-          [target.warehouseId, variantId]
-        )).rows[0];
-        const allocQty = Number(alloc.quantity);
-        const qtyBefore = Math.max(0, Number(whRow?.quantity) || 0);
-        const insertedMove = varLock
-          ? await recordMarketplaceMovement(client, {
-            eventKey: `marketplace-reverse:${channel}:${shopId}:${externalOrderId}:${variantId}:${alloc.warehouseId}${lineSuffix}`,
-            warehouseId: target.warehouseId,
-            variant: varLock,
-            movementType: 'sale_release',
-            delta: allocQty,
-            quantityBefore: qtyBefore,
-            quantityAfter: qtyBefore + allocQty,
-            orderId: externalOrderId,
-            reason: `Hoàn tồn đơn sàn ${channel.toUpperCase()} (${statusLabel}) #${externalOrderId}` + (target.redirected ? ' (chuyển về kho đang hoạt động)' : ''),
-            actor
-          })
-          : true;
-        if (insertedMove) {
-          await client.query(
-            `INSERT INTO warehouse_stock (warehouse_id, variant_id, quantity, updated_at)
-             VALUES ($1, $2, $3, now())
-             ON CONFLICT (warehouse_id, variant_id) DO UPDATE
-               SET quantity = warehouse_stock.quantity + EXCLUDED.quantity, updated_at = now()`,
-            [target.warehouseId, variantId, allocQty]
-          );
-          totalActuallyReversed += allocQty;
-        }
-        reversedInWarehouses += allocQty;
-        if (target.redirected) {
-          redirectedWarehouses.push({ originalWarehouseId: alloc.warehouseId, targetWarehouseId: target.warehouseId, variantId, quantity: allocQty });
-        }
-      }
+    if (!varLock) throw fail('Không tìm thấy biến thể để hoàn tồn đơn sàn.', 409);
+    const balances = (await client.query(
+      'SELECT quantity FROM warehouse_stock WHERE variant_id=$1 ORDER BY warehouse_id FOR UPDATE',
+      [variantId]
+    )).rows;
+    if (balances.reduce((sum, row) => sum + Number(row.quantity), 0) !== Number(varLock.stock_quantity)) {
+      throw fail('Tồn kho tổng chưa khớp các kho cho SKU ' + varLock.sku + '. Cần đối soát kho trước khi hoàn tồn.', 409);
     }
-    const remainderForWh = qty - reversedInWarehouses;
-    if (remainderForWh > 0) {
-      const existingWh = (await client.query(
-        `SELECT ws.warehouse_id, ws.quantity
-         FROM warehouse_stock ws
-         JOIN warehouses w ON w.id = ws.warehouse_id
-         WHERE ws.variant_id = $1 AND w.active = true
-         ORDER BY (w.code = 'MAIN') DESC, ws.warehouse_id ASC
-         LIMIT 1
-         FOR UPDATE OF ws`,
-        [variantId]
-      )).rows[0];
-      const fallbackTargetId = existingWh?.warehouse_id || (await resolveActiveRestockWarehouse(client, null)).warehouseId;
-      const lockedRem = existingWh || (await client.query(
+    const allocations = item.warehouseAllocations;
+    if (!Array.isArray(allocations) ||
+        allocations.some(alloc => !alloc?.warehouseId || !Number.isSafeInteger(Number(alloc.quantity)) || Number(alloc.quantity) <= 0) ||
+        allocations.reduce((sum, alloc) => sum + Number(alloc.quantity), 0) !== qty) {
+      throw fail('Thiếu phân bổ kho gốc cho SKU ' + varLock.sku + '. Cần đối soát trước khi hoàn tồn.', 409);
+    }
+    const sortedAllocs = [...allocations].sort((a,b) => String(a.warehouseId).localeCompare(String(b.warehouseId)));
+    let totalActuallyReversed = 0;
+    for (const alloc of sortedAllocs) {
+      const target = await resolveActiveRestockWarehouse(client, alloc.warehouseId);
+      const whRow = (await client.query(
         'SELECT warehouse_id, quantity FROM warehouse_stock WHERE warehouse_id = $1 AND variant_id = $2 FOR UPDATE',
-        [fallbackTargetId, variantId]
+        [target.warehouseId, variantId]
       )).rows[0];
-      const qtyBefore = Math.max(0, Number(lockedRem?.quantity) || 0);
-      const insertedRem = varLock
-        ? await recordMarketplaceMovement(client, {
-          eventKey: `marketplace-reverse:${channel}:${shopId}:${externalOrderId}:${variantId}:${fallbackTargetId}:rem${lineSuffix}`,
-          warehouseId: fallbackTargetId,
+      const allocQty = Number(alloc.quantity);
+      const qtyBefore = Math.max(0, Number(whRow?.quantity) || 0);
+      const insertedMove = await recordMarketplaceMovement(client, {
+          eventKey: `marketplace-reverse:${channel}:${shopId}:${externalOrderId}:${variantId}:${alloc.warehouseId}${lineSuffix}`,
+          warehouseId: target.warehouseId,
           variant: varLock,
           movementType: 'sale_release',
-          delta: remainderForWh,
+          delta: allocQty,
           quantityBefore: qtyBefore,
-          quantityAfter: qtyBefore + remainderForWh,
+          quantityAfter: qtyBefore + allocQty,
           orderId: externalOrderId,
-          reason: `Hoàn tồn đơn sàn ${channel.toUpperCase()} (${statusLabel}) #${externalOrderId}`,
+          reason: `Hoàn tồn đơn sàn ${channel.toUpperCase()} (${statusLabel}) #${externalOrderId}` + (target.redirected ? ' (chuyển về kho đang hoạt động)' : ''),
           actor
-        })
-        : true;
-      if (insertedRem) {
+        });
+      if (insertedMove) {
         await client.query(
           `INSERT INTO warehouse_stock (warehouse_id, variant_id, quantity, updated_at)
            VALUES ($1, $2, $3, now())
            ON CONFLICT (warehouse_id, variant_id) DO UPDATE
              SET quantity = warehouse_stock.quantity + EXCLUDED.quantity, updated_at = now()`,
-          [fallbackTargetId, variantId, remainderForWh]
+          [target.warehouseId, variantId, allocQty]
         );
-        totalActuallyReversed += remainderForWh;
+        totalActuallyReversed += allocQty;
+      }
+      if (target.redirected) {
+        redirectedWarehouses.push({ originalWarehouseId: alloc.warehouseId, targetWarehouseId: target.warehouseId, variantId, quantity: allocQty });
       }
     }
     if (totalActuallyReversed > 0) {

@@ -167,11 +167,11 @@ function createOperationsQueues(pool, config = {}) {
         let campaign;
         if (table === 'marketing_email_recipients' && action === 'retry') {
           campaign = (await client.query(
-            'SELECT c.id,c.status,r.email FROM marketing_email_campaigns c JOIN marketing_email_recipients r ON r.campaign_id=c.id WHERE r.id=$1 FOR UPDATE OF c',
+            'SELECT c.id,c.status,c.archived_at,r.email FROM marketing_email_campaigns c JOIN marketing_email_recipients r ON r.campaign_id=c.id WHERE r.id=$1 FOR UPDATE OF c',
             [req.params.jobId]
           )).rows[0];
           if (!campaign) return { status: 404, error: 'Không tìm thấy người nhận hoặc chiến dịch.' };
-          if (!['scheduled', 'sending', 'completed'].includes(campaign.status)) {
+          if (campaign.archived_at || !['scheduled', 'sending', 'completed'].includes(campaign.status)) {
             return { status: 409, error: 'Trạng thái chiến dịch hiện tại không cho phép gửi lại.' };
           }
         }

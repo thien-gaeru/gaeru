@@ -8,7 +8,7 @@ const { migrateDatabase } = require('../src/migrate');
 const { loadConfig } = require('../src/config');
 const { createApp } = require('../src/app');
 
-test('Verification: Complete Removal of Manual COD Reconciliation UI & Seamless Auto-Completion', async (t) => {
+test('Carrier COD payment requires an explicit settlement reference', async (t) => {
   // 1. Kiểm tra tĩnh trên tệp admin/index.html & admin/admin.js: chức năng đối soát thủ công bị xóa hoàn toàn
   const indexHtml = fs.readFileSync(path.join(__dirname, '../admin/index.html'), 'utf8');
   assert.equal(indexHtml.includes('id="cod-settlement-panel"'), false, 'Panel đối soát lô COD thủ công đã bị xóa hoàn toàn');
@@ -90,7 +90,7 @@ test('Verification: Complete Removal of Manual COD Reconciliation UI & Seamless 
 
   // Mô phỏng chính xác thao tác trong Ảnh 1 của người dùng:
   // Quản trị viên lưu cập nhật đơn hàng thành "Đã thanh toán" (hoàn tất đơn hàng COD)
-  const patchRes = await fetch(`${baseUrl}/api/gaeru_ceo/orders/${orderId}`, {
+  const markPaid = (extra={}) => fetch(`${baseUrl}/api/gaeru_ceo/orders/${orderId}`, {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
@@ -100,10 +100,14 @@ test('Verification: Complete Removal of Manual COD Reconciliation UI & Seamless 
     body: JSON.stringify({
       status: 'completed',
       paymentStatus: 'paid',
-      confirmReceived: true
+      confirmReceived: true,
+      ...extra
     })
   });
 
+  assert.equal((await markPaid()).status,409);
+  assert.equal((await pool.query('SELECT id FROM sales_receipts WHERE order_id=$1',[orderId])).rowCount,0);
+  const patchRes=await markPaid({reconciliationRef:'QA-STATEMENT-137'});
   const patchBody = await patchRes.json();
   assert.equal(patchRes.status, 200, 'Cập nhật đơn hàng phải thành công 200 OK, không được có lỗi hệ thống 500: ' + JSON.stringify(patchBody));
   assert.equal(patchBody.order.status, 'completed');
@@ -116,7 +120,7 @@ test('Verification: Complete Removal of Manual COD Reconciliation UI & Seamless 
 
   const finalShipment = (await pool.query('SELECT cod_settlement_status, cod_settlement_ref FROM carrier_shipments WHERE order_id = $1', [orderId])).rows[0];
   assert.equal(finalShipment.cod_settlement_status, 'settled');
-  assert.ok(finalShipment.cod_settlement_ref.startsWith('COD-'));
+  assert.equal(finalShipment.cod_settlement_ref,'QA-STATEMENT-137');
 
   const receipt = (await pool.query('SELECT * FROM sales_receipts WHERE order_id = $1', [orderId])).rows[0];
   assert.ok(receipt, 'Phiếu thu kế toán tự động được ghi nhận đầy đủ');

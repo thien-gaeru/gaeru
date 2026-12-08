@@ -311,13 +311,15 @@
                 </div>
                 <div>
                   <label style="display:block; font-size:13px; font-weight:600; margin-bottom:6px;">Số lượng thực tế (đã đếm):</label>
-                  <input type="number" id="count-qty-input" required min="0" value="0" style="width:100%; box-sizing:border-box; padding:10px 12px; font-size:15px; font-weight:700; border:1px solid #d1d5db; border-radius:6px;">
+                  <input type="number" id="count-qty-input" required min="0" style="width:100%; box-sizing:border-box; padding:10px 12px; font-size:15px; font-weight:700; border:1px solid #d1d5db; border-radius:6px;">
                 </div>
               </div>
               <div style="margin-bottom:20px;">
                 <label style="display:block; font-size:13px; font-weight:600; margin-bottom:6px;">Lý do kiểm kê:</label>
                 <input type="text" id="count-reason-input" value="Kiểm kê định kỳ qua máy quét mã vạch" style="width:100%; box-sizing:border-box; padding:10px 12px; font-size:14px; border:1px solid #d1d5db; border-radius:6px;">
               </div>
+              <button type="button" id="count-read-balance" class="secondary-button">Đọc tồn sổ</button>
+              <p id="count-book-balance" role="status"></p>
               <button type="submit" class="primary-button" style="width:100%; padding:12px; font-size:15px; font-weight:700; background:#0891b2; gap:6px;">
                 <svg class="admin-inline-svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg> Cập Nhật Cân Đối Tồn Kho
               </button>
@@ -665,9 +667,8 @@
     if (jumpCount) {
       jumpCount.addEventListener("click", () => {
         viewPanel.querySelector("#count-sku-input").value = v.sku;
-        const selectedWh = viewPanel.querySelector("#count-warehouse-select")?.value;
-        const whRow = (data.warehouseStocks || []).find(w => String(w.warehouseId) === String(selectedWh)) || (data.warehouseStocks || [])[0];
-        viewPanel.querySelector("#count-qty-input").value = whRow && whRow.quantity !== undefined ? whRow.quantity : v.stockQuantity;
+        viewPanel.querySelector("#count-qty-input").value = "";
+        countSnapshot=null;
         switchTab("cycle_count");
       });
     }
@@ -819,18 +820,20 @@
 
   // Scan pack verify single item
   async function verifyPackScan(code) {
-    if (!state.currentOrder) return;
+    const orderId=state.currentOrder?.id;
+    if (!orderId) return;
     const feedback = viewPanel.querySelector("#barcode-scan-feedback");
 
     try {
       const res = await window.GAERUAdmin.request(`/api/gaeru_ceo/barcode/pack-verify`, {
         method: "POST",
         body: JSON.stringify({
-          orderId: state.currentOrder.id,
+          orderId,
           scannedCode: code
         })
       });
 
+      if(state.currentOrder?.id!==orderId)return;
       if (res.ok) {
         state.verificationStatus = res.verification.status;
         state.currentChecklist = Array.isArray(res.verification.items_checklist) ? res.verification.items_checklist : [];
@@ -855,6 +858,7 @@
         input.focus();
       }
     } catch (err) {
+      if(state.currentOrder?.id!==orderId)return;
       if (state.soundEnabled) playBeep("error");
       feedback.innerHTML = `<span style="color:#dc2626;">❌ ${escape(err.message)}</span>`;
     }
@@ -894,6 +898,42 @@
 
   // Quick Inbound Submit
   let inboundSubmitting = false;
+  let countSnapshot=null;
+  function inventoryRequestKey(operation, signature){
+    const actor=window.GAERUAdmin?.user;
+    const storageKey='gaeru-barcode:'+operation+':'+(actor?.id||actor?.username||'admin')+':'+signature;
+    const previous=sessionStorage.getItem(storageKey);
+    if(previous)return {key:previous,storageKey};
+    const key=crypto.randomUUID();
+    sessionStorage.setItem(storageKey,key);
+    return {key,storageKey};
+  }
+  document.addEventListener('click',event=>{
+    if(event.target.closest?.('#count-read-balance'))void readCountBalance();
+  });
+  for(const event of ['input','change'])document.addEventListener(event,e=>{
+    if(e.target.matches?.('#count-sku-input,#count-warehouse-select')){
+      countSnapshot=null;
+      const label=viewPanel?.querySelector('#count-book-balance');
+      if(label)label.textContent='';
+    }
+  });
+  async function readCountBalance(){
+    const sku=viewPanel.querySelector('#count-sku-input').value.trim();
+    const warehouseId=viewPanel.querySelector('#count-warehouse-select').value;
+    const result=viewPanel.querySelector('#count-book-balance');
+    countSnapshot=null;
+    if(!sku||!warehouseId){result.textContent='Nhập mã và chọn kho để đọc tồn sổ.';return;}
+    result.textContent='Đang đọc tồn sổ…';
+    try{
+      const data=await window.GAERUAdmin.request('/api/gaeru_ceo/barcode/scan/'+encodeURIComponent(sku));
+      if(viewPanel.querySelector('#count-sku-input')?.value.trim()!==sku||viewPanel.querySelector('#count-warehouse-select')?.value!==warehouseId)return;
+      if(!data.variant)throw Error('Mã này không phải mã biến thể.');
+      const expectedQuantity=data.warehouseStocks.find(row=>row.warehouseId===warehouseId)?.quantity??0;
+      countSnapshot={sku,warehouseId,expectedQuantity};
+      result.textContent='Tồn sổ tại kho đã chọn: '+expectedQuantity;
+    }catch(error){result.textContent=error.message;}
+  }
   async function handleQuickInbound() {
     if (inboundSubmitting) return;
     const form = viewPanel.querySelector("#form-quick-inbound");
@@ -914,10 +954,13 @@
     resultBox.innerHTML = `<span style="color:#2563eb;">Đang ghi nhận nhập kho...</span>`;
 
     try {
+      if(!warehouseId)throw Error("Chọn kho nhận trước khi ghi phiếu nhập.");
+      const request=inventoryRequestKey("receive",JSON.stringify([sku,warehouseId,quantity,reason]));
       const res = await window.GAERUAdmin.request(`/api/gaeru_ceo/barcode/receive`, {
         method: "POST",
-        body: JSON.stringify({ code: sku, warehouseId, quantity, reason })
+        body: JSON.stringify({ code: sku, warehouseId, quantity, reason, requestKey:request.key })
       });
+      sessionStorage.removeItem(request.storageKey);
 
       if (state.soundEnabled) playBeep("complete");
       resultBox.innerHTML = `
@@ -965,10 +1008,17 @@
     resultBox.innerHTML = `<span style="color:#2563eb;">Đang điều chỉnh cân đối tồn kho...</span>`;
 
     try {
+      if(countSnapshot?.sku!==sku||countSnapshot.warehouseId!==warehouseId)throw Error("Đọc tồn sổ của SKU và kho này trước khi lưu.");
+      const expectedQuantity=countSnapshot.expectedQuantity;
+      const request=inventoryRequestKey("count",JSON.stringify([sku,warehouseId,actualQuantity,expectedQuantity,reason]));
       const res = await window.GAERUAdmin.request(`/api/gaeru_ceo/barcode/cycle-count`, {
         method: "POST",
-        body: JSON.stringify({ code: sku, warehouseId, actualQuantity, reason })
+        body: JSON.stringify({ code: sku, warehouseId, actualQuantity, expectedQuantity, reason, requestKey:request.key })
       });
+      sessionStorage.removeItem(request.storageKey);
+      countSnapshot=null;
+      form.querySelector('#count-qty-input').value='';
+      form.querySelector('#count-book-balance').textContent='';
 
       if (state.soundEnabled) playBeep("complete");
       const deltaColor = res.delta >= 0 ? "#166534" : "#991b1b";
@@ -1034,7 +1084,7 @@
       note.textContent = 'Chuẩn Code 128 (Subset B) · Phù hợp tem nhiệt 50×30mm / 40×30mm';
       container.appendChild(area);
       container.appendChild(note);
-      printBtn.disabled = false;
+      printBtn.disabled = !safeSvg;
     } catch (err) {
       container.innerHTML = `<span style="color:#dc2626;">❌ ${escape(err.message)}</span>`;
       printBtn.disabled = true;

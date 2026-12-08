@@ -107,12 +107,11 @@ test('Self-learning engine stores new knowledge and reinforces recurring questio
   assert.ok(res1);
   assert.equal(res1.action, 'created');
   assert.equal(mockRows.length, 1);
-  assert.equal(mockRows[0].status, 'active');
+  assert.equal(mockRows[0].status, 'pending_review');
 
-  // 2. Tự động truy hồi tri thức vừa học
+  // 2. Tri thức mới chờ duyệt và chưa xuất hiện trong tập trả lời.
   const matched = await matchLearnedKnowledge(mockPool, 'Em muốn dùng mic P01 cho máy ảnh Sony ZV-E10');
-  assert.ok(matched, 'Phải tìm thấy tri thức vừa học');
-  assert.ok(matched.entry.learned_facts.includes('Sony ZV-E10'));
+  assert.equal(matched,null);
 
   // 3. Học lần thứ hai từ câu hỏi tương tự -> Tự động củng cố (Reinforce)
   const res2 = await learnFromInteraction(mockPool, {
@@ -130,7 +129,7 @@ test('Self-learning engine stores new knowledge and reinforces recurring questio
   // 4. Kiểm tra thống kê
   const stats = await getLearnedKnowledgeStats(mockPool);
   assert.equal(stats.counts.total, 1);
-  assert.equal(stats.counts.active_count, 1);
+  assert.equal(stats.counts.active_count, 0);
   assert.equal(stats.counts.total_interactions, 2);
 });
 

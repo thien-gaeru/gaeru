@@ -7,6 +7,29 @@
   let currentThreadId = null;
   let threads = [];
   let isSending = false;
+  let sessionRevision = 0;
+  let selectionRevision = 0;
+  let principal = null;
+
+  function resetSession() {
+    sessionRevision++;
+    selectionRevision++;
+    currentThreadId=null;
+    threads=[];
+    isSending=false;
+    principal=null;
+    for(const id of ['copilot-thread-list','copilot-messages']){
+      document.getElementById(id)?.replaceChildren();
+    }
+    const input=document.getElementById('copilot-input');
+    if(input)input.value='';
+    for(const id of ['btn-send-copilot','btn-clear-copilot-chat','btn-new-copilot-thread']){
+      const button=document.getElementById(id);
+      if(button){button.disabled=false;delete button.dataset.confirming;}
+    }
+  }
+
+  document.addEventListener('gaeru:admin-logout',resetSession);
 
   async function api(path, options = {}) {
     if (window.GAERUAdmin?.request) {
@@ -45,6 +68,8 @@
   }
 
   function initCopilotView(session) {
+    const identity=session ? [session.source,session.id,session.username].join(':') : null;
+    if(identity!==principal){resetSession();principal=identity;}
     const viewPanel = document.getElementById('internal-ai-view');
     if (!viewPanel) return;
 
@@ -271,8 +296,11 @@
   // 2. Nạp danh sách threads
   async function loadThreads() {
     const listEl = document.getElementById('copilot-thread-list');
+    const revision=sessionRevision;
+    if(!principal)return;
     try {
       const data = await api('/threads');
+      if(revision!==sessionRevision)return;
       threads = data.threads || [];
       renderThreadList();
       if (threads.length > 0 && !currentThreadId) {
@@ -281,7 +309,7 @@
         createNewThread();
       }
     } catch (e) {
-      if (listEl) listEl.innerHTML = `<p class="help-text" style="padding:12px;color:#dc2626;">${escapeHtml(e.message)}</p>`;
+      if (revision===sessionRevision && listEl) listEl.innerHTML = `<p class="help-text" style="padding:12px;color:#dc2626;">${escapeHtml(e.message)}</p>`;
     }
   }
 
@@ -311,6 +339,8 @@
 
   // 3. Tạo thread mới
   async function createNewThread() {
+    const revision=sessionRevision;
+    if(!principal)return;
     const btn = document.getElementById('btn-new-copilot-thread');
     if (btn?.disabled) return;
     if (btn) btn.disabled = true;
@@ -319,18 +349,20 @@
         method: 'POST',
         body: JSON.stringify({ title: 'Hội thoại mới' })
       });
+      if(revision!==sessionRevision)return;
       threads.unshift(data.thread);
       selectThread(data.thread.id);
     } catch (e) {
       if (window.GAERUNotify?.error) window.GAERUNotify.error('Không thể tạo phiên mới: ' + e.message);
       else if (window.GAERUAdmin?.showGlobal) window.GAERUAdmin.showGlobal('Không thể tạo phiên mới: ' + e.message, true);
     } finally {
-      if (btn) btn.disabled = false;
+      if (revision===sessionRevision && btn) btn.disabled = false;
     }
   }
 
   // 4. Chọn thread
   async function selectThread(threadId) {
+    const revision=++selectionRevision;
     currentThreadId = threadId;
     renderThreadList();
     const messagesEl = document.getElementById('copilot-messages');
@@ -339,6 +371,7 @@
 
     try {
       const { messages } = await api(`/threads/${threadId}`);
+      if(revision!==selectionRevision)return;
       if (!messages || messages.length === 0) {
         messagesEl.innerHTML = `
           <div class="copilot-welcome">
@@ -355,13 +388,15 @@
       }
       scrollMessagesBottom();
     } catch (e) {
+      if(revision!==selectionRevision)return;
       messagesEl.innerHTML = `<p class="help-text" style="color:#dc2626;margin:auto;">Lỗi tải tin nhắn: ${escapeHtml(e.message)}</p>`;
     }
   }
 
   // 5. Xóa thread hiện tại
   async function deleteCurrentThread() {
-    if (!currentThreadId) return;
+    const threadId=currentThreadId,revision=sessionRevision;
+    if (!threadId) return;
     const clearBtn = document.getElementById('btn-clear-copilot-chat');
     if (clearBtn?.disabled || clearBtn?.dataset.confirming === '1') return;
     if (clearBtn) clearBtn.dataset.confirming = '1';
@@ -373,12 +408,14 @@
     } finally {
       if (clearBtn) delete clearBtn.dataset.confirming;
     }
-    if (!ok) return;
+    if (!ok || revision!==sessionRevision || threadId!==currentThreadId) return;
     if (clearBtn) clearBtn.disabled = true;
     try {
-      await api(`/threads/${currentThreadId}`, { method: 'DELETE' });
-      threads = threads.filter(t => t.id !== currentThreadId);
-      currentThreadId = null;
+      await api(`/threads/${threadId}`, { method: 'DELETE' });
+      if(revision!==sessionRevision)return;
+      threads = threads.filter(t => t.id !== threadId);
+      if(currentThreadId===threadId){currentThreadId=null;selectionRevision++;}
+      else{renderThreadList();return;}
       if (window.GAERUNotify?.toast) window.GAERUNotify.toast('Đã xóa phiên hội thoại thành công.', 'success');
       if (threads.length > 0) {
         selectThread(threads[0].id);
@@ -389,7 +426,7 @@
       if (window.GAERUNotify?.error) window.GAERUNotify.error('Lỗi xóa hội thoại: ' + e.message);
       else if (window.GAERUAdmin?.showGlobal) window.GAERUAdmin.showGlobal('Lỗi xóa hội thoại: ' + e.message, true);
     } finally {
-      if (clearBtn) clearBtn.disabled = false;
+      if (revision===sessionRevision && clearBtn) clearBtn.disabled = false;
     }
   }
 
@@ -397,13 +434,15 @@
   async function handleSendMessage() {
     const input = document.getElementById('copilot-input');
     const sendBtn = document.getElementById('btn-send-copilot');
+    const revision=sessionRevision;
     const question = input?.value?.trim();
     if (!question || isSending) return;
 
     if (!currentThreadId) {
       await createNewThread();
     }
-    if (!currentThreadId) return;
+    if (!currentThreadId || revision!==sessionRevision) return;
+    const threadId=currentThreadId;
 
     input.value = '';
     input.style.height = 'auto';
@@ -423,11 +462,12 @@
 
     try {
       // Dùng standard POST JSON
-      const res = await api(`/threads/${currentThreadId}/chat`, {
+      const res = await api(`/threads/${threadId}/chat`, {
         method: 'POST',
         body: JSON.stringify({ question })
       });
 
+      if(revision!==sessionRevision || !assistantBubble?.isConnected)return;
       // Render nội dung phản hồi hoàn chỉnh
       assistantBubble.innerHTML = renderMarkdown(res.answer);
       if (res.actionCard) {
@@ -437,11 +477,9 @@
       // Cập nhật tiêu đề thread trong danh sách nếu vừa đổi
       loadThreads();
     } catch (err) {
-      assistantBubble.innerHTML = `<span style="color:#dc2626;">⚠️ Lỗi: ${escapeHtml(err.message)}</span>`;
+      if(revision===sessionRevision&&assistantBubble?.isConnected)assistantBubble.innerHTML = `<span style="color:#dc2626;">⚠️ Lỗi: ${escapeHtml(err.message)}</span>`;
     } finally {
-      isSending = false;
-      if (sendBtn) sendBtn.disabled = false;
-      scrollMessagesBottom();
+      if(revision===sessionRevision){isSending=false;if(sendBtn)sendBtn.disabled=false;scrollMessagesBottom();}
     }
   }
 

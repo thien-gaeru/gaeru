@@ -354,7 +354,8 @@ test("Barcode Station & Scanner Workflows Comprehensive Test Suite", async (t) =
         code: "AIRPRO-BLK",
         warehouseId,
         quantity: 5,
-        reason: "Bổ sung hàng từ kho vệ tinh"
+        reason: "Bổ sung hàng từ kho vệ tinh",
+        requestKey: "qa-barcode-receive-warehouse-test"
       })
     });
     // With default express CSRF or security middleware:

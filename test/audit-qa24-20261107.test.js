@@ -585,10 +585,14 @@ test('QA11, QA12, QA13, QA16, QA17 & QA22: COD delivery vs settlement separation
     headers,
     body: JSON.stringify({ status: 'completed', paymentStatus: 'paid', confirmReceived: true })
   });
-  assert.equal(missingRefPatch.status, 200, 'Carrier COD can be marked completed and paid freely without manual reconciliationRef');
-  const noRefJson = await missingRefPatch.json();
-  assert.equal(noRefJson.order.status, 'completed');
-  assert.equal(noRefJson.order.paymentStatus, 'paid');
+  assert.equal(missingRefPatch.status, 409);
+  const noRefOrder = (await pool.query('SELECT status,payment_status FROM orders WHERE id=$1',[codOrderNoRef.id])).rows[0];
+  assert.deepEqual(noRefOrder,{status:'shipped',payment_status:'pending'});
+  const evidencePatch = await fetch(`${base}/gaeru_ceo/orders/${codOrderNoRef.id}`, {
+    method:'PATCH',headers,
+    body:JSON.stringify({status:'completed',paymentStatus:'paid',confirmReceived:true,reconciliationRef:'QA12-COD-EVIDENCE'})
+  });
+  assert.equal(evidencePatch.status,200);
 
   const wrongAmountSettle = await fetch(`${base}/gaeru_ceo/shipping/orders/${codOrder.id}/settle-cod`, {
     method: 'POST',

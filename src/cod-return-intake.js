@@ -545,6 +545,11 @@ function createCodReturnIntake(pool) {
   // 5. GET /claims: Danh sách các đơn hư hại/thất lạc do hãng vận chuyển cần theo dõi bồi thường
   router.get('/cod-returns/claims', requirePermission('orders.read'), async (req, res, next) => {
     try {
+      const page = Math.max(1, parseInt(req.query.page,10)||1);
+      const limit = Math.min(100, Math.max(1,parseInt(req.query.limit,10)||20));
+      const offset = (page-1)*limit;
+      const criteria = "cri.claimed_damage OR cri.carrier_fault OR cri.package_condition IN ('damaged', 'lost_or_tampered')";
+      const count = (await pool.query(`SELECT count(*)::int AS total FROM cod_return_intakes cri JOIN orders o ON o.id=cri.order_id WHERE ${criteria}`)).rows[0].total;
       const rowsResult = await pool.query(
         `SELECT cri.id, cri.order_id AS "orderId", cri.shipment_id AS "shipmentId",
                 cri.carrier_id AS "carrierId", cri.tracking_number AS "trackingNumber",
@@ -555,13 +560,13 @@ function createCodReturnIntake(pool) {
                 o.total_vnd AS "claimAmountVnd", o.customer_name AS "customerName", o.phone
          FROM cod_return_intakes cri
          JOIN orders o ON o.id = cri.order_id
-         WHERE cri.claimed_damage = true OR cri.carrier_fault = true OR cri.package_condition IN ('damaged', 'lost_or_tampered')
-         ORDER BY cri.created_at DESC
-         LIMIT 100`
+         WHERE ${criteria}
+         ORDER BY cri.created_at DESC,cri.id DESC
+         LIMIT $1 OFFSET $2`,[limit,offset]
       );
 
       res.json({
-        totalClaims: rowsResult.rows.length,
+        totalClaims: count, page, limit,
         claims: rowsResult.rows
       });
     } catch (e) {

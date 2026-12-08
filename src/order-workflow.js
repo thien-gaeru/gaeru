@@ -406,6 +406,11 @@ function createOrderWorkflow({
             ? activeCarrierShipment
             : null;
           const explicitRef = String(update.reconciliationRef || '').trim();
+          if (carrierCodShipment && explicitRef.length < 4) {
+            const error = new Error('Cần nhập mã chứng từ tiền COD đã đối soát từ hãng trước khi ghi nhận đã thu.');
+            error.status = 409;
+            throw error;
+          }
           const defaultCodRef = 'COD-' + (current.order_number || current.id.slice(0, 8));
           const effectiveRef = (explicitRef && explicitRef.length >= 4) ? explicitRef : defaultCodRef;
           const ledger = finance || require('./finance-api');

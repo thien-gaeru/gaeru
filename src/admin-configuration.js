@@ -81,7 +81,7 @@ router.post('/owner/configuration/chat_ai/test',requireCsrf,rateLimit({...requir
    if(!profile?.apiKey||!profile.model)throw fail('Lưu model và khóa API trước khi kiểm tra.');
    return {provider,...profile,enabled:true};
   });
-  tested={provider:settings.provider,model:settings.model};stage='provider';const result=await require('./chat-ai-provider').generate({settings,product:{name:'Kiểm tra kết nối GAERU',description:'Đây là yêu cầu thử kết nối, không có dữ liệu khách hàng.'},question:'Chào GAERU',decision:true});
+  tested={provider:settings.provider,model:settings.model};stage='provider';const result=await require('./chat-ai-provider').generate({settings,product:{name:'Kiểm tra kết nối GAERU',description:'Đây là yêu cầu thử kết nối, không có dữ liệu khách hàng.'},question:'Chào GAERU',decision:true,bypassCache:true});
   res.json({compatible:true,provider:settings.provider,model:settings.model,checkedAt:new Date().toISOString(),message:'Kết nối thành công. Model trả lời được định dạng chat AI của GAERU.'});
  }catch(e){if(stage==='provider'){const failure=e.aiDiagnostic?e:require('./ai-diagnostics').aiError(tested,'UNKNOWN');return res.status(503).json({error:failure.message,diagnostic:failure.aiDiagnostic,stage});}if(stage==='owner_verification'&&[400,403].includes(e.status))return res.status(e.status).json({error:'Xác thực chưa hợp lệ. Nhập mật khẩu hiện tại và mã xác thực mới, chưa sử dụng.',stage});if(stage==='configuration'&&[400,409].includes(e.status))return res.status(e.status).json({error:e.message,stage});next(e);}
 });

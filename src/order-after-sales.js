@@ -552,6 +552,9 @@ function afterSalesRouter(pool) {
 
       for (const item of pageRows) {
         delete item.cursor_created_at;
+        delete item.rma_token;
+        delete item.rma_token_hash;
+        if (!req.admin.permissions.includes('payments.write')) delete item.bank_info;
         item.exchange_issue = issuesMap ? (issuesMap.get(item.id) || null) : null;
         const ledger = ledgerMap.get(item.order_id);
         item.momo_pending_refund_vnd = String(ledger?.unsettledMomoVnd || 0);

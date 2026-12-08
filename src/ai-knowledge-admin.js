@@ -68,10 +68,16 @@ function createKnowledgeAdmin(pool) {
     try {
       const id = uuidParam.parse(req.params.id);
       const status = z.enum(['active', 'pending_review', 'archived']).parse(req.body?.status);
+      const curated = status==='active' ? z.object({
+        approvedTopic:z.string().trim().min(5).max(160),
+        approvedFacts:z.string().trim().min(20).max(4000)
+      }).parse(req.body) : null;
       const updated = await withTransaction(pool, async (client) => {
         const before = (await client.query('SELECT id, topic, status FROM ai_learned_knowledge WHERE id=$1 FOR UPDATE', [id])).rows[0];
         if (!before) return null;
-        await client.query('UPDATE ai_learned_knowledge SET status=$1, updated_at=now() WHERE id=$2', [status, id]);
+        await client.query(`UPDATE ai_learned_knowledge SET status=$1,
+          metadata=(COALESCE(metadata,'{}'::jsonb)-'approvedTopic'-'approvedFacts') || $3::jsonb,
+          updated_at=now() WHERE id=$2`, [status, id, JSON.stringify(curated||{})]);
         await appendAudit(client, {
           actor: req.admin,
           action: 'ai.learned.status',

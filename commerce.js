@@ -447,12 +447,13 @@ function renderCompletedOrderView(root, state, { owner, key, storageKey, generat
     clearPendingOrderIfMatch(owner, key);
   }
 }
-async function restorePendingOrder(root) {
+async function restorePendingOrder(root, isCurrentRender) {
   const owner=cartOwner(),record=readValidPendingOrder(owner);
   if(!record) return false;
   const state = await checkPendingOrderStatus(record.key);
   if(owner!==cartOwner() || pendingOrder(owner)?.key!==record.key) return false;
   if(state.status==="unknown") return false;
+  if(!isCurrentRender() && state.status!=="completed") return false;
   if(state.status!=="completed"){
     renderPendingOrderStatusPanel(root, state, () => renderCheckout());
     return true;
@@ -1610,7 +1611,7 @@ async function renderCheckout() {
   const isCurrentRender=()=>renderId===checkoutRenderSeq && belongsToFormOwner();
   displayedCheckoutOwner=formOwner;
   await ensureCheckoutDependencies();
-  if(!isCurrentRender() || await restorePendingOrder(root) || !isCurrentRender()) return;
+  if(!isCurrentRender() || await restorePendingOrder(root, isCurrentRender) || !isCurrentRender()) return;
 
   const urlParams = typeof window !== "undefined" && window.location ? new URLSearchParams(window.location.search) : null;
   const recoveryToken = urlParams ? urlParams.get("recovery_token") : null;
@@ -1619,7 +1620,7 @@ async function renderCheckout() {
   if (recoveryToken) {
     try {
       const resp = await apiRequest(`/api/abandoned-cart/recover/${encodeURIComponent(recoveryToken)}`);
-      if (!belongsToFormOwner()) return;
+      if (!isCurrentRender()) return;
       if (resp?.cart) {
         recoveredCart = resp.cart;
         if (Array.isArray(resp.cart.items) && resp.cart.items.length > 0) {
@@ -1662,12 +1663,14 @@ async function renderCheckout() {
   // A CSRF token from a regenerated session must never be substituted on retry.
   const formCsrf=apiRequest("/api/csrf",{gaeruBackground:true}).then(data=>data.csrfToken||null).catch(()=>null);
   let settingsError = "";
+  let nextSettings;
   try {
-    storeSettings = await apiRequest("/api/settings/public");
+    nextSettings = await apiRequest("/api/settings/public");
   } catch (error) {
     settingsError = error.message;
   }
-  if(!belongsToFormOwner()) return;
+  if(!isCurrentRender()) return;
+  if (nextSettings) storeSettings = nextSettings;
   const shippingRates = storeSettings.shippingRates || {};
   const {isNationwide,hasNationwide,freeNationwide,helper:shippingHelp}=shippingPresentation(storeSettings);
   let provinces = Object.keys(shippingRates).filter(p => !isNationwide(p)).sort((left, right) => left.localeCompare(right, "vi"));
@@ -2328,13 +2331,13 @@ async function renderCheckout() {
     const resetBtn = pendingGuardEl.querySelector("[data-pending-start-new]");
     if (recheckBtn) {
       recheckBtn.onclick = async () => {
-        if (!belongsToFormOwner()) return;
+        if (!isActiveCheckoutForm()) return;
         const active = readValidPendingOrder(formOwner);
         if (!active) { renderPendingGuardNotice(); return; }
         recheckBtn.disabled = true;
         if (resetBtn) resetBtn.disabled = true;
         const state = await checkPendingOrderStatus(active.key);
-        if (!belongsToFormOwner()) return;
+        if (!isActiveCheckoutForm() || pendingOrder(formOwner)?.key !== active.key) return;
         if (state.status === "completed") {
           renderCompletedOrderView(root, state, {
             owner: formOwner,
@@ -2356,14 +2359,14 @@ async function renderCheckout() {
     }
     if (resetBtn) {
       resetBtn.onclick = async () => {
-        if (!belongsToFormOwner()) return;
+        if (!isActiveCheckoutForm()) return;
         const active = readValidPendingOrder(formOwner);
         if (!active) { renderPendingGuardNotice(); return; }
         resetBtn.disabled = true;
         if (recheckBtn) recheckBtn.disabled = true;
         // Always double-check server state before releasing the prior attempt lock.
         const state = await checkPendingOrderStatus(active.key);
-        if (!belongsToFormOwner()) return;
+        if (!isActiveCheckoutForm() || pendingOrder(formOwner)?.key !== active.key) return;
         if (state.status === "completed") {
           renderCompletedOrderView(root, state, {
             owner: formOwner,

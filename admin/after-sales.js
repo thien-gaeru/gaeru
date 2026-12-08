@@ -164,7 +164,7 @@
   try{
    await window.GAERUAdmin.request('/api/gaeru_ceo/orders/'+encodeURIComponent(order.id)+'/after-sales',{method:'POST',body:JSON.stringify({kind:['shipped','completed'].includes(order.status)?'return':'cancellation',reason:create.elements.reason.value})});
    filter.value='requested';create.elements.reason.value='';status.textContent='';
-   await load();
+   await load({resetPage:true});
    window.GAERUAdmin.showGlobal('Đã tạo yêu cầu cho đơn #'+order.orderNumber+' và chuyển vào Mới yêu cầu.');
   }catch(error){
    status.textContent=error.message;
@@ -296,7 +296,7 @@
    }
    const result=await window.GAERUAdmin.request('/api/gaeru_ceo/orders/after-sales/'+encodeURIComponent(f.dataset.case),{method:'PATCH',body:JSON.stringify(body)});
    filter.value=target;
-   await load();
+   await load({resetPage:true});
    document.dispatchEvent(new window.CustomEvent('gaeru:after-sales-updated'));
    window.GAERUAdmin.showGlobal(result?.settlementScope==='manual_refund_recorded'?'Đã ghi nhận chứng từ hoàn tiền đã chuyển và đóng hồ sơ.':(result?.settlementScope==='offset_by_loyalty_clawback'?'Đã khấu trừ hết tiền hoàn vào GAERU Xu đã tiêu và đóng hồ sơ.':'Đã chuyển yêu cầu sang '+labels[target]+'.'));
   }catch(error){

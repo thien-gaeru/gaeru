@@ -325,7 +325,7 @@
        name:'Phiên bản tiêu chuẩn',
        options:{},
        priceVnd:null,
-       stockQuantity:10,
+       stockQuantity:0,
        active:true,
        imageUrl:''
      }];
@@ -557,6 +557,7 @@
    if(busy||imageUploads.length||!can('catalog.write'))return;
    if(!model.descriptionMedia)model.descriptionMedia=[];
    if(model.descriptionMedia.length+files.length>12)return feedback('Tối đa 12 ảnh/video mô tả.',true);
+   if(files.some(file=>file.size>(type==='image'?8:25)*1024*1024))return feedback(type==='image'?'Ảnh tối đa 8 MB.':'Video tối đa 25 MB.',true);
    readRows();readMedia();
    const position=descriptionPosition();
    const host=document.querySelector('#description-media');
@@ -564,9 +565,9 @@
    lock(true);
    feedback('Đang tải tệp vào chi tiết sản phẩm…');
    return (async()=>{
+     let uploaded=0;
      try{
        for(const file of files){
-         if(file.size>(type==='image'?8:25)*1024*1024)throw Error(type==='image'?'Ảnh tối đa 8 MB.':'Video tối đa 25 MB.');
          const data=new FormData();
          data.append(type,file);
          const result=await request('/api/gaeru_ceo/'+(type==='image'?'catalog-images':'catalog-videos'),'POST',data);
@@ -578,12 +579,13 @@
            afterParagraph:position
          });
          dirty=true;
+         uploaded++;
        }
        mediaEditor();
        feedback('Đã tải nội dung minh họa. Kéo thả để đổi vị trí nếu cần.');
      }catch(error){
        mediaEditor();
-       feedback(error.message,true);
+       feedback('Đã tải '+uploaded+'/'+files.length+' tệp. '+error.message,true);
      }finally{
        lock(false);
      }
@@ -665,14 +667,14 @@
        if(!okSimple)return;
      }
      model.groups=[];
-     const firstV=model.variants[0]||{};
+     const firstV=model.variants.find(variant=>variant.id)||model.variants[0]||{};
      model.variants=[{
        ...firstV,
        sku:firstV.sku||(slugify(form.elements.slug?.value||form.elements.name?.value||'GAERU').toUpperCase()+'-01').slice(0,50),
        name:'Phiên bản tiêu chuẩn',
        options:{},
        priceVnd:firstV.priceVnd??null,
-       stockQuantity:firstV.stockQuantity??10,
+       stockQuantity:firstV.stockQuantity??0,
        active:true,
        imageUrl:firstV.imageUrl||''
      }];
@@ -1172,7 +1174,7 @@
      const isSimpleMode=!model.groups.length;
      if(isSimpleMode){
        if(!model.variants.length){
-         model.variants=[{sku:'',name:'Phiên bản tiêu chuẩn',options:{},priceVnd:null,stockQuantity:10,active:true,imageUrl:''}];
+         model.variants=[{sku:'',name:'Phiên bản tiêu chuẩn',options:{},priceVnd:null,stockQuantity:0,active:true,imageUrl:''}];
        }
        const sP=document.querySelector('#simple-price');
        const sS=document.querySelector('#simple-stock');

@@ -548,10 +548,11 @@ async function receiveByBarcode(pool, { code, warehouseId, quantity, reason = "N
 // -------------------------------------------------------------
 // Cycle Count Adjustment by Barcode (Kiểm kê kho thực tế)
 // -------------------------------------------------------------
-async function countByBarcode(pool, { code, warehouseId, actualQuantity, reason = "Kiểm kê kho qua máy quét mã vạch", actor = null, requestKey = null }) {
+async function countByBarcode(pool, { code, warehouseId, actualQuantity, expectedQuantity, reason = "Kiểm kê kho qua máy quét mã vạch", actor = null, requestKey = null }) {
   const normCode = String(code || "").trim();
   const normWarehouseId = warehouseId ? requireValidUuid(warehouseId, "Mã kho") : null;
-  const actual = parseInt(actualQuantity, 10);
+  const actual = actualQuantity;
+  if (expectedQuantity!==undefined && (!Number.isSafeInteger(expectedQuantity) || expectedQuantity<0)) throw fail("Số tồn sổ đã đối chiếu không hợp lệ.",400);
   if (!normCode) throw fail("Mã vạch / SKU không được để trống", 400);
   if (!Number.isSafeInteger(actual) || actual < 0) throw fail("Số lượng kiểm kê thực tế phải lớn hơn hoặc bằng 0", 400);
   if (actual > MAX_STOCK) throw fail("Số lượng tồn kho vượt giới hạn an toàn.", 400);
@@ -560,7 +561,7 @@ async function countByBarcode(pool, { code, warehouseId, actualQuantity, reason 
     const reqState = await beginInventoryRequest(client, {
       requestKey,
       operationType: "barcode_cycle_count",
-      payload: { code: normCode, warehouseId: normWarehouseId, actualQuantity: actual, reason },
+      payload: { code: normCode, warehouseId: normWarehouseId, actualQuantity: actual, expectedQuantity, reason },
       actor
     });
     if (reqState.cachedResult) return reqState.cachedResult;
@@ -595,6 +596,7 @@ async function countByBarcode(pool, { code, warehouseId, actualQuantity, reason 
       SELECT quantity FROM warehouse_stock WHERE warehouse_id = $1 AND variant_id = $2 FOR UPDATE
     `, [targetWhId, variant.id]);
     const beforeBalance = balRes.rows[0].quantity;
+    if (expectedQuantity!==undefined && beforeBalance!==expectedQuantity) throw fail("Tồn kho đã đổi. Đọc lại tồn sổ và đối chiếu số đếm trước khi lưu.",409);
     const delta = actual - beforeBalance;
     const newStock = variant.stock_quantity + delta;
     if (newStock < 0) throw fail("Tổng tồn kho toàn hệ thống không thể âm sau kiểm kê", 400);
@@ -1083,6 +1085,7 @@ function createBarcodeApi(pool, config = {}) {
   admin.post("/barcode/receive", writeLimit, requirePermission("inventory.approve"), requireCsrf, async (req, res, next) => {
     try {
       const { code, warehouseId, quantity, reason, requestKey } = req.body || {};
+      if(typeof requestKey!=="string"||!requestKey.trim())throw fail("Thiếu mã phiếu nhập chống ghi trùng.",400);
       const result = await receiveByBarcode(pool, {
         code,
         warehouseId,
@@ -1100,11 +1103,14 @@ function createBarcodeApi(pool, config = {}) {
   // 3. Cycle count adjustment (requires inventory.approve matching manual stock adjustment policy)
   admin.post("/barcode/cycle-count", writeLimit, requirePermission("inventory.approve"), requireCsrf, async (req, res, next) => {
     try {
-      const { code, warehouseId, actualQuantity, reason, requestKey } = req.body || {};
+      const { code, warehouseId, actualQuantity, expectedQuantity, reason, requestKey } = req.body || {};
+      if(expectedQuantity===undefined)throw fail("Đọc tồn sổ trước khi gửi số kiểm kê.",400);
+      if(typeof requestKey!=="string"||!requestKey.trim())throw fail("Thiếu mã phiếu kiểm kê chống ghi trùng.",400);
       const result = await countByBarcode(pool, {
         code,
         warehouseId,
         actualQuantity,
+        expectedQuantity,
         reason,
         requestKey,
         actor: req.admin

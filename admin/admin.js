@@ -259,6 +259,7 @@ function setRealtimeBadge(status, label) {
     badge.classList.toggle('is-reconnecting', status !== 'live');
     const labelEl = badge.querySelector('.realtime-label');
     if (labelEl) labelEl.textContent = resolvedLabel;
+    badge.title = resolvedLabel;
   }
   if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
     document.dispatchEvent(new CustomEvent('gaeru:admin-realtime-state', {
@@ -1858,8 +1859,10 @@ async function updateOrder(event) {
   if (form.dataset.saving || dialog?.dataset.busy === "true" || dialog?.dataset.confirming === "true") return;
   const order = state.orders.find((entry) => entry.id === form.dataset.orderForm);
   if (!order) return;
+  const quickTarget = form.dataset.quickTarget || "";
+  delete form.dataset.quickTarget;
   let cancelActiveWaybill = false;
-  if ((form.dataset.quickTarget || form.elements.status.value) === "cancelled" && order.status !== "cancelled") {
+  if ((quickTarget || form.elements.status.value) === "cancelled" && order.status !== "cancelled") {
     if (dialog) dialog.dataset.confirming = "true";
     try {
       if (hasUndeliveredActiveWaybill(order)) {
@@ -1878,8 +1881,6 @@ async function updateOrder(event) {
       if (dialog) delete dialog.dataset.confirming;
     }
   }
-  const quickTarget = form.dataset.quickTarget || "";
-  delete form.dataset.quickTarget;
   const feedback = form.querySelector('[role="alert"]');
   let targetStatus = quickTarget || form.elements.status.value;
   const paymentField = form.elements.paymentStatus;
@@ -1890,6 +1891,10 @@ async function updateOrder(event) {
       if (form.elements.status.options) [...form.elements.status.options].forEach(o => o.selected = (o.value === "completed"));
     }
   }
+  const paymentChanged = paymentField && !paymentField.disabled && paymentField.value !== order.paymentStatus;
+  const requestedPayment = paymentChanged ? paymentField.value : undefined;
+  const shippingField = form.elements.shippingFeeVnd;
+  const shippingFee = shippingField && !shippingField.disabled && shippingField.value !== "" ? Number(shippingField.value) : undefined;
   const busyLabels = {
     confirmed: "Đang xác nhận…",
     processing: "Đang xác nhận…",
@@ -1906,7 +1911,7 @@ async function updateOrder(event) {
   if (cancelActiveWaybill) payload.cancelActiveWaybill = true;
   let saved = false;
   if (targetStatus !== order.status) payload.status = targetStatus;
-  if (paymentField && !paymentField.disabled && paymentField.value !== order.paymentStatus) payload.paymentStatus = paymentField.value;
+  if (paymentChanged) payload.paymentStatus = requestedPayment;
   if (targetStatus === "completed" && order.paymentMethod === "cod" && can("payments.write")) {
     payload.confirmReceived = true;
     payload.paymentStatus = "paid";
@@ -1915,8 +1920,14 @@ async function updateOrder(event) {
       if (paymentField.options) [...paymentField.options].forEach(o => o.selected = (o.value === "paid"));
     }
   }
-  if (!form.elements.shippingFeeVnd.disabled && form.elements.shippingFeeVnd.value !== "" && Number(form.elements.shippingFeeVnd.value) !== order.shippingFeeVnd) payload.shippingFeeVnd = Number(form.elements.shippingFeeVnd.value);
+  if (shippingFee !== undefined && shippingFee !== order.shippingFeeVnd) payload.shippingFeeVnd = shippingFee;
   try {
+    if (targetStatus === "completed" && order.paymentMethod === "cod" && order.paymentStatus !== "paid" && order.trackingNumber) {
+      const reference = await window.GAERUNotify?.prompt?.("Nhập mã chứng từ xác nhận đã nhận tiền COD từ hãng.", {title:"Đối soát COD",inputLabel:"Mã chứng từ"});
+      if (reference == null) return;
+      if (reference.trim().length < 4) throw new Error("Mã chứng từ cần ít nhất 4 ký tự.");
+      payload.reconciliationRef = reference.trim();
+    }
     if (!Object.keys(payload).length) throw new Error("Chưa có thay đổi để lưu.");
     if (targetStatus === "completed" && (payload.paymentStatus || order.paymentStatus) !== "paid") {
       if (order.paymentMethod === "cod") {
@@ -2144,7 +2155,9 @@ async function loadLoyaltyWorkspace(page=1){
   }
   const feedback=root.querySelector('[data-xu-status]');feedback.textContent='Đang tải sổ Xu…';
   const q=root.querySelector('[name=q]').value.trim();
-  const result=await request('/api/gaeru_ceo/customers/loyalty-members?'+new URLSearchParams({q,page}));
+  const requestId=root._xuRequest=(root._xuRequest||0)+1;
+  const result=await request('/api/gaeru_ceo/customers/loyalty-members?'+new URLSearchParams({q,page})).catch(error=>{if(requestId===root._xuRequest)throw error;});
+  if(requestId!==root._xuRequest)return;
   root._xuPage=result.pagination.page;
   const number=value=>new Intl.NumberFormat('vi-VN').format(Number(value)||0);
   root.querySelector('[data-xu-metrics]').innerHTML=[['Thành viên',result.summary.total],['Xu khả dụng',result.summary.balance],['Xu đã tích',result.summary.earned],['Xu đã dùng',result.summary.spent],['Nợ thu hồi',result.summary.debt||0]].map(([label,value])=>'<article class="metric-card"><span>'+label+'</span><strong>'+number(value)+'</strong></article>').join('');

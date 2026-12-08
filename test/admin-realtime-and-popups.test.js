@@ -16,7 +16,7 @@ test('Admin Realtime & 100% Popup Notification Integration Suite', async (t) => 
   await t.test('1. Admin UI contains Realtime LIVE status badge', () => {
     assert.ok(indexHtml.includes('id="admin-realtime-badge"'), 'index.html must include #admin-realtime-badge');
     assert.ok(indexHtml.includes('realtime-dot'), 'index.html must include realtime-dot indicator');
-    assert.ok(indexHtml.includes('Realtime LIVE'), 'index.html must display Realtime LIVE label');
+    assert.ok(indexHtml.includes('Chờ kết nối'), 'index.html must wait for SSE before showing a live state');
     assert.ok(adminCss.includes('.admin-realtime-badge'), 'admin.css must style .admin-realtime-badge');
     assert.ok(adminCss.includes('realtime-pulse'), 'admin.css must have realtime-pulse animation');
   });

@@ -137,11 +137,21 @@ async function loadLearnedSection(box, a) {
       btn.onclick = async () => {
         if (btn.disabled) return;
         const id = btn.dataset.learnedApprove;
+        const prompt = window.GAERUNotify?.prompt;
+        if (!prompt) return;
+        btn.disabled=true;
+        let approvedTopic,approvedFacts;
+        try {
+          approvedTopic=await prompt('Nhập chủ đề có thể công khai.',{title:'Duyệt tri thức'});
+          if(!approvedTopic)return;
+          approvedFacts=await prompt('Soạn lại nội dung công khai. Bỏ tên, địa chỉ và thông tin riêng của khách hàng.',{title:'Nội dung tri thức công khai'});
+          if(!approvedFacts)return;
+        }finally{btn.disabled=false;}
         if (a.setButtonBusy) a.setButtonBusy(btn, true, 'Đang duyệt…'); else btn.disabled = true;
         try {
           await a.request(`/api/gaeru_ceo/ai-knowledge/learned/${id}/status`, {
             method: 'POST',
-            body: JSON.stringify({ status: 'active' })
+            body: JSON.stringify({ status: 'active', approvedTopic, approvedFacts })
           });
           notify('Đã duyệt và kích hoạt mục tri thức tự học.', 'success');
           loadLearnedSection(box, a);

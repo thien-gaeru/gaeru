@@ -15,13 +15,13 @@ async function getChatAIConfig(pool,config){
   return {provider:value.provider,apiKey:profile.apiKey||'',model:profile.model||'',enabled:value.enabled===true};
 }
 
-async function generate({settings,product,question,decision=false,transport=fetch}){
+async function generate({settings,product,question,decision=false,transport=fetch,bypassCache=false}){
   if(!settings?.enabled||!settings.apiKey||!settings.model)throw aiError(settings,'NOT_CONFIGURED');
   const input=JSON.stringify({product,question});
-  const useCache=transport===fetch;
+  const useCache=!bypassCache&&transport===fetch;
   let cacheKey='';
   if(useCache){
-    cacheKey=createHash('sha256').update(`${settings.provider}:${settings.model}:${decision?1:0}:${input}`).digest('hex');
+    cacheKey=createHash('sha256').update(`${settings.provider}:${settings.model}:${createHash("sha256").update(settings.apiKey).digest("hex")}:${decision?1:0}:${input}`).digest('hex');
     const hit=responseCache.get(cacheKey);
     if(hit&&hit.expiresAt>Date.now()){
       return structuredClone(hit.value);

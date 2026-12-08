@@ -173,6 +173,19 @@
     }
   }
 
+  let listRevision=0;
+  function showPager(list, page, limit, total, load){
+    let pager=document.getElementById('cod-return-list-pages');
+    if(!pager){pager=document.createElement('nav');pager.id='cod-return-list-pages';pager.className='pagination';list.after(pager);}
+    pager.replaceChildren();
+    if(total<=limit&&page<=1)return;
+    for(const [label,target,disabled] of [['Trước',page-1,page<=1],['Tiếp',page+1,page*limit>=total]]){
+      const button=document.createElement('button');
+      button.type='button';button.textContent=label;button.disabled=disabled;
+      button.addEventListener('click',()=>load(target));
+      pager.append(button);
+    }
+  }
   function setTabActive(tab) {
     const panelEl = document.getElementById('cod-return-panel');
     if (panelEl) panelEl.dataset.activeTab = tab;
@@ -225,16 +238,20 @@
     } catch (_) {}
   }
 
-  async function loadPending() {
+  async function loadPending(page=1) {
     const listEl = document.getElementById('cod-return-items');
     const statusEl = document.getElementById('cod-return-list-status');
     if (!listEl) return;
+    const revision=++listRevision;
+    document.getElementById('cod-return-list-pages')?.replaceChildren();
 
     statusEl.textContent = 'Đang tải danh sách kiện hàng chuyển hoàn chờ kiểm nhận...';
     listEl.innerHTML = '';
 
     try {
-      const data = await window.GAERUAdmin.request('/api/gaeru_ceo/cod-returns/pending');
+      const data = await window.GAERUAdmin.request('/api/gaeru_ceo/cod-returns/pending?page='+page);
+      if(revision!==listRevision || document.getElementById('cod-return-panel')?.dataset.activeTab!=='pending')return;
+      showPager(listEl,page,data.limit||20,data.total,loadPending);
       checkPendingCount();
 
       if (!data.pendingReturns || data.pendingReturns.length === 0) {
@@ -257,7 +274,7 @@
 
           <p style="margin:6px 0;color:#4a5568;font-size:0.9em;">
             Khách: <strong>${esc(item.customerName)}</strong> · ĐT: ${esc(item.phone)} · Khu vực: ${esc(item.city)}
-            · Tiền thu hộ COD: <strong>${formatMoney(item.codAmountVnd || item.orderTotalVnd)}</strong>
+            · Tiền thu hộ COD: <strong>${formatMoney(item.codAmountVnd ?? item.orderTotalVnd)}</strong>
           </p>
 
           <div style="background:#fff;padding:8px 12px;border-radius:6px;border:1px solid #edf2f7;margin:8px 0;">
@@ -273,6 +290,7 @@
             <label style="font-weight:600;font-size:0.9em;">
               Tình trạng bưu kiện thực tế khi nhận từ bưu tá:
               <select name="packageCondition" required style="width:100%;margin-top:4px;padding:6px;border-radius:4px;border:1px solid #cbd5e0;">
+                <option value="" selected disabled>Chọn tình trạng sau khi kiểm bưu kiện</option>
                 <option value="intact">[Tốt] Nguyên vẹn / Nguyên seal 100% (Cho phép hoàn tồn kho để bán lại)</option>
                 <option value="damaged">[Hư hỏng] Hư hỏng vỏ hộp / Vỡ thiết bị do vận chuyển (Cách ly, không nhập bán)</option>
                 <option value="lost_or_tampered">[Mất/Tráo] Mất hàng / Kiện hàng bị rách hoặc tráo ruột (Lập biên bản đền bù 100%)</option>
@@ -305,6 +323,7 @@
           const statusSpan = form.querySelector('.intake-form-status');
           const submitBtn = form.querySelector('button[type="submit"]');
 
+          if(!form.reportValidity())return;
           const formData = new FormData(form);
           const payload = {
             trackingNumber: formData.get('trackingNumber'),
@@ -347,6 +366,7 @@
       });
 
     } catch (err) {
+      if(revision!==listRevision)return;
       statusEl.textContent = 'Lỗi tải danh sách: ' + err.message;
     }
   }
@@ -361,7 +381,7 @@
           <span>Vận đơn: <code>${esc(shipment.trackingNumber)}</code> (${esc(shipment.carrierId).toUpperCase()})</span>
         </div>
         <p style="margin:4px 0;font-size:0.9em;color:#4a5568;">
-          Khách: ${esc(shipment.customerName)} (${esc(shipment.phone)}) · Thu hộ: ${formatMoney(shipment.codAmountVnd || shipment.orderTotalVnd)}
+          Khách: ${esc(shipment.customerName)} (${esc(shipment.phone)}) · Thu hộ: ${formatMoney(shipment.codAmountVnd ?? shipment.orderTotalVnd)}
         </p>
 
         ${isCompleted ? `
@@ -377,16 +397,20 @@
     `;
   }
 
-  async function loadHistory() {
+  async function loadHistory(page=1) {
     const listEl = document.getElementById('cod-return-items');
     const statusEl = document.getElementById('cod-return-list-status');
     if (!listEl) return;
+    const revision=++listRevision;
+    document.getElementById('cod-return-list-pages')?.replaceChildren();
 
     statusEl.textContent = 'Đang tải lịch sử các bưu phẩm đã kiểm nhận...';
     listEl.innerHTML = '';
 
     try {
-      const data = await window.GAERUAdmin.request('/api/gaeru_ceo/cod-returns/history');
+      const data = await window.GAERUAdmin.request('/api/gaeru_ceo/cod-returns/history?page='+page);
+      if(revision!==listRevision || document.getElementById('cod-return-panel')?.dataset.activeTab!=='history')return;
+      showPager(listEl,page,data.limit||20,data.total,loadHistory);
       if (!data.history || data.history.length === 0) {
         statusEl.textContent = 'Chưa có dữ liệu kiểm nhận hàng hoàn.';
         return;
@@ -408,20 +432,25 @@
         </article>
       `).join('');
     } catch (err) {
+      if(revision!==listRevision)return;
       statusEl.textContent = 'Lỗi tải lịch sử: ' + err.message;
     }
   }
 
-  async function loadClaims() {
+  async function loadClaims(page=1) {
     const listEl = document.getElementById('cod-return-items');
     const statusEl = document.getElementById('cod-return-list-status');
     if (!listEl) return;
+    const revision=++listRevision;
+    document.getElementById('cod-return-list-pages')?.replaceChildren();
 
     statusEl.textContent = 'Đang tải danh sách hồ sơ bồi thường hãng vận chuyển...';
     listEl.innerHTML = '';
 
     try {
-      const data = await window.GAERUAdmin.request('/api/gaeru_ceo/cod-returns/claims');
+      const data = await window.GAERUAdmin.request('/api/gaeru_ceo/cod-returns/claims?page='+page);
+      if(revision!==listRevision || document.getElementById('cod-return-panel')?.dataset.activeTab!=='claims')return;
+      showPager(listEl,page,data.limit||20,data.totalClaims,loadClaims);
       if (!data.claims || data.claims.length === 0) {
         statusEl.textContent = 'Hiện tại không có kiện hàng nào bị hư hỏng hoặc thất lạc cần khiếu nại.';
         return;
@@ -445,6 +474,7 @@
         </article>
       `).join('');
     } catch (err) {
+      if(revision!==listRevision)return;
       statusEl.textContent = 'Lỗi tải danh mục bồi thường: ' + err.message;
     }
   }

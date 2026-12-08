@@ -758,7 +758,7 @@ async function processEmailQueue(pool, config, mailer) {
 
   // Fast single-query idle guard: avoids 4 table scans/updates every tick when no campaigns are active
   const activeCheck = (await pool.query(
-    "SELECT (EXISTS(SELECT 1 FROM marketing_email_campaigns WHERE status IN ('scheduled','sending')) OR EXISTS(SELECT 1 FROM marketing_email_recipients WHERE status='sending')) AS has_work"
+    "SELECT (EXISTS(SELECT 1 FROM marketing_email_campaigns WHERE archived_at IS NULL AND status IN ('scheduled','sending')) OR EXISTS(SELECT 1 FROM marketing_email_recipients WHERE status='sending')) AS has_work"
   )).rows[0];
   if (!activeCheck?.has_work) return false;
 
@@ -772,7 +772,7 @@ async function processEmailQueue(pool, config, mailer) {
     const claimed = await withTransaction(pool, async c => {
       await c.query("SELECT pg_advisory_xact_lock(hashtext('gaeru:marketing-email-daily-quota'))");
       // Close campaigns that already have no pending/sending recipients even if the 24h quota is full.
-      await c.query("UPDATE marketing_email_campaigns c SET status='completed',updated_at=now() WHERE status IN ('scheduled','sending') AND NOT EXISTS(SELECT 1 FROM marketing_email_recipients r WHERE r.campaign_id=c.id AND r.status IN ('pending','sending'))");
+      await c.query("UPDATE marketing_email_campaigns c SET status='completed',updated_at=now() WHERE archived_at IS NULL AND status IN ('scheduled','sending') AND NOT EXISTS(SELECT 1 FROM marketing_email_recipients r WHERE r.campaign_id=c.id AND r.status IN ('pending','sending'))");
       const sentTodayRes = await c.query(
         "SELECT count(*)::int AS count FROM marketing_email_recipients WHERE status IN ('sent', 'sending') AND COALESCE(finished_at, attempted_at) >= now() - interval '24 hours'"
       );
@@ -780,7 +780,7 @@ async function processEmailQueue(pool, config, mailer) {
       if (sentToday >= dailyLimit) {
         return { dailyLimitReached: true, sentToday };
       }
-      const campaign = (await c.query("SELECT * FROM marketing_email_campaigns WHERE status IN ('scheduled','sending') AND scheduled_at<=now() AND (next_send_at IS NULL OR next_send_at<=now()) ORDER BY scheduled_at,id FOR UPDATE SKIP LOCKED LIMIT 1")).rows[0];
+      const campaign = (await c.query("SELECT * FROM marketing_email_campaigns WHERE archived_at IS NULL AND status IN ('scheduled','sending') AND scheduled_at<=now() AND (next_send_at IS NULL OR next_send_at<=now()) ORDER BY scheduled_at,id FOR UPDATE SKIP LOCKED LIMIT 1")).rows[0];
       if (!campaign) return null;
       const row = (await c.query("SELECT * FROM marketing_email_recipients WHERE campaign_id=$1 AND status='pending' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1", [campaign.id])).rows[0];
       if (!row) return null;
@@ -809,8 +809,8 @@ async function processEmailQueue(pool, config, mailer) {
     const url = new URL('/api/marketing-email/unsubscribe/' + token, normalizePublicBase(config.PUBLIC_BASE_URL || config.smtp.publicBaseUrl)).toString();
 
     try {
-      const stillAllowed = (await pool.query(`SELECT status, ${recipientConsentSql} AS eligible FROM marketing_email_campaigns WHERE id=$2`, [row.email, campaign.id])).rows[0];
-      if (!stillAllowed || stillAllowed.status === 'cancelled' || !stillAllowed.eligible) {
+      const stillAllowed = (await pool.query(`SELECT status, archived_at, ${recipientConsentSql} AS eligible FROM marketing_email_campaigns WHERE id=$2`, [row.email, campaign.id])).rows[0];
+      if (!stillAllowed || stillAllowed.archived_at || stillAllowed.status === 'cancelled' || !stillAllowed.eligible) {
         await pool.query("UPDATE marketing_email_recipients SET status='skipped',finished_at=now(),result='Đã dừng trước khi gửi' WHERE id=$1", [row.id]);
         continue;
       }

@@ -3,6 +3,7 @@ param(
     [ValidateSet("Verify", "VerifyPortable", "TestDatabaseRestore", "PullFromGoogleDrive", "FailoverToPC")]
     [string]$Mode = "Verify",
     [string]$PortableFile = '',
+    [string]$RestoreEnvFile = '',
     [string]$BackupRoot = "E:\GAERU_Backups\mi6"
 )
 
@@ -28,6 +29,23 @@ function Assert-SafeTarArchive([string]$ArchivePath) {
         }
     }
     return ,$entries
+}
+
+if ($Mode -eq "TestDatabaseRestore") {
+    if (!$RestoreEnvFile) { throw 'Specify -RestoreEnvFile for a dedicated local PostgreSQL restore instance.' }
+    $applicationEnv = [IO.Path]::GetFullPath((Join-Path $repoRoot '.env'))
+    $restoreEnv = (Resolve-Path -LiteralPath $RestoreEnvFile).ProviderPath
+    if ($restoreEnv -eq $applicationEnv) { throw 'The application .env cannot be used for restoration.' }
+    $restoreConnection = Get-GaeruBackupConnection -EnvFile $restoreEnv
+    if ($restoreConnection.PGHOST -notin @('127.0.0.1', '::1') -or $restoreConnection.PGPORT -eq '5432') {
+        throw 'Restore requires a dedicated loopback PostgreSQL instance on a non-default port.'
+    }
+    if (Test-Path -LiteralPath $applicationEnv -PathType Leaf) {
+        $appTarget = Get-GaeruBackupConnection -EnvFile $applicationEnv
+        if ($restoreConnection.PGPORT -eq $appTarget.PGPORT) {
+            throw 'The restore instance must use a different port from the application database.'
+        }
+    }
 }
 
 $pgDir = Join-Path $BackupRoot "pg"
@@ -257,12 +275,12 @@ if ($Mode -eq "Verify") {
     }
     $hasSecretKey = ($gpgListExit -eq 0 -and [bool]($secKeys -match '^sec:'))
     Write-Output "OK: Windows Secret Key Present=$([bool]$hasSecretKey) (Mail hosted on iCloud+ Custom Domain)"
-    Write-Output "=== ALL PC OFFSITE BACKUPS VERIFIED 100% READY FOR RESTORE ==="
+    Write-Output "=== OFFSITE BACKUP FILE CHECKS COMPLETE. DATABASE RESTORE TEST REQUIRED ==="
 }
 elseif ($Mode -eq "TestDatabaseRestore") {
     Write-Output "=== Running Isolated Dry-Run PostgreSQL Restore Test on PC ==="
     . (Join-Path $scriptRoot "database-backup.ps1")
-    $conn = Get-GaeruBackupConnection -EnvFile (Join-Path $repoRoot ".env")
+    $conn = $restoreConnection
     $savedEnv = @{}
     foreach ($k in $conn.Keys) {
         $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, "Process")

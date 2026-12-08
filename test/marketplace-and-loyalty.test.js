@@ -405,6 +405,8 @@ test('Omnichannel: Stock deduction on order, idempotent restock reversal on canc
   );
   const variantId = varRes.rows[0].id;
 
+  await client.query("INSERT INTO warehouse_stock(warehouse_id,variant_id,quantity) SELECT id,$1,20 FROM warehouses WHERE code='MAIN'", [variantId]);
+
   // 1. Direct SKU resolution fallback
   const resolvedDirect = await resolveVariantForSku(client, 'shopee', 'SHOP_01', 'MIC-K1-STD');
   assert.equal(resolvedDirect, variantId);

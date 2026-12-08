@@ -183,9 +183,10 @@ async function getActiveLearnedKnowledge(pool) {
 
   try {
     const res = await pool.query(`
-      SELECT id, topic, triggers, learned_facts, sample_question, sample_answer, confidence_score, occurrence_count, updated_at
+      SELECT id, metadata->>'approvedTopic' AS topic, ARRAY[]::text[] AS triggers,
+        metadata->>'approvedFacts' AS learned_facts, confidence_score, occurrence_count, updated_at
       FROM ai_learned_knowledge
-      WHERE status = 'active'
+      WHERE status = 'active' AND NULLIF(metadata->>'approvedFacts','') IS NOT NULL
       ORDER BY confidence_score DESC, occurrence_count DESC
     `);
     learnedKnowledgeCache = res.rows || [];
@@ -509,6 +510,8 @@ async function learnFromInteraction(pool, {
       const nextMeta = {
         ...existingMeta,
         ...(metadata && typeof metadata === 'object' ? metadata : {}),
+        approvedFacts: existingMeta.approvedFacts,
+        approvedTopic: existingMeta.approvedTopic,
         ...(nextKeys.length ? { harvestedKeys: nextKeys } : {})
       };
 
@@ -536,8 +539,7 @@ async function learnFromInteraction(pool, {
       // Thêm tri thức tự học hoàn toàn mới (hội thoại khách hàng / AI tự động cần duyệt qua pending_review)
       const newId = randomUUID();
       const explicitStatus = ['active', 'pending_review', 'archived'].includes(requestedStatus) ? requestedStatus : null;
-      const autoActiveThreshold = (sourceType === 'customer_chat' || sourceType === 'internal_copilot') ? 0.88 : 0.80;
-      const status = explicitStatus || (confidence >= autoActiveThreshold ? 'active' : 'pending_review');
+      const status = explicitStatus === 'archived' ? 'archived' : 'pending_review';
       const initialMeta = {
         ...(metadata && typeof metadata === 'object' ? metadata : {}),
         ...(harvestedKey ? { harvestedKeys: [harvestedKey] } : {})

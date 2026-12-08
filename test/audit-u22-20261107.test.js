@@ -838,7 +838,7 @@ test('U11: 5 provinces/regions including pre- and post-merger names resolve accu
 });
 
 // ============================================================================
-// U12: Bulk complete with 3 delivered carrier-COD orders completes seamlessly without manual COD block
+// U12: Bulk complete requires settlement evidence for delivered carrier-COD orders
 // ============================================================================
 test('U12: Bulk complete with 3 delivered carrier-COD orders completes seamlessly without manual COD block', async () => {
   const { pool, adminApi } = shared;
@@ -911,7 +911,7 @@ test('U12: Bulk complete with 3 delivered carrier-COD orders completes seamlessl
   dialog.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   assert.equal(bulkApiCalled, true, 'U12: UI sends bulk complete request seamlessly');
 
-  // 2. Direct API bulk complete completes successfully
+  // 2. Delivered carrier orders still require evidence of collected funds.
   const directBulk = await adminApi('/api/gaeru_ceo/orders/bulk', 'POST', {
     action: 'complete',
     confirmReceived: true,
@@ -922,7 +922,7 @@ test('U12: Bulk complete with 3 delivered carrier-COD orders completes seamlessl
       expectedTotalVnd: 200000
     }))
   });
-  assert.equal(directBulk.status, 200);
+  assert.equal(directBulk.status, 409);
 });
 
 // ============================================================================

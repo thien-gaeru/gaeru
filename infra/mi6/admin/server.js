@@ -26,9 +26,7 @@ const SETUP_TTL = 10 * 60e3;
 const TOTP_FILE = path.join(DATA_DIR, 'totp.json');
 const FAILURES_FILE = path.join(DATA_DIR, 'login-failures.json');
 let QRCode = null;
-for (const qrMod of [path.join(NM, 'qrcode'), path.join(APPS, 'gaeru', 'node_modules', 'qrcode'), 'qrcode']) {
-  try { QRCode = require(qrMod); break; } catch {}
-}
+try { QRCode = require(path.join(NM, 'qrcode')); } catch {}
 const ENV = {
   PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
   HOME: '/root', LANG: 'C.UTF-8', TERM: 'dumb',
@@ -442,13 +440,15 @@ function consumeBackupCode(cfg, inputRaw) {
 }
 function readTotpConfig() {
   try {
-    if (!fs.existsSync(TOTP_FILE)) return null;
     const cfg = JSON.parse(fs.readFileSync(TOTP_FILE, 'utf8'));
-    if (!cfg || !cfg.enabled || typeof cfg.secret !== 'string' || !cfg.secret) return null;
+    if (cfg?.enabled !== true || typeof cfg.secret !== 'string' || !/^[A-Z2-7]+$/.test(cfg.secret)) {
+      throw new Error('Invalid TOTP data');
+    }
     if (!Array.isArray(cfg.backupHashes)) cfg.backupHashes = [];
     return cfg;
-  } catch {
-    return null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw Object.assign(new Error('Không đọc được cấu hình xác thực hai yếu tố.'), { status: 503 });
   }
 }
 function writeTotpConfig(cfg) {

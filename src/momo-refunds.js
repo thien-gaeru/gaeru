@@ -106,7 +106,7 @@ function calculateRefundLedger(order, inputs = emptyRefundLedgerInputs(), receiv
     if (UNSETTLED_MOMO_REFUND_STATUSES.includes(r.status)) {
       unsettledMomoBig += amt;
     }
-    if (!blockingMomo && (r.status === 'pending_provider' || r.status === 'ambiguous')) {
+    if (!blockingMomo && UNSETTLED_MOMO_REFUND_STATUSES.includes(r.status)) {
       blockingMomo = r;
     }
     if (r.status === 'succeeded' || r.status === 'pending') {

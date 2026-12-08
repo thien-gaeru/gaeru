@@ -198,7 +198,7 @@ test('Live Reproduction of User Scenarios from Screenshots', async (t) => {
     assert.equal(order2Check.payment_status, 'paid');
   });
 
-  await t.test('Scenario 3: Modal Order Complete WITHOUT reconciliationRef (User Request: Remove manual COD reconciliation)', async () => {
+  await t.test('Scenario 3: Delivered COD cannot be marked paid without settlement evidence', async () => {
     // When order is completed with status 'completed' and paymentStatus 'paid' without any reconciliationRef
     const payload = {
       status: 'completed',
@@ -216,16 +216,14 @@ test('Live Reproduction of User Scenarios from Screenshots', async (t) => {
     });
 
     const json = await res.json();
-    assert.equal(res.status, 200, 'Order completion without ref response: ' + JSON.stringify(json));
-    assert.equal(json.order.status, 'completed');
-    assert.equal(json.order.paymentStatus, 'paid');
+    assert.equal(res.status, 409, 'Order completion without ref response: ' + JSON.stringify(json));
 
     const order3Check = (await pool.query('SELECT status, payment_status FROM orders WHERE id = $1', [order3Id])).rows[0];
-    assert.equal(order3Check.status, 'completed');
-    assert.equal(order3Check.payment_status, 'paid');
+    assert.equal(order3Check.status, 'shipped');
+    assert.equal(order3Check.payment_status, 'pending');
 
     const shipment3Check = (await pool.query('SELECT cod_settlement_status, cod_settlement_ref FROM carrier_shipments WHERE id = $1', [shipment3Id])).rows[0];
-    assert.equal(shipment3Check.cod_settlement_status, 'settled');
-    assert.ok(shipment3Check.cod_settlement_ref.startsWith('COD-'));
+    assert.equal(shipment3Check.cod_settlement_status, 'unsettled');
+    assert.equal(shipment3Check.cod_settlement_ref, null);
   });
 });

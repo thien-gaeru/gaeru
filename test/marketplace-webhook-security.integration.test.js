@@ -15,6 +15,7 @@ test('marketplace rejects unsigned callbacks and rolls back incomplete authorize
   await migrateDatabase(pool);
   const p = (await pool.query("INSERT INTO products(slug,name,category) VALUES('unsigned-callback','Fixture','audio') RETURNING id")).rows[0];
   const v = (await pool.query("INSERT INTO product_variants(product_id,sku,name,price_vnd,stock_quantity,active) VALUES($1,'CALLBACK-TARGET','Fixture',100,10,true) RETURNING id", [p.id])).rows[0];
+  await pool.query("INSERT INTO warehouse_stock(warehouse_id,variant_id,quantity) SELECT id,$1,10 FROM warehouses WHERE code='MAIN'", [v.id]);
   const app = express();
   app.use(express.json());
   app.use(createOmnichannelSync(pool, {}).publicApi);
