@@ -27,7 +27,7 @@ test('customer order details resolve the enclosing card, show RMA and save inbou
 });
 
 test('missing customer detail panel fails gracefully and does not request another order',async()=>{
- const ui=await fixture();ui.document.querySelector('[data-detail-for]').remove();const before=ui.calls.length;ui.document.querySelector('[data-order-detail]').click();await flush();assert.equal(ui.calls.length,before);assert.match(ui.document.querySelector('[data-address-status]').textContent,/Chưa mở được chi tiết đơn/);
+ const ui=await fixture();ui.document.querySelector('[data-detail-for]').remove();const before=ui.calls.length;ui.document.querySelector('[data-order-detail]').click();await flush();assert.equal(ui.calls.length,before);const feedback=ui.document.querySelector('[data-orders-status]');assert.equal(feedback.hidden,false);assert.match(feedback.textContent,/Chưa mở được chi tiết đơn/);
 });
 
 test('address editing keeps the submit action independent of administrative picker controls',async()=>{

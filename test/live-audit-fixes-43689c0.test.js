@@ -34,6 +34,7 @@ test('Header search in store-shell.js matches "micro", Vietnamese diacritic-free
     CustomEvent: window.CustomEvent,
     Event: window.Event,
     Node: window.Node,
+    AbortSignal,
     HTMLScriptElement: { supports: () => false },
     URLSearchParams,
     requestAnimationFrame: window.requestAnimationFrame,
@@ -164,5 +165,5 @@ test('All visible form inputs across all 36 HTML files have accessible labels an
   const styles = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8');
   assert.match(styles, /\.google-signin-button\{[^}]*color-scheme:light/);
   const accountJs = fs.readFileSync(path.join(ROOT, 'account.js'), 'utf8');
-  assert.match(accountJs, /host\.childElementCount>0/);
+  assert.match(accountJs, /host\.childElementCount\s*\|\|/);
 });

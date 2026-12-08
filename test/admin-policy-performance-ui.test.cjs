@@ -99,7 +99,7 @@ test('policy reading defers the full catalog and the mini cart uses the real com
     assert.ok(!document.querySelector('script[src*="commerce.js"],script[src*="checkout-flow.js"],script[src*="product-art.js"]'));
   }
   const {window,document}=parseHTML('<html><head></head><body data-policy-commerce="/commerce.js"><div data-mini-cart></div></body></html>');
-  let requests=0;const js=source('store-shell.js');const logic=js.slice(js.indexOf('const policyCommerceUrl'),js.indexOf('function populateCustomerNewsletterEmail'));
+  let requests=0;const js=source('store-shell.js');const logic=js.slice(js.indexOf('const policyCommerceUrl'),js.indexOf('let newsletterOwner'));
   vm.runInNewContext(logic,{window,document,refreshMenuProducts:()=>requests++});
   assert.equal(requests,0);assert.equal(document.querySelectorAll('script').length,0);
   document.dispatchEvent(new window.Event('gaeru:cart-panel-open'));

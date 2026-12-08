@@ -4,4 +4,16 @@ test('empty bag changes from login prompt to escaped customer identity and back 
 test('customer session immediately publishes login, profile changes and logout without sharing private credentials',()=>{let updates=0,signals=0;const session=createSession({fetch:()=>{},notify:()=>updates++,broadcast:()=>signals++});session.set({id:'one',fullName:'Khách GAERU',email:'one@example.test',phone:'0900000000',password:'NEVER STORE',csrfToken:'SECRET'});assert.equal(session.customer.fullName,'Khách GAERU');assert.equal(session.customer.password,undefined);assert.equal(session.customer.csrfToken,undefined);session.set({...session.customer,fullName:'Tên mới'});assert.equal(updates,2);session.set(null);assert.equal(session.customer,null);assert.equal(signals,3);});
 test('late anonymous session response cannot overwrite a completed login',async()=>{let resolve;const session=createSession({fetch:()=>new Promise(r=>resolve=r)});const pending=session.refresh();session.set({id:'one',fullName:'Logged in'});resolve({ok:true,json:async()=>({authenticated:false})});await pending;assert.equal(session.customer.id,'one');});
 test('cross-tab refresh reads authenticated state from the server and does not rebroadcast',async()=>{let remote={authenticated:true,customer:{id:'one',fullName:'Customer'}},signals=0;const session=createSession({fetch:async()=>({ok:true,json:async()=>remote}),broadcast:()=>signals++});await session.refresh();assert.equal(session.customer.id,'one');remote={authenticated:false};await session.refresh();assert.equal(session.customer,null);assert.equal(signals,0);});
-test('transient network errors preserve known state and newest refresh wins',async()=>{let fail=true;const pending=[];const session=createSession({fetch:()=>fail?Promise.reject(Error('offline')):new Promise(r=>pending.push(r))});session.set({id:'one',fullName:'Customer'});await session.refresh();assert.equal(session.customer.id,'one');fail=false;const old=session.refresh(),recent=session.refresh();pending[1]({ok:true,json:async()=>({authenticated:false})});await recent;pending[0]({ok:true,json:async()=>({authenticated:true,customer:{id:'old'}})});await old;assert.equal(session.customer,null);});
+test('transient network errors preserve known state and newest refresh wins',async()=>{let fail=true;const pending=[];const session=createSession({fetch:()=>fail?Promise.reject(Error('offline')):new Promise(r=>pending.push(r))});session.set({id:'one',fullName:'Customer'});await session.refresh();assert.equal(session.customer.id,'one');fail=false;const old=session.refresh(),recent=session.refresh({supersede:true});pending[1]({ok:true,json:async()=>({authenticated:false})});await recent;pending[0]({ok:true,json:async()=>({authenticated:true,customer:{id:'old'}})});await old;assert.equal(session.customer,null);});
+
+test('concurrent routine refreshes share the same request',async()=>{
+  let count=0;
+  let resolve;
+  const session=createSession({fetch:()=>{count++;return new Promise(r=>resolve=r);}});
+  const first=session.refresh();
+  const second=session.refresh();
+  assert.equal(first,second);
+  assert.equal(count,1);
+  resolve({ok:true,json:async()=>({authenticated:false})});
+  await second;
+});

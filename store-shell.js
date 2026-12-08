@@ -85,7 +85,7 @@ if (headerRoot) {
         <button class="panel-close menu-panel-close" type="button" aria-label="Đóng menu">×</button>
         <nav class="menu-link-list" aria-label="Danh mục GAERU">
           <a class="menu-store-link" id="menu-title" href="/cua-hang">Cửa hàng <span aria-hidden="true">›</span></a>
-          <div data-menu-products aria-live="polite"></div>
+          <div data-menu-products aria-live="polite"></div><p data-menu-products-status role="status" hidden></p>
           <a class="mobile-menu-link" href="/ho-tro">Hỗ trợ</a>
           <a class="mobile-menu-link" href="/care">GAERU Care+</a>
           <a class="mobile-menu-link" href="account.html">Tài khoản</a>
@@ -173,22 +173,30 @@ if (headerRoot) {
 
 document.querySelectorAll('link[rel="stylesheet"][data-deferred-css]').forEach((link) => { const activate = () => { if (!link.hasAttribute("data-deferred-css")) return; link.media = "all"; link.removeAttribute("data-deferred-css"); }; if (link.sheet) activate(); else { link.addEventListener("load", activate, { once: true }); setTimeout(activate, 1500); } });
 let menuProductsRequest = null;
+let menuProductsFetchedAt = 0;
 async function refreshMenuProducts({fresh=false}={}) {
   const target = document.querySelector('[data-menu-products]');
   const footer=document.querySelector('[data-footer-products]');
   if ((!target&&!footer) || menuProductsRequest) return menuProductsRequest;
+  if (fresh && Date.now() - menuProductsFetchedAt < 60000) return;
+  const status = document.querySelector('[data-menu-products-status]');
   menuProductsRequest = (async () => {
     try {
       const embedded=!fresh&&document.querySelector('#store-bootstrap');
-      let data;if(embedded)data=await Promise.resolve(JSON.parse(embedded.textContent));else if(!fresh&&Array.isArray(window.GAERUStore?.products)&&window.GAERUStore.products.length)data={products:window.GAERUStore.products};else if(!fresh&&typeof window==='object'&&window){if(!window.__gaeruProductsPromise)window.__gaeruProductsPromise=fetch('/api/products',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('Catalog unavailable');return r.json();}).catch(err=>{delete window.__gaeruProductsPromise;throw err;});data=await window.__gaeruProductsPromise;}else{const response=await fetch('/api/products',{cache:'no-store'});if(!response.ok)throw Error('Catalog unavailable');data=await response.json();if(typeof window==='object'&&window)window.__gaeruProductsPromise=Promise.resolve(data);}
+      let data;if(embedded)data=await Promise.resolve(JSON.parse(embedded.textContent));else if(!fresh&&Array.isArray(window.GAERUStore?.products)&&window.GAERUStore.products.length)data={products:window.GAERUStore.products};else if(!fresh&&typeof window==='object'&&window){if(!window.__gaeruProductsPromise)window.__gaeruProductsPromise=fetch('/api/products',{cache:'no-store',signal:AbortSignal.timeout(8000)}).then(r=>{if(!r.ok)throw Error('Catalog unavailable');return r.json();}).catch(err=>{delete window.__gaeruProductsPromise;throw err;});data=await window.__gaeruProductsPromise;}else{const response=await fetch('/api/products',{cache:'no-store',signal:AbortSignal.timeout(8000)});if(!response.ok)throw Error('Catalog unavailable');data=await response.json();if(typeof window==='object'&&window)window.__gaeruProductsPromise=Promise.resolve(data);}
       const {products}=data;
       if (!Array.isArray(products)) throw new Error('Invalid catalog');
       const links = products.filter(product => product.active !== false && product.slug && product.name)
         .map(product => `<a href="/san-pham/${encodeURIComponent(product.slug)}">${escapeShellHtml(product.name)}</a>`).join('');
       if (target&&target.innerHTML !== links) target.innerHTML = links;
+      if (status) { status.textContent = ''; status.hidden = true; }
+      if (fresh) menuProductsFetchedAt = Date.now();
       window.GAERUFooterProducts?.render(document.querySelector('[data-footer-products]'),products);
     } catch {
-      // Keep the store link available when the catalog is temporarily unavailable.
+      if (status) {
+        status.hidden = false;
+        status.textContent = 'Chưa tải được danh mục. Bạn có thể mở cửa hàng.';
+      }
     } finally { menuProductsRequest = null; }
   })();
   return menuProductsRequest;
@@ -320,19 +328,19 @@ if(policyCommerceUrl){
     footerObserver.observe(footerProducts);
   }
 }
-function populateCustomerNewsletterEmail() {
-  const customerEmail = window.GAERUCustomer?.session?.customer?.email ||
-                        window.GAERUCustomerSession?.customer?.email ||
-                        window.__GAERU_CUSTOMER__?.email;
-  if (customerEmail) {
-    document.querySelectorAll("[data-newsletter-form] input[name=email]").forEach(input => {
-      if (!input.value) input.value = customerEmail;
-    });
+let newsletterOwner = window.GAERUCustomerSession?.customer?.id ?? null;
+let newsletterSessionVersion = 0;
+document.addEventListener('gaeru:customer-updated', () => {
+  const owner = window.GAERUCustomerSession?.customer?.id ?? null;
+  if (owner === newsletterOwner) return;
+  newsletterOwner = owner;
+  newsletterSessionVersion++;
+  for (const form of document.querySelectorAll('[data-newsletter-form]')) {
+    form.reset();
+    const feedback = form.querySelector('[data-newsletter-feedback]');
+    if (feedback) feedback.textContent = '';
   }
-}
-window.addEventListener("gaeru:customer-session-ready", populateCustomerNewsletterEmail);
-document.addEventListener("gaeru:customer-updated", populateCustomerNewsletterEmail);
-window.addEventListener("DOMContentLoaded", populateCustomerNewsletterEmail);
+});
 
 document.addEventListener("submit", async (e) => {
   const form = e.target.closest("[data-newsletter-form]");
@@ -347,11 +355,14 @@ document.addEventListener("submit", async (e) => {
     feedback.innerHTML = '<span style="color:#d32f2f;">Vui lòng tích đồng ý nhận tin trước khi đăng ký.</span>';
     return;
   }
+  const sessionVersion = newsletterSessionVersion;
+  if (btn.disabled) return;
   btn.disabled = true;
   feedback.innerHTML = '<span style="color:#86868b;">Đang gửi thông tin đăng ký...</span>';
   try {
     const res = await fetch("/api/marketing-email/subscribe", {
       method: "POST",
+      signal: AbortSignal.timeout(10000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         email: input.value.trim(),
@@ -360,10 +371,12 @@ document.addEventListener("submit", async (e) => {
       })
     });
     const data = await res.json().catch(() => ({}));
+    if (sessionVersion !== newsletterSessionVersion) return;
     if (!res.ok) throw new Error(data.error || "Không thể đăng ký lúc này. Vui lòng thử lại sau.");
     feedback.innerHTML = '<span style="color:#2e7d32;font-weight:600;">' + escapeShellHtml(data.message || "Vui lòng kiểm tra hộp thư để xác nhận đăng ký.") + '</span>';
     form.reset();
   } catch (err) {
+    if (sessionVersion !== newsletterSessionVersion) return;
     feedback.innerHTML = '<span style="color:#d32f2f;">' + escapeShellHtml(err.message) + '</span>';
   } finally {
     btn.disabled = false;
@@ -380,6 +393,7 @@ let panelOrigin = null;
 let savedBodyOverflow = "";
 let inertElements = [];
 let closeTimer;
+let closingPanel;
 
 function panelTabStops(panel) {
   const controls = [...panel.querySelectorAll('a[href], button:not(:disabled), input:not(:disabled)')];
@@ -396,6 +410,9 @@ function closeActivePanel({ restoreFocus = true, immediate = false } = {}) {
   activePanel = null;
   panelOrigin = null;
   clearTimeout(closeTimer);
+  if (closingPanel) closingPanel.hidden = true;
+  closingPanel = null;
+  panel.inert = true;
   panel.classList.remove("is-open");
   panelScrim.classList.remove("is-visible");
   document.body.classList.remove("panel-active");
@@ -429,7 +446,9 @@ function closeActivePanel({ restoreFocus = true, immediate = false } = {}) {
     panel.hidden = true;
     panelScrim.hidden = true;
   } else {
+    closingPanel = panel;
     closeTimer = window.setTimeout(() => {
+      closingPanel = null;
       if (activePanel !== panel) panel.hidden = true;
       if (!activePanel) panelScrim.hidden = true;
     }, 380);
@@ -446,7 +465,12 @@ function openPanel(panel, trigger) {
   const switchingPanels = Boolean(activePanel && activePanel !== panel);
   closeActivePanel({ restoreFocus: false, immediate: true });
   clearTimeout(closeTimer);
-  if (panel.id === "menu-panel") { policyCatalogUsed = true; refreshMenuProducts(); }
+  if (closingPanel) closingPanel.hidden = true;
+  closingPanel = null;
+  if (panel.id === "menu-panel") {
+    policyCatalogUsed = true;
+    refreshMenuProducts({fresh: true});
+  }
   panelOrigin = trigger;
   activePanel = panel;
   savedBodyOverflow = document.body.style.overflow;
@@ -471,6 +495,7 @@ function openPanel(panel, trigger) {
     menuToggle.setAttribute("aria-label", panel.dataset.closeLabel || "Đóng");
   }
   panelScrim.hidden = false;
+  panel.inert = false;
   panel.hidden = false;
   if (switchingPanels) panelScrim.classList.add("is-visible");
   requestAnimationFrame(() => {
@@ -540,14 +565,14 @@ let edgeSearchLoading = false;
 function loadSearchIndex() {
   if (edgeSearchIndex || edgeSearchLoading) return;
   edgeSearchLoading = true;
-  fetch('/api/search-index.json', { cache: 'default' })
+  fetch('/api/search-index.json', { cache: 'default', signal: AbortSignal.timeout(8000) })
     .then((r) => (r.ok ? r.json() : null))
     .then((data) => { if (Array.isArray(data)) edgeSearchIndex = data; })
     .catch(() => {})
     .finally(() => { edgeSearchLoading = false; });
 }
-searchInput?.addEventListener("focus", loadSearchIndex, { once: true });
-searchToggle?.addEventListener("click", loadSearchIndex, { once: true });
+searchInput?.addEventListener("focus", loadSearchIndex);
+searchToggle?.addEventListener("click", loadSearchIndex);
 
 const SHELL_SEARCH_CATEGORY_ALIASES = {
   audio: "micro microphone mic thu am",

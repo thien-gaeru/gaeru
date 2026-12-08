@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f5f5f7">
-    <meta name="referrer" content="strict-origin-when-cross-origin">
+    <meta name="referrer" content="no-referrer">
     <meta name="description" content="Đăng nhập hoặc tạo tài khoản khách hàng GAERU.">
     <title>Tài khoản khách hàng — GAERU</title>
     <link rel="stylesheet" href="styles.css?v=20261124-legacy-compat">
@@ -136,7 +136,7 @@
               </div>
             </div>
 
-            <div class="account-panel" data-account-panel="login" role="tabpanel" hidden>
+            <div class="account-panel" data-account-panel="login" hidden>
               <form class="account-form" data-account-form="login">
                 <label>Email hoặc số điện thoại<input name="identifier" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required></label>
                 <label>Mật khẩu<span class="password-input-wrap"><input name="password" type="password" autocomplete="current-password" required><button type="button" class="password-toggle-btn" data-toggle-password aria-label="Hiện mật khẩu" aria-pressed="false">Hiện</button></span></label>
@@ -155,7 +155,7 @@
               </div>
             </div>
 
-            <div class="account-panel" data-account-panel="register" role="tabpanel" hidden>
+            <div class="account-panel" data-account-panel="register" hidden>
               <form class="account-form" data-account-form="register">
                 <label>Họ và tên<input name="fullName" type="text" autocomplete="name" minlength="2" maxlength="120" required></label>
                 <label>Email<input name="email" type="email" autocomplete="email" maxlength="254" placeholder="Ví dụ: business@gaeru.com" required></label>
@@ -177,7 +177,7 @@
               </div>
             </div>
 
-            <div class="account-panel" data-account-panel="password-reset" id="password-reset" role="tabpanel" hidden>
+            <div class="account-panel" data-account-panel="password-reset" id="password-reset" hidden>
               <div data-reset-request-panel>
                 <h3>Khôi phục mật khẩu</h3>
                 <p>Nhập email và số điện thoại đã đăng ký. GAERU sẽ gửi liên kết dùng một lần đến email nếu thông tin khớp.</p>

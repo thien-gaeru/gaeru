@@ -4,10 +4,53 @@ accountPanels.forEach((panel) => { if (panel.hidden) panel.style?.setProperty?.(
 let accountCsrfToken = "";
 let currentCustomer = null;
 let accountSessionVersion = 0;
+const resetLink = new URLSearchParams(window.location.search);
+let passwordResetToken = resetLink.get('token');
+const isAccountSetup = resetLink.get('setup') === '1';
+if (passwordResetToken) {
+  document.documentElement?.setAttribute('data-private-account-flow', '');
+  resetLink.delete('token');
+  resetLink.delete('setup');
+  history.replaceState(null, '', window.location.pathname + (resetLink.size ? '?' + resetLink : '') + (window.location.hash || '#password-reset'));
+}
+
+function clearAccountPasswords() {
+  for (const panel of accountPanels) {
+    panel.querySelectorAll?.('input[autocomplete="current-password"], input[autocomplete="new-password"]').forEach(input => {
+      input.value = '';
+      input.type = 'password';
+    });
+    panel.querySelectorAll?.('[data-toggle-password]').forEach(button => {
+      button.textContent = 'Hiện';
+      button.setAttribute('aria-pressed', 'false');
+      button.setAttribute('aria-label', 'Hiện mật khẩu');
+    });
+  }
+}
+
+function clearCustomerWorkspace() {
+  document.querySelector('.account-overview-card')?._gaeruAddressCleanup?.();
+  const addressList = document.querySelector('.account-overview-card [data-address-list]');
+  if (addressList) addressList.textContent = '';
+  document.querySelector('[data-address-book]')?.remove();
+  document.querySelector('[data-security-panel]')?.remove();
+  for (const selector of ['[data-loyalty-ledger]', '[data-loyalty-points]', '[data-loyalty-benefits]', '[data-email-verification-feedback]']) {
+    const node = document.querySelector(selector);
+    if (node) {
+      node.textContent = '';
+      node.classList?.remove('is-error', 'is-success');
+    }
+  }
+  for (const selector of ['[data-account-loyalty-card]', '[data-account-loyalty-details]']) {
+    const node = document.querySelector(selector);
+    if (node) node.hidden = true;
+  }
+}
 
 function setAccountFeedback(message, isError = false, options = {}) {
   if (accountFeedback) {
     accountFeedback.textContent = message;
+    accountFeedback.hidden = !message;
     accountFeedback.classList.toggle("is-error", isError);
     accountFeedback.classList.toggle("is-success", Boolean(message) && !isError);
   }
@@ -45,7 +88,8 @@ function switchAccountTab(tabName, updateHash = true) {
   links.forEach(link => {
     const isActive = link.dataset?.accountTab === tabName;
     link.classList?.toggle('is-active', isActive);
-    link.setAttribute?.('aria-selected', isActive ? 'true' : 'false');
+    if (isActive) link.setAttribute?.('aria-current', 'location');
+    else link.removeAttribute?.('aria-current');
   });
 
   const panels = document.querySelectorAll?.('[data-account-tab-panel]') || [];
@@ -149,6 +193,7 @@ function finishAccountLoading() {
 }
 
 function activateAccountPanel(panelName) {
+  clearAccountPasswords();
   finishAccountLoading();
   setAccountPresentation(null);
   const profile = document.querySelector("[data-account-profile]");
@@ -200,8 +245,8 @@ async function accountRequest(url, body) {
 
 function showCustomerProfile(customer, publish = true) {
   finishAccountLoading();
-  document.querySelector('[data-address-book]')?.remove();
-  document.querySelector('[data-security-panel]')?.remove();
+  clearAccountPasswords();
+  clearCustomerWorkspace();
   currentCustomer = customer;
   setAccountPresentation(customer);
   accountPanels.forEach((panel) => {
@@ -242,7 +287,7 @@ function showCustomerProfile(customer, publish = true) {
   if (publish) window.GAERUCustomerSession?.set(customer);
 }
 
-document.addEventListener('gaeru:customer-updated',()=>{accountSessionVersion++;const customer=window.GAERUCustomerSession?.customer;if(customer){if(currentCustomer?.id===customer.id){currentCustomer=customer;setAccountPresentation(customer);const profile=document.querySelector('[data-account-profile]');profile.querySelector('[data-customer-name]').textContent=customer.fullName;profile.querySelector('[data-customer-email]').textContent=customer.email;profile.querySelector('[data-customer-phone]').textContent=customer.phone;profile.querySelector('[data-email-verification-notice]').hidden=customer.emailVerified;}else showCustomerProfile(customer,false);}else if(currentCustomer){currentCustomer=null;document.querySelector('[data-address-book]')?.remove();activateAccountPanel('login');}});
+document.addEventListener('gaeru:customer-updated',()=>{accountSessionVersion++;const customer=window.GAERUCustomerSession?.customer;if(customer){if(currentCustomer?.id===customer.id){currentCustomer=customer;setAccountPresentation(customer);const profile=document.querySelector('[data-account-profile]');profile.querySelector('[data-customer-name]').textContent=customer.fullName;profile.querySelector('[data-customer-email]').textContent=customer.email;profile.querySelector('[data-customer-phone]').textContent=customer.phone;profile.querySelector('[data-email-verification-notice]').hidden=customer.emailVerified;renderVerificationButton();}else showCustomerProfile(customer,false);}else if(currentCustomer){currentCustomer=null;clearCustomerWorkspace();activateAccountPanel('login');}});
 
 const initialAccountQuery = new URLSearchParams(window.location.search);
 const initialOauthError = initialAccountQuery.get('oauthError');
@@ -323,12 +368,14 @@ async function confirmContactChangeFromUrl() {
   const token=new URLSearchParams(window.location.search).get('contactVerify');
   if(!token)return;
   if(!currentCustomer){activateAccountPanel('login');setAccountFeedback('Đăng nhập đúng tài khoản để xác nhận thay đổi email hoặc số điện thoại.');return;}
+  const version = accountSessionVersion;
   try {
     const result=await accountRequest('/api/customer-auth/contact-change/complete',{token});
+    if(version!==accountSessionVersion)return;
     if(result.customer)showCustomerProfile(result.customer);
     history.replaceState(null,'',window.location.pathname+'#customer-account');
     setAccountFeedback(result.message);
-  }catch(error){setAccountFeedback(error.message,true);}
+  }catch(error){if(version===accountSessionVersion)setAccountFeedback(error.message,true);}
 }
 
 async function initializeCustomerAccount() {
@@ -361,7 +408,7 @@ async function initializeCustomerAccount() {
     clearTimeout(timeout);
   }
 
-  const resetToken = new URLSearchParams(window.location.search).get("token");
+  const resetToken = passwordResetToken;
   const verificationToken = new URLSearchParams(window.location.search).get("verify");
   if (new URLSearchParams(window.location.search).get('contactVerify')) {
     await confirmContactChangeFromUrl();
@@ -418,7 +465,7 @@ document.querySelector('[data-account-form="login"]')?.addEventListener("submit"
     if(result.mfaRequired)result=await window.GAERUSecurity.loginChallenge(result);
     accountCsrfToken = result.csrfToken;
     showCustomerProfile(result.customer);
-    if (['#login', '#register'].includes(window.location.hash)) {
+    if (['#login', '#register'].includes(window.location.hash) && !new URLSearchParams(window.location.search).has('contactVerify')) {
       history.replaceState(null, '', window.location.pathname + '#customer-account');
     }
     await confirmContactChangeFromUrl();
@@ -488,12 +535,13 @@ document.querySelector('[data-account-form="password-reset-complete"]')?.addEven
     return;
   }
   if (submitBtn) submitBtn.disabled = true;
-  const token = new URLSearchParams(window.location.search).get("token");
+  const token = passwordResetToken;
   try {
-    const result = await accountRequest(new URLSearchParams(window.location.search).get("setup")==="1"?"/api/customer-auth/account-setup":"/api/customer-auth/password-reset/complete", {
+    const result = await accountRequest(isAccountSetup?"/api/customer-auth/account-setup":"/api/customer-auth/password-reset/complete", {
       token,
       password: values.password
     });
+    passwordResetToken = null;
     form.reset();
     history.replaceState(null, "", `${window.location.pathname}#password-reset`);
     document.querySelector("[data-reset-request-panel]").hidden = false;
@@ -519,8 +567,7 @@ async function handleCustomerLogout() {
     if (result?.csrfToken) accountCsrfToken = result.csrfToken;
     activateAccountPanel("login");
     currentCustomer = null;
-    document.querySelector('[data-address-book]')?.remove();
-    document.querySelector('[data-security-panel]')?.remove();
+    clearCustomerWorkspace();
     window.GAERUCustomerSession?.set(null);
     setAccountFeedback("Bạn đã đăng xuất.");
   } catch (error) {
@@ -563,7 +610,8 @@ if (typeof window !== 'undefined') {
   });
 }
 
-let verificationSending = false;
+const sendingVerification = new Set();
+const verificationOwner = () => currentCustomer ? JSON.stringify([currentCustomer.id, currentCustomer.email]) : null;
 let verificationCooldownTimer;
 const verificationCooldowns = new Map();
 
@@ -571,11 +619,22 @@ function renderVerificationButton() {
   const button = document.querySelector('[data-email-verification-request]');
   const feedback = document.querySelector('[data-email-verification-feedback]');
   if (!button) return;
-  if (verificationSending) return;
-  const deadline = verificationCooldowns.get(currentCustomer?.id) || 0;
+  const owner = verificationOwner();
+  const sending = sendingVerification.has(owner);
+  if (sending) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+  const deadline = verificationCooldowns.get(owner) || 0;
   const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-  button.disabled = remaining > 0;
+  button.disabled = sending || remaining > 0;
+  if (sending) {
+    button.textContent = 'Đang gửi…';
+    return remaining;
+  }
   button.textContent = remaining > 0 ? 'Đã gửi xác minh' : deadline ? 'Gửi lại xác minh' : 'Gửi email xác minh';
+  if (feedback && !deadline) {
+    feedback.textContent = '';
+    feedback.classList.remove('is-error', 'is-success');
+  }
   if (feedback && deadline) {
     feedback.textContent = remaining > 0
       ? 'Nếu chưa nhận được mail, bạn có thể bấm gửi lại sau ' + remaining + ' giây.'
@@ -587,11 +646,11 @@ function renderVerificationButton() {
 
 document.querySelector("[data-email-verification-request]")?.addEventListener("click", async (event) => {
   const button = event.currentTarget;
-  if (verificationSending || (verificationCooldowns.get(currentCustomer?.id) || 0) > Date.now()) return;
-  const customerId = currentCustomer?.id;
+  const owner = verificationOwner();
+  if (!owner || sendingVerification.has(owner) || (verificationCooldowns.get(owner) || 0) > Date.now()) return;
   const feedback = document.querySelector('[data-email-verification-feedback]');
   const notify = (message, isError = false) => {
-    if (currentCustomer?.id !== customerId) return;
+    if (verificationOwner() !== owner) return;
     setAccountFeedback(message, isError);
     if (feedback) {
       feedback.textContent = message;
@@ -599,7 +658,7 @@ document.querySelector("[data-email-verification-request]")?.addEventListener("c
       feedback.classList.toggle('is-success', !isError);
     }
   };
-  verificationSending = true;
+  sendingVerification.add(owner);
   button.disabled = true;
   button.textContent = 'Đang gửi…';
   button.setAttribute('aria-busy', 'true');
@@ -607,27 +666,25 @@ document.querySelector("[data-email-verification-request]")?.addEventListener("c
   try {
     const result = await accountRequest("/api/customer-auth/email-verification/request", {});
     if (result.verified) {
-      if (currentCustomer?.id === customerId && currentCustomer) {
+      if (verificationOwner() === owner && currentCustomer) {
         currentCustomer.emailVerified = true;
         showCustomerProfile(currentCustomer);
       }
     } else {
-      verificationCooldowns.set(customerId, Date.now() + 90000);
+      verificationCooldowns.set(owner, Date.now() + 90000);
       clearInterval(verificationCooldownTimer);
       verificationCooldownTimer = setInterval(() => {
         renderVerificationButton();
         if (![...verificationCooldowns.values()].some(deadline => deadline > Date.now())) clearInterval(verificationCooldownTimer);
       }, 1000);
     }
+    sendingVerification.delete(owner);
     notify(result.message);
-    verificationSending = false;
     renderVerificationButton();
   } catch (error) {
-    verificationSending = false;
+    sendingVerification.delete(owner);
     renderVerificationButton();
     notify(error.message || 'Chưa gửi được email. Vui lòng thử lại.', true);
-  } finally {
-    button.removeAttribute('aria-busy');
   }
 });
 
@@ -707,13 +764,20 @@ async function initGoogleOAuth(interactive = false) {
             if(result.mfaRequired)result=await window.GAERUSecurity.loginChallenge(result);
             accountCsrfToken=result.csrfToken;
             showCustomerProfile(result.customer);
-            history.replaceState(null,'',window.location.pathname+'#customer-account');
-            setAccountFeedback('Đăng nhập Google thành công.');
+            const pendingContact = new URLSearchParams(window.location.search).has('contactVerify');
+            if (pendingContact) await confirmContactChangeFromUrl();
+            else {
+              history.replaceState(null,'',window.location.pathname+'#customer-account');
+              setAccountFeedback('Đăng nhập Google thành công.');
+            }
           } catch(error) {
             if (error.status === 409 && (error.data?.linkRequired || error.data?.email)) {
               const email = error.data?.email || '';
               activateAccountPanel('login');
-              history.replaceState(null, '', window.location.pathname + '#login');
+              const contactQuery = new URLSearchParams(window.location.search);
+              const pendingContact = contactQuery.get('contactVerify');
+              const search = pendingContact ? '?' + new URLSearchParams({contactVerify: pendingContact}) : '';
+              history.replaceState(null, '', window.location.pathname + search + '#login');
               const identifier = document.querySelector('[data-account-form="login"] [name="identifier"]');
               if (identifier && email) identifier.value = email;
               const passwordInput = document.querySelector('[data-account-form="login"] [name="password"]');
@@ -730,18 +794,29 @@ async function initGoogleOAuth(interactive = false) {
     }
     document.querySelectorAll('[data-oauth-action="google"]').forEach(button=>{
       let host=button.parentElement.querySelector('[data-google-signin]');
-      if (!host) {
-        host=document.createElement('div');host.dataset.googleSignin='';host.className='google-signin-button';
-        button.after(host);
+      if (host) return;
+      host=document.createElement('div');
+      host.dataset.googleSignin='';
+      host.className='google-signin-button';
+      button.after(host);
+      try {
         window.google.accounts.id.renderButton(host,{type:'standard',theme:'outline',size:'large',shape:'pill',text:'signin_with',locale:'vi',width:Math.max(200,Math.min(360,button.parentElement.clientWidth||300))});
-      }
-      const rendered=Boolean(host.childElementCount>0||host.querySelector('iframe,[role="button"],button'));
-      if (rendered) {
-        button.hidden=true;
-      } else {
+      } catch (error) {
         host.remove();
-        button.hidden=false;
+        throw error;
       }
+      const rendered = () => Boolean(host.childElementCount || host.querySelector('iframe,[role="button"],button'));
+      if (rendered()) { button.hidden = true; return; }
+      button.hidden = false;
+      if (typeof MutationObserver === 'undefined') { host.remove(); return; }
+      const observer = new MutationObserver(() => {
+        if (!rendered()) return;
+        observer.disconnect();
+        clearTimeout(timer);
+        button.hidden = true;
+      });
+      const timer = setTimeout(() => { observer.disconnect(); host.remove(); }, 8000);
+      observer.observe(host, {childList: true, subtree: true});
     });
     if (interactive) setAccountFeedback('Chọn nút Đăng nhập bằng Google để tiếp tục.');
   } catch(error) { if(interactive) setAccountFeedback(error.message||'Chưa tải được đăng nhập Google. Vui lòng thử lại.',true); }

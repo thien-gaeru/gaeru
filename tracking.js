@@ -2,7 +2,7 @@
 
 (function () {
   function formatMoney(amount) {
-    if (amount == null) return '0 ₫';
+    if (amount == null || amount === '' || !Number.isFinite(Number(amount))) return 'Chờ xác nhận';
     return Number(amount).toLocaleString('vi-VN') + ' ₫';
   }
 
@@ -211,7 +211,7 @@
             ` : ''}
             <div class="price-line">
               <span>Phí vận chuyển:</span>
-              <strong>${sum.shippingFeeVnd == null ? 'Chờ xác nhận' : (Number(sum.shippingFeeVnd) > 0 ? formatMoney(sum.shippingFeeVnd) : 'Miễn phí')}</strong>
+              <strong>${sum.shippingFeeVnd == null ? 'Chờ xác nhận' : (sum.shippingFeeVnd !== '' && Number(sum.shippingFeeVnd) === 0 ? 'Miễn phí' : formatMoney(sum.shippingFeeVnd))}</strong>
             </div>
             <div class="price-line total">
               <span>Tổng thanh toán:</span>
@@ -259,18 +259,25 @@
     `;
   }
 
+  let trackingRequest = null;
+  const scrollBehavior = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+
+  function resetTrackingResult() {
+    trackingRequest?.abort();
+    trackingRequest = null;
+    const error = document.getElementById('tracking-error');
+    if (error) { error.hidden = true; error.textContent = ''; }
+    const result = document.getElementById('tracking-result');
+    if (result) result.replaceChildren();
+    const submit = document.getElementById('tracking-submit');
+    if (submit) { submit.disabled = false; submit.textContent = 'Tra cứu đơn hàng'; }
+  }
+
   async function performLookup(orderNumber, challenge) {
+    resetTrackingResult();
     const errorBox = document.getElementById('tracking-error');
     const resultBox = document.getElementById('tracking-result');
     const submitBtn = document.getElementById('tracking-submit');
-
-    if (errorBox) {
-      errorBox.hidden = true;
-      errorBox.textContent = '';
-    }
-    if (resultBox) {
-      resultBox.innerHTML = '';
-    }
 
     if (!orderNumber || !challenge) {
       if (errorBox) {
@@ -285,8 +292,12 @@
       submitBtn.textContent = 'Đang tra cứu dữ liệu…';
     }
 
+    const request = new AbortController();
+    trackingRequest = request;
+    const timeout = setTimeout(() => request.abort(), 10000);
     try {
       const res = await fetch('/api/tracking/lookup', {
+        signal: request.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderNumber, challenge })
@@ -294,6 +305,8 @@
 
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
       const data = isJson ? await res.json().catch(() => ({})) : {};
+      if (trackingRequest !== request) return;
+      request.signal.throwIfAborted();
       if (!res.ok || (!data.ok && !data.order)) {
         throw new Error(data.error || 'Không tìm thấy đơn hàng hoặc máy chủ đang bận. Vui lòng thử lại.');
       }
@@ -307,7 +320,9 @@
             }
           }, { once: true });
         });
-        resultBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        resultBox.setAttribute('tabindex', '-1');
+        resultBox.focus({ preventScroll: true });
+        resultBox.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
 
         // Bind copy button
         resultBox.querySelectorAll('[data-copy]').forEach(btn => {
@@ -333,17 +348,18 @@
               inputOrder.focus();
               inputOrder.select();
             }
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            window.scrollTo({ top: 0, behavior: scrollBehavior() });
           });
         }
       }
     } catch (err) {
-      if (errorBox) {
+      if (trackingRequest === request && errorBox) {
         errorBox.hidden = false;
-        errorBox.textContent = err.message || 'Lỗi tra cứu đơn hàng. Vui lòng thử lại.';
+        errorBox.textContent = request.signal.aborted ? 'Tra cứu quá thời gian chờ. Vui lòng thử lại.' : (err.message || 'Lỗi tra cứu đơn hàng. Vui lòng thử lại.');
       }
     } finally {
-      if (submitBtn) {
+      clearTimeout(timeout);
+      if (trackingRequest === request && submitBtn) {
         submitBtn.disabled = false;
         submitBtn.textContent = 'Tra cứu đơn hàng';
       }
@@ -409,12 +425,36 @@
     const toggleTokenBtn=box.querySelector('[data-rma-toggle-token]');
     if(toggleTokenBtn){toggleTokenBtn.addEventListener('click',function(){const tk=box.querySelector('input[name="token"]');if(!tk)return;const show=tk.type==='password';tk.type=show?'text':'password';toggleTokenBtn.textContent=show?'Ẩn':'Hiện';toggleTokenBtn.setAttribute('aria-pressed',String(show));});}
     const status=box.querySelector('[data-rma-status]'),details=box.querySelector('[data-rma-details]');
-    box.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget,button=f.querySelector('button[type="submit"]')||f.querySelector('button');if(button.disabled)return;const number=f.elements.rma.value.trim().toUpperCase(),token=f.elements.token.value.trim();button.disabled=true;f.setAttribute('aria-busy','true');status.textContent='Đang kiểm tra hồ sơ…';details.replaceChildren();
-      try{const res=await fetch('/api/rma/'+encodeURIComponent(number),{credentials:'same-origin',cache:'no-store',headers:{'X-RMA-Token':token}}),data=await res.json();if(!res.ok)throw Error(data.error||'Chưa xem được hồ sơ.');f.elements.token.value='';f.elements.token.type='password';if(toggleTokenBtn){toggleTokenBtn.textContent='Hiện';toggleTokenBtn.setAttribute('aria-pressed','false');}const r=data.rma,w=r.inbound.warehouseAddress;
+    const lookupForm = box.querySelector('form');
+    let rmaVersion = 0;
+    let rmaOwner = window.GAERUCustomerSession?.customer?.id ?? null;
+    function maskRmaKey(input) {
+      input.type = 'password';
+      if (toggleTokenBtn) {
+        toggleTokenBtn.textContent = 'Hiện';
+        toggleTokenBtn.setAttribute('aria-pressed', 'false');
+      }
+    }
+    document.addEventListener('gaeru:customer-updated', () => {
+      const nextOwner = window.GAERUCustomerSession?.customer?.id ?? null;
+      if (nextOwner === rmaOwner) return;
+      rmaOwner = nextOwner;
+      rmaVersion++;
+      lookupForm.elements.token.value = '';
+      lookupForm.elements.rma.value = '';
+      maskRmaKey(lookupForm.elements.token);
+      lookupForm.removeAttribute('aria-busy');
+      const button = lookupForm.querySelector('button[type="submit"]');
+      if (button) button.disabled = false;
+      status.textContent = '';
+      details.replaceChildren();
+    });
+    lookupForm.onsubmit=async e=>{e.preventDefault();const f=e.currentTarget,button=f.querySelector('button[type="submit"]')||f.querySelector('button');if(button.disabled)return;const number=f.elements.rma.value.trim().toUpperCase(),token=f.elements.token.value.trim();const version=++rmaVersion;maskRmaKey(f.elements.token);button.disabled=true;f.setAttribute('aria-busy','true');status.textContent='Đang kiểm tra hồ sơ…';details.replaceChildren();
+      try{const res=await fetch('/api/rma/'+encodeURIComponent(number),{credentials:'same-origin',cache:'no-store',headers:{'X-RMA-Token':token}}),data=await res.json();if(version!==rmaVersion)return;if(!res.ok)throw Error(data.error||'Chưa xem được hồ sơ.');f.elements.token.value='';const r=data.rma,w=r.inbound.warehouseAddress;
         const rmaStatusLabels={requested:'Chờ duyệt đổi/trả',approved:'Đã duyệt gửi hàng',received:'Kho đã nhận hàng',resolved:'Đã hoàn tất đổi/trả',rejected:'Từ chối đổi/trả'};
         const inboundStatusLabels={pending_shipment:'Chờ gửi về kho',in_transit:'Đang gửi về kho',delivered_to_warehouse:'Kho đã nhận hàng'};
         const whCopyText=[w.facility,w.address,w.contactPhone].filter(Boolean).join(' - ');
-        details.innerHTML='<div class="rma-warehouse-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>Hồ sơ '+escapeHtml(r.rmaNumber)+'</strong><span class="pill pill-info">'+escapeHtml(rmaStatusLabels[r.status]||r.status)+'</span></div><p style="margin:8px 0;">Lý do: '+escapeHtml(r.reason)+'</p><div style="border-top:1px solid #e2e8f0;padding-top:8px;margin-top:8px;"><strong>Địa chỉ gửi hàng về kho:</strong><br>'+escapeHtml(w.facility)+' · '+escapeHtml(w.contactPhone)+'<br>'+escapeHtml(w.address)+' <button type="button" class="copy-btn" data-rma-copy="'+escapeHtml(whCopyText)+'" style="margin-left:6px;">Sao chép địa chỉ</button></div><p data-rma-inbound-line style="margin:8px 0 0;"><strong>Chiều gửi về kho:</strong> '+escapeHtml(r.inbound.carrier||'Chưa cập nhật')+(r.inbound.trackingNumber?' · '+escapeHtml(r.inbound.trackingNumber):'')+'</p>'+(r.outbound.trackingNumber?'<p style="margin:6px 0 0;"><strong>Kiện gửi lại cho bạn:</strong> '+escapeHtml(r.outbound.carrier)+' · '+escapeHtml(r.outbound.trackingNumber)+'</p>':'')+'</div>';
+        details.innerHTML='<div class="rma-warehouse-box"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;"><strong>Hồ sơ '+escapeHtml(r.rmaNumber)+'</strong><span class="pill pill-info">'+escapeHtml(rmaStatusLabels[r.status]||r.status)+'</span></div><p style="margin:8px 0;">Lý do: '+escapeHtml(r.reason)+'</p><div style="border-top:1px solid #e2e8f0;padding-top:8px;margin-top:8px;"><strong>Địa chỉ kho GAERU:</strong><br><small>Chỉ gửi hàng sau khi GAERU duyệt và hướng dẫn.</small><br>'+escapeHtml(w.facility)+' · '+escapeHtml(w.contactPhone)+'<br>'+escapeHtml(w.address)+' <button type="button" class="copy-btn" data-rma-copy="'+escapeHtml(whCopyText)+'" style="margin-left:6px;">Sao chép địa chỉ</button></div><p data-rma-inbound-line style="margin:8px 0 0;"><strong>Chiều gửi về kho:</strong> '+escapeHtml(r.inbound.carrier||'Chưa cập nhật')+(r.inbound.trackingNumber?' · '+escapeHtml(r.inbound.trackingNumber):'')+'</p>'+(r.outbound.trackingNumber?'<p style="margin:6px 0 0;"><strong>Kiện gửi lại cho bạn:</strong> '+escapeHtml(r.outbound.carrier)+' · '+escapeHtml(r.outbound.trackingNumber)+'</p>':'')+'</div>';
         const copyWhBtn=details.querySelector('[data-rma-copy]');
         if(copyWhBtn){copyWhBtn.addEventListener('click',function(){if(typeof navigator!=='undefined'&&navigator.clipboard?.writeText){navigator.clipboard.writeText(copyWhBtn.getAttribute('data-rma-copy')||'').then(function(){copyWhBtn.textContent='✓ Đã chép';setTimeout(function(){copyWhBtn.textContent='Sao chép địa chỉ';},1600);}).catch(function(){});}});}
         if(!['resolved','rejected'].includes(r.status)){
@@ -424,9 +464,9 @@
           inbound.elements.carrier.value=r.inbound.carrier||'';inbound.elements.tracking.value=r.inbound.trackingNumber||'';
           bindPasteButtons(inbound);
           Array.prototype.slice.call(inbound.querySelectorAll('[data-carrier-pick]')).forEach(function(pill){pill.addEventListener('click',function(){inbound.elements.carrier.value=pill.getAttribute('data-carrier-pick')||'';Array.prototype.slice.call(inbound.querySelectorAll('[data-carrier-pick]')).forEach(function(p){p.classList.toggle('is-active',p===pill);});});});
-          inbound.onsubmit=async event=>{event.preventDefault();const send=inbound.querySelector('button[type="submit"]')||inbound.querySelector('button');if(send.disabled)return;send.disabled=true;try{const response=await fetch('/api/rma/'+encodeURIComponent(number)+'/inbound',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-RMA-Token':token},body:JSON.stringify({inboundCarrier:inbound.elements.carrier.value.trim(),inboundTrackingNumber:inbound.elements.tracking.value.trim()})}),saved=await response.json();if(!response.ok)throw Error(saved.error||'Chưa lưu được vận đơn.');inbound.querySelector('[role=status]').textContent=saved.message;const line=details.querySelector('[data-rma-inbound-line]');if(line)line.textContent='Chiều về kho: '+(inboundStatusLabels[saved.rma?.inboundStatus]||inbound.elements.carrier.value.trim())+' · '+(saved.rma?.inboundTrackingNumber||inbound.elements.tracking.value.trim());}catch(error){inbound.querySelector('[role=status]').textContent=error.message;}finally{send.disabled=false;}};details.append(inbound);
+          inbound.onsubmit=async event=>{event.preventDefault();const send=inbound.querySelector('button[type="submit"]')||inbound.querySelector('button');if(send.disabled||version!==rmaVersion)return;send.disabled=true;try{const response=await fetch('/api/rma/'+encodeURIComponent(number)+'/inbound',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-RMA-Token':token},body:JSON.stringify({inboundCarrier:inbound.elements.carrier.value.trim(),inboundTrackingNumber:inbound.elements.tracking.value.trim()})}),saved=await response.json();if(version!==rmaVersion)return;if(!response.ok)throw Error(saved.error||'Chưa lưu được vận đơn.');inbound.querySelector('[role=status]').textContent=saved.message;const line=details.querySelector('[data-rma-inbound-line]');if(line)line.textContent='Chiều về kho: '+(inboundStatusLabels[saved.rma?.inboundStatus]||inbound.elements.carrier.value.trim())+' · '+(saved.rma?.inboundTrackingNumber||inbound.elements.tracking.value.trim());}catch(error){inbound.querySelector('[role=status]').textContent=error.message;}finally{send.disabled=false;}};details.append(inbound);
         }status.textContent='Đã xác minh hồ sơ. Không chia sẻ khóa RMA cho người khác.';
-      }catch(error){status.textContent=error.message;}finally{button.disabled=false;f.removeAttribute('aria-busy');status.focus({preventScroll:true});}
+      }catch(error){if(version===rmaVersion)status.textContent=error.message;}finally{if(version===rmaVersion){button.disabled=false;f.removeAttribute('aria-busy');status.focus({preventScroll:true});}}
     };
   }
   function init() {
@@ -450,27 +490,40 @@
       orderInput.value = orderFromUrl;
     }
 
-    let autoLookedUp = false;
+    let ownerKey = null;
+    let prefilledChallenge = '';
+    let autoLookupAllowed = Boolean(orderFromUrl);
+    challengeInput?.addEventListener('input', () => { prefilledChallenge = ''; autoLookupAllowed = false; });
+    orderInput?.addEventListener('input', () => { autoLookupAllowed = false; });
+
     function applyCustomerSessionToTracking() {
-      const sess = window.GAERUCustomerSession;
-      if (!sess) return;
-      const raw = typeof sess.get === 'function' ? sess.get() : sess.customer;
-      Promise.resolve(raw).then(function (resolved) {
-        const cust = resolved && (resolved.customer || (resolved.id || resolved.email || resolved.phone ? resolved : null));
-        if (!cust) return;
-        if (challengeInput && !challengeInput.value && (cust.phone || cust.email)) {
-          challengeInput.value = cust.phone || cust.email;
+      const customer = window.GAERUCustomerSession?.customer ?? window.GAERUCustomerSession?.get?.();
+      const nextOwner = customer?.id ?? null;
+      const banner = document.querySelector('[data-tracking-session]');
+      if (ownerKey !== nextOwner) {
+        if (challengeInput && prefilledChallenge && challengeInput.value === prefilledChallenge) challengeInput.value = '';
+        prefilledChallenge = '';
+        if (ownerKey !== null) {
+          autoLookupAllowed = false;
+          if (orderInput) orderInput.value = '';
         }
-        const banner = document.querySelector('[data-tracking-session]');
-        if (banner) {
-          banner.hidden = false;
-          banner.innerHTML = '<span>✓ Đã tự điền thông tin xác thực của <strong>' + escapeHtml(cust.fullName || cust.email || 'bạn') + '</strong></span><a href="/tai-khoan">Xem tất cả đơn trong Tài khoản →</a>';
-        }
-        if (!autoLookedUp && orderInput?.value?.trim() && challengeInput?.value?.trim()) {
-          autoLookedUp = true;
-          performLookup(orderInput.value.trim(), challengeInput.value.trim());
-        }
-      }).catch(function () {});
+        resetTrackingResult();
+        ownerKey = nextOwner;
+      }
+      if (banner) { banner.hidden = true; banner.replaceChildren(); }
+      if (!customer) return;
+      if (challengeInput && (!challengeInput.value || challengeInput.value === prefilledChallenge)) {
+        prefilledChallenge = customer.phone || customer.email || '';
+        challengeInput.value = prefilledChallenge;
+      }
+      if (banner && prefilledChallenge) {
+        banner.hidden = false;
+        banner.innerHTML = '<span>✓ Đã tự điền thông tin xác thực của <strong>' + escapeHtml(customer.fullName || customer.email || 'bạn') + '</strong></span><a href="/tai-khoan">Xem tất cả đơn trong Tài khoản →</a>';
+      }
+      if (autoLookupAllowed && orderInput?.value.trim() && prefilledChallenge) {
+        autoLookupAllowed = false;
+        performLookup(orderInput.value.trim(), prefilledChallenge);
+      }
     }
 
     if (form) {
@@ -481,6 +534,7 @@
         e.preventDefault();
         const orderNumber = orderInput?.value?.trim() || '';
         const challenge = challengeInput?.value?.trim() || '';
+        autoLookupAllowed = false;
         performLookup(orderNumber, challenge);
       });
     }

@@ -290,9 +290,8 @@ dialog.gaeru-center-popup:not([open]),
 }
 
 /* Hide inline status text leak from customer security list */
-.customer-profile .security-settings .security-feedback,
-.customer-profile .security-feedback,
-.customer-profile .account-form [role="status"],
+.customer-profile .security-feedback:empty,
+.customer-profile .account-form [role="status"]:empty,
 [data-account-feedback]:empty,
 [data-address-status]:empty {
   display: none !important;
@@ -300,10 +299,7 @@ dialog.gaeru-center-popup:not([open]),
 
 
 /* Loại bỏ hoàn toàn thông báo lặp lại ở góc dưới bên phải khi có popup trung tâm */
-body:has(.gaeru-center-popup) .gaeru-action-notices,
-body:has(.gaeru-center-popup[open]) .gaeru-action-notices,
-.security-modal-card ~ .gaeru-action-notices,
-.security-accordion-item[open] ~ .gaeru-action-notices {
+body:has(dialog.gaeru-center-popup[open], .gaeru-center-popup:not(dialog):not([hidden])) .gaeru-action-notices {
   display: none !important;
   visibility: hidden !important;
   opacity: 0 !important;

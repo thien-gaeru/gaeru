@@ -256,7 +256,7 @@ function createCustomerExperience(pool, { inventory = null, audit = null, config
           returnType: parsed.data.returnType,
           reasonCategory: parsed.data.reasonCategory,
           reason: parsed.data.reason,
-          bankInfo: parsed.data.bankInfo,
+          bankInfo: parsed.data.returnType === 'refund' ? parsed.data.bankInfo : undefined,
           evidenceUrls: parsed.data.evidenceUrls,
           actor: {
             id: req.customerId,

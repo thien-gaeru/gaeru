@@ -347,6 +347,8 @@
     async bootstrap() {
       if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
+      if (document.documentElement?.hasAttribute?.('data-private-account-flow')) return;
+
       // Do not auto-track inside internal CEO admin portal
       if (typeof location !== 'undefined' && /^\/gaeru_ceo(\/|$)/i.test(location.pathname)) {
         return;

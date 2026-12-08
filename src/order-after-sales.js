@@ -320,7 +320,7 @@ async function createCustomerReturnRequest(client, {
           requestedBy,
           returnType,
           reasonCategory,
-          JSON.stringify(bankInfo || {}),
+          JSON.stringify(returnType === 'refund' ? (bankInfo || {}) : {}),
           JSON.stringify(evidenceUrls || []),
           rmaNumber,
           storedRmaToken,
