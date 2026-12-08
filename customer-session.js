@@ -19,12 +19,18 @@
     const entry={revision};
     pending=entry;
     entry.promise=(async()=>{
+      let deadline;
       try{
-        const response=await fetch('/api/customer-auth/me',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});
+        const controller=new AbortController();
+        deadline=setTimeout(()=>controller.abort(),15000);
+        const response=await fetch('/api/customer-auth/me',{credentials:'same-origin',cache:'no-store',signal:controller.signal});
         if(!response.ok)return;
         const data=await response.json();
-        if(entry===pending&&entry.revision===revision)set(data.authenticated?data.customer:null,{announce:false});
-      }catch{}finally{if(entry===pending)pending=null;}
+        if(!controller.signal.aborted&&entry===pending&&entry.revision===revision)set(data.authenticated?data.customer:null,{announce:false});
+      }catch{}finally{
+        clearTimeout(deadline);
+        if(entry===pending)pending=null;
+      }
     })();
     return entry.promise;
   }

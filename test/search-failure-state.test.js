@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { parseHTML } = require('linkedom');
 
-function fixture(semantic, products = []) {
+function fixture(semantic, products = [], fetchIndex = async () => response([])) {
   const { window: domWindow, document } = parseHTML('<html><body><div id="site-header"></div><main></main><div id="site-footer"></div></body></html>');
   // Linkedom's default view shares Node globals; isolate script-owned globals per page.
   const window = new Proxy({}, { get(target, key) { return key in target ? Reflect.get(target, key) : domWindow[key]; } });
@@ -23,13 +23,14 @@ function fixture(semantic, products = []) {
   const ctx = { window, document, location: { pathname: '/', search: '', hash: '', origin: 'http://127.0.0.1' },
     history: { replaceState() {} }, navigator: { userAgent: 'test' },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    CustomEvent: window.CustomEvent, Event: window.Event, Node: window.Node, AbortController, AbortSignal,
+    CustomEvent: window.CustomEvent, Event: window.Event, Node: window.Node, AbortController,
     HTMLScriptElement: { supports: () => false }, URLSearchParams, setTimeout, clearTimeout,
     requestAnimationFrame: window.requestAnimationFrame,
-    fetch: async (url, options) => {
-      if (!String(url).includes('/api/search/semantic')) return { ok: true, json: async () => [] };
+    fetch: (url, options) => {
+      if (url === '/api/search-index.json') return fetchIndex(options.signal);
+      if (!String(url).includes('/api/search/semantic')) return Promise.resolve({ ok: true, json: async () => [] });
       const request = { url, options }; requests.push(request);
-      return semantic(request, requests.length);
+      return Promise.resolve().then(() => semantic(request, requests.length));
     }
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../store-shell.js'), 'utf8'), ctx);
@@ -109,4 +110,33 @@ test('closing search cancels its request and clears UI', async () => {
   f.document.querySelector('.menu-toggle').dispatchEvent(new f.window.Event('click', { bubbles: true }));
   assert.equal(f.requests[0].options.signal.aborted, true);
   await f.tick(8500); assert.equal(f.text(), '');
+});
+
+test('legacy search retries after a synchronous failure and after a timeout while reading the body', async () => {
+  let calls = 0;
+  let bodySignal;
+  const f = fixture(() => response([]), [], signal => {
+    calls++;
+    if (calls === 1) throw new Error('Network setup failed');
+    if (calls === 2) {
+      bodySignal = signal;
+      return {ok:true, json:()=>new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('Aborted')), {once:true});
+      })};
+    }
+    return response([]);
+  });
+  const focus = () => f.document.querySelector('#search-query').dispatchEvent(new f.window.Event('focus'));
+  focus();
+  await f.tick(0);
+  assert.equal(calls, 1);
+  focus();
+  await f.tick(0);
+  focus();
+  assert.equal(calls, 2);
+  await f.tick(8000);
+  assert.equal(bodySignal.aborted, true);
+  focus();
+  await f.tick(0);
+  assert.equal(calls, 3);
 });

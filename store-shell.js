@@ -172,6 +172,28 @@ if (headerRoot) {
 }
 
 document.querySelectorAll('link[rel="stylesheet"][data-deferred-css]').forEach((link) => { const activate = () => { if (!link.hasAttribute("data-deferred-css")) return; link.media = "all"; link.removeAttribute("data-deferred-css"); }; if (link.sheet) activate(); else { link.addEventListener("load", activate, { once: true }); setTimeout(activate, 1500); } });
+async function withStorefrontRequestDeadline(ms, work) {
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), ms);
+  try {
+    const result = await work(controller.signal);
+    if (!controller.signal.aborted) return result;
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+  } finally {
+    clearTimeout(deadline);
+  }
+  throw new Error('Yêu cầu quá thời gian chờ. Vui lòng thử lại.');
+}
+
+function fetchMenuCatalog() {
+  return withStorefrontRequestDeadline(8000, async signal => {
+    const response = await fetch('/api/products', {cache:'no-store', signal});
+    if (!response.ok) throw new Error('Catalog unavailable');
+    return response.json();
+  });
+}
+
 let menuProductsRequest = null;
 let menuProductsFetchedAt = 0;
 async function refreshMenuProducts({fresh=false}={}) {
@@ -182,8 +204,24 @@ async function refreshMenuProducts({fresh=false}={}) {
   const status = document.querySelector('[data-menu-products-status]');
   menuProductsRequest = (async () => {
     try {
-      const embedded=!fresh&&document.querySelector('#store-bootstrap');
-      let data;if(embedded)data=await Promise.resolve(JSON.parse(embedded.textContent));else if(!fresh&&Array.isArray(window.GAERUStore?.products)&&window.GAERUStore.products.length)data={products:window.GAERUStore.products};else if(!fresh&&typeof window==='object'&&window){if(!window.__gaeruProductsPromise)window.__gaeruProductsPromise=fetch('/api/products',{cache:'no-store',signal:AbortSignal.timeout(8000)}).then(r=>{if(!r.ok)throw Error('Catalog unavailable');return r.json();}).catch(err=>{delete window.__gaeruProductsPromise;throw err;});data=await window.__gaeruProductsPromise;}else{const response=await fetch('/api/products',{cache:'no-store',signal:AbortSignal.timeout(8000)});if(!response.ok)throw Error('Catalog unavailable');data=await response.json();if(typeof window==='object'&&window)window.__gaeruProductsPromise=Promise.resolve(data);}
+      const embedded = !fresh && document.querySelector('#store-bootstrap');
+      let data;
+      if (embedded) {
+        data = await Promise.resolve().then(() => JSON.parse(embedded.textContent));
+      } else if (!fresh && Array.isArray(window.GAERUStore?.products) && window.GAERUStore.products.length) {
+        data = {products: window.GAERUStore.products};
+      } else if (!fresh) {
+        if (!window.__gaeruProductsPromise) {
+          window.__gaeruProductsPromise = fetchMenuCatalog().catch(error => {
+            delete window.__gaeruProductsPromise;
+            throw error;
+          });
+        }
+        data = await window.__gaeruProductsPromise;
+      } else {
+        data = await fetchMenuCatalog();
+        window.__gaeruProductsPromise = Promise.resolve(data);
+      }
       const {products}=data;
       if (!Array.isArray(products)) throw new Error('Invalid catalog');
       const links = products.filter(product => product.active !== false && product.slug && product.name)
@@ -360,19 +398,22 @@ document.addEventListener("submit", async (e) => {
   btn.disabled = true;
   feedback.innerHTML = '<span style="color:#86868b;">Đang gửi thông tin đăng ký...</span>';
   try {
-    const res = await fetch("/api/marketing-email/subscribe", {
-      method: "POST",
-      signal: AbortSignal.timeout(10000),
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        email: input.value.trim(),
-        consent: true,
-        source: form.dataset.source || "web_footer"
-      })
+    const data = await withStorefrontRequestDeadline(10000, async signal => {
+      const res = await fetch("/api/marketing-email/subscribe", {
+        method: "POST",
+        signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: input.value.trim(),
+          consent: true,
+          source: form.dataset.source || "web_footer"
+        })
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || "Không thể đăng ký lúc này. Vui lòng thử lại sau.");
+      return result;
     });
-    const data = await res.json().catch(() => ({}));
     if (sessionVersion !== newsletterSessionVersion) return;
-    if (!res.ok) throw new Error(data.error || "Không thể đăng ký lúc này. Vui lòng thử lại sau.");
     feedback.innerHTML = '<span style="color:#2e7d32;font-weight:600;">' + escapeShellHtml(data.message || "Vui lòng kiểm tra hộp thư để xác nhận đăng ký.") + '</span>';
     form.reset();
   } catch (err) {
@@ -562,14 +603,20 @@ let searchRenderTimer;
 // Tầng Tìm kiếm Tức thì (Client-Side Edge Index: tải ngầm 1 lần khi chạm vào ô tìm kiếm)
 let edgeSearchIndex = null;
 let edgeSearchLoading = false;
-function loadSearchIndex() {
+async function loadSearchIndex() {
   if (edgeSearchIndex || edgeSearchLoading) return;
   edgeSearchLoading = true;
-  fetch('/api/search-index.json', { cache: 'default', signal: AbortSignal.timeout(8000) })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((data) => { if (Array.isArray(data)) edgeSearchIndex = data; })
-    .catch(() => {})
-    .finally(() => { edgeSearchLoading = false; });
+  try {
+    const data = await withStorefrontRequestDeadline(8000, async signal => {
+      const response = await fetch('/api/search-index.json', {cache:'default', signal});
+      return response.ok ? response.json() : null;
+    });
+    if (Array.isArray(data)) edgeSearchIndex = data;
+  } catch {
+    // Keep the other search sources available and allow the next open to retry.
+  } finally {
+    edgeSearchLoading = false;
+  }
 }
 searchInput?.addEventListener("focus", loadSearchIndex);
 searchToggle?.addEventListener("click", loadSearchIndex);

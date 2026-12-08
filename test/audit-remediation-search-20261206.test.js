@@ -182,7 +182,7 @@ function createShellUiFixture(semantic, catalog = SPLIT_K9_CATALOG) {
     location: { pathname: '/', search: '', hash: '', origin: 'http://127.0.0.1' },
     history: { replaceState() {} }, navigator: { userAgent: 'test' },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    CustomEvent: window.CustomEvent, Event: window.Event, Node: window.Node, AbortController, AbortSignal,
+    CustomEvent: window.CustomEvent, Event: window.Event, Node: window.Node, AbortController,
     HTMLScriptElement: { supports: () => false }, URLSearchParams, setTimeout, clearTimeout,
     requestAnimationFrame: window.requestAnimationFrame,
     fetch: async (url, options) => {

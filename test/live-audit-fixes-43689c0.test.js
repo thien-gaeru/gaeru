@@ -34,11 +34,11 @@ test('Header search in store-shell.js matches "micro", Vietnamese diacritic-free
     CustomEvent: window.CustomEvent,
     Event: window.Event,
     Node: window.Node,
-    AbortSignal,
+    AbortController,
     HTMLScriptElement: { supports: () => false },
     URLSearchParams,
     requestAnimationFrame: window.requestAnimationFrame,
-    setTimeout: (fn) => { fn(); return 1; },
+    setTimeout: (fn, ms) => { if (ms < 8000) fn(); return 1; },
     clearTimeout() {},
     fetch: async (url) => ({
       ok: true,

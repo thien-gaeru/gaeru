@@ -306,7 +306,7 @@
       const isJson = (res.headers.get('content-type') || '').includes('application/json');
       const data = isJson ? await res.json().catch(() => ({})) : {};
       if (trackingRequest !== request) return;
-      request.signal.throwIfAborted();
+      if (request.signal.aborted) throw new Error('Tra cứu quá thời gian chờ. Vui lòng thử lại.');
       if (!res.ok || (!data.ok && !data.order)) {
         throw new Error(data.error || 'Không tìm thấy đơn hàng hoặc máy chủ đang bận. Vui lòng thử lại.');
       }

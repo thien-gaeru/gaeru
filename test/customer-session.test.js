@@ -17,3 +17,33 @@ test('concurrent routine refreshes share the same request',async()=>{
   resolve({ok:true,json:async()=>({authenticated:false})});
   await second;
 });
+
+test('legacy session deadline covers the response body and retains the known session on timeout',async()=>{
+  const {readFileSync}=require('node:fs');
+  const {runInNewContext}=require('node:vm');
+  let deadline;
+  const context={
+    module:{exports:{}},
+    AbortController,
+    setTimeout:fn=>{deadline=fn;return 1;},
+    clearTimeout:()=>{deadline=null;},
+  };
+  runInNewContext(readFileSync(require.resolve('../customer-session'),'utf8'),context);
+  let releaseBody;
+  let received;
+  const session=context.module.exports({fetch:async (_url,{signal})=>{
+    received=signal;
+    return {ok:true,json:()=>new Promise(resolve=>{releaseBody=resolve;})};
+  }});
+  session.set({id:'existing'});
+  const pending=session.refresh();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(session.refresh(),pending);
+  assert.equal(typeof releaseBody,'function');
+  deadline();
+  assert.equal(received.aborted,true);
+  releaseBody({authenticated:false});
+  await pending;
+  assert.equal(session.customer.id,'existing');
+  assert.equal(deadline,null);
+});
