@@ -8,7 +8,7 @@ const source = fs.readFileSync(require.resolve('../src/server'), 'utf8');
 
 function fixture({ migrationError, pendingMigration = false, mediaCheck = { verified: true }, pendingMediaAudit = false, mediaAuditError, env = {} } = {}) {
   const events = new EventEmitter();
-  const calls = { poolClosed: 0, storeClosed: 0, listening: 0, listenerClosed: 0, workersStopped: 0, workersStarted: [], catalogSyncs: 0, readyMessages: [], copiedAssets: 0, localizedMedia: 0, auditChecks: [], auditStartedAfterListen: [], logs: [], errors: [] };
+  const calls = { poolClosed: 0, storeClosed: 0, listening: 0, listenerClosed: 0, workersStopped: 0, workersStarted: [], catalogSyncs: 0, readyMessages: [], copiedAssets: 0, backgroundMediaAudits: 0, auditChecks: [], auditStartedAfterListen: [], logs: [], errors: [] };
   let resolveMigration, resolveMediaAudit;
   const migration = pendingMigration ? new Promise(resolve => { resolveMigration = resolve; }) : Promise.resolve();
   const mediaAudit = pendingMediaAudit ? new Promise(resolve => { resolveMediaAudit = resolve; }) : Promise.resolve();
@@ -33,9 +33,9 @@ function fixture({ migrationError, pendingMigration = false, mediaCheck = { veri
     './persistent-assets': { syncAssets: async () => { calls.copiedAssets++; return {}; } },
     './media-storage-audit': {
       runLocalMediaAudit: async () => {
-        calls.localizedMedia++;calls.auditStartedAfterListen.push(calls.listening===1);
+        calls.backgroundMediaAudits++;calls.auditStartedAfterListen.push(calls.listening===1);
         await mediaAudit;if(mediaAuditError)throw mediaAuditError;
-        return {localization:{},audit:{state:'verified'}};
+        return {state:'verified'};
       },
       auditMediaStorage: async (pool, options) => { calls.auditChecks.push(options); return { state: options.probeStatus.verified ? 'verified' : 'unavailable' }; }
     },
@@ -71,7 +71,7 @@ test('a host with background jobs disabled still becomes ready and serves HTTP w
     assert.deepEqual(f.calls.workersStarted, []);
     assert.equal(f.calls.catalogSyncs, 0);
     assert.equal(f.calls.copiedAssets, 1);
-    assert.equal(f.calls.localizedMedia, 1);
+    assert.equal(f.calls.backgroundMediaAudits, 1);
     assert.equal(f.fakeProcess.exitCode, 0);
     f.events.emit('SIGTERM');
     await settle();
@@ -127,7 +127,7 @@ test('listener errors stop workers and close resources without exposing the raw 
   await settle();
   assert.equal(f.calls.listening, 1);
   assert.equal(f.calls.copiedAssets, 1);
-  assert.equal(f.calls.localizedMedia, 1);
+  assert.equal(f.calls.backgroundMediaAudits, 1);
   assert.doesNotThrow(() => f.server.emit('error', Object.assign(new Error('sensitive listener context'), { code: 'EADDRINUSE' })));
   await settle();
   assert.equal(f.fakeProcess.exitCode, 1);
@@ -144,7 +144,7 @@ test('an unavailable media volume leaves the listener available without copying 
   assert.equal(f.calls.listening, 1);
   assert.equal(f.fakeProcess.exitCode, 0);
   assert.equal(f.calls.copiedAssets, 0);
-  assert.equal(f.calls.localizedMedia, 0);
+  assert.equal(f.calls.backgroundMediaAudits, 0);
   assert.equal(f.calls.auditChecks.length, 1);
   assert.equal(f.calls.auditChecks[0].probeStatus, mediaCheck);
   assert.match(JSON.stringify(f.calls.logs), /unavailable/);
@@ -160,7 +160,7 @@ test('a blocked background media audit does not block listening and shutdown wai
   const f = fixture({ pendingMediaAudit: true });
   await settle();
   assert.equal(f.calls.listening, 1);
-  assert.equal(f.calls.localizedMedia, 1);
+  assert.equal(f.calls.backgroundMediaAudits, 1);
   assert.deepEqual(f.calls.auditStartedAfterListen, [true]);
   assert.equal(f.calls.auditChecks.length, 0);
   assert.equal(f.fakeProcess.exitCode, 0);
@@ -265,7 +265,7 @@ test('cluster worker disconnect triggers graceful shutdown cleanly once', async 
   assert.equal(f.calls.listening, 1);
   assert.equal(f.calls.readyMessages.filter(m => m.type === 'WORKER_READY').length, 1);
   assert.equal(f.calls.copiedAssets, 0, 'non-primary worker skips duplicate syncAssets');
-  assert.equal(f.calls.localizedMedia, 0, 'non-primary worker skips duplicate runLocalMediaAudit');
+  assert.equal(f.calls.backgroundMediaAudits, 0, 'non-primary worker skips duplicate runLocalMediaAudit');
 
   f.events.emit('disconnect');
   await settle();

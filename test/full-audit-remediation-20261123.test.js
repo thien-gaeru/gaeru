@@ -154,7 +154,7 @@ test('2026-11-24 Wave 7: Article image permission guard, non-cacheable error res
   // 1. Public media scopes use 0o644 and match parent directory owner when executed as root
   assert.match(fsMediaJs, /async function matchDirOwner\(handle,dir\)/);
   assert.match(fsMediaJs, /const fileMode=\['chat','care','documents'\]\.includes\(scope\)\?0o600:0o644/);
-  assert.match(mediaAuditJs, /if\(st\.uid!==dirSt\.uid\|\|st\.gid!==dirSt\.gid\)await handle\.chown\(dirSt\.uid,dirSt\.gid\)/);
+  assert.doesNotMatch(mediaAuditJs, /handle\.(?:chown|chmod)\(/);
 
   // 2. sendPublicImage resolves readMedia bytes BEFORE setting Cache-Control/ETag/Content-Type headers
   const rawIdx = renditionsJs.indexOf('const bytes = process.env.MEDIA_CACHE_ENABLED');

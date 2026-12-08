@@ -53,10 +53,11 @@ test('a volume lost after its successful probe reports review instead of rejecti
  assert.equal(network.mock.callCount(),0);assert.doesNotMatch(JSON.stringify(result),/volume-now-unavailable/);
 });
 
-test('the background audit stays pending through conversion and verification, and records a safe failure status',async()=>{
+test('the background audit stays pending through read-only verification, and records a safe failure status',async()=>{
  let releaseAudit,startedAudit;const blocked=new Promise(resolve=>releaseAudit=resolve),started=new Promise(resolve=>startedAudit=resolve),observed=[];
  const target={configured:()=>true,inventory:async()=>({files:0})};
  const pool={query:async sql=>{
+  assert.match(sql,/^SELECT /);
   observed.push(auditStatus().state);
   if(sql.includes('FROM media_filesystem_objects')){startedAudit();await blocked;}
   return {rows:[]};
@@ -65,8 +66,22 @@ test('the background audit stays pending through conversion and verification, an
  assert.equal(auditStatus().state,'pending');
  await started;assert.equal(auditStatus().state,'pending');releaseAudit();
  const result=await task;
- assert.equal(result.localization.state,'verified');assert.equal(result.audit.state,'verified');assert.equal(auditStatus(),result.audit);assert.ok(observed.every(state=>state==='pending'));
+ assert.equal(result.state,'verified');assert.equal(auditStatus(),result);assert.ok(observed.every(state=>state==='pending'));
  const error=Object.assign(Error('private database connection details'),{code:'ECONNRESET'});
  await assert.rejects(()=>runLocalMediaAudit({query:async()=>{throw error;}},{target}),e=>e===error);
  assert.equal(auditStatus().state,'needs_review');assert.equal(auditStatus().failedChecks,1);assert.doesNotMatch(JSON.stringify(auditStatus()),/private|ECONNRESET/);
+});
+
+test('startup audit reports a recoverable legacy pointer without replacing it',async t=>{
+ const {pool}=await setup(t),bytes=Buffer.from('local recovery fixture');
+ const key='products/'+randomUUID()+'.webp';
+ await disk.copyAsset(key,bytes);
+ const old=oldPointer(key,bytes);
+ const {rows:[row]}=await pool.query("INSERT INTO catalog_images(content,mime_type) VALUES($1,'image/webp') RETURNING id",[old]);
+ const audit=await runLocalMediaAudit(pool);
+ assert.equal(audit.state,'needs_review');
+ assert.equal(audit.legacyReferences,1);
+ const saved=(await pool.query('SELECT content FROM catalog_images WHERE id=$1',[row.id])).rows[0].content;
+ assert.deepEqual(Buffer.from(saved),old);
+ assert.equal((await localizeCopiedMedia(pool)).converted,1);
 });

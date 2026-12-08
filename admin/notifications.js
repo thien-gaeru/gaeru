@@ -290,11 +290,12 @@
     if(!admin.can('dashboard.read'))return;
     if(!force && requestedPage===page && pendingLoad)return pendingLoad;
     const epoch=++loadEpoch;
-    const fetchPage=p=>admin.request('/api/gaeru_ceo/notifications?page='+p+'&pageSize=25',{cache:'no-store',...(typeof AbortSignal!=='undefined'&&typeof AbortSignal.timeout==='function'?{signal:AbortSignal.timeout(15000)}:{})});
+    const fetchPage=async p=>admin.request('/api/gaeru_ceo/notifications?page='+p+'&pageSize=25',{cache:'no-store',...(typeof AbortSignal!=='undefined'&&typeof AbortSignal.timeout==='function'?{signal:AbortSignal.timeout(15000)}:{})});
     pendingLoad=(async()=>{
-      const [data,latest]=await Promise.all([fetchPage(requestedPage),requestedPage>1?fetchPage(1):Promise.resolve(null)]);
+      const requested=fetchPage(requestedPage);
+      const latest=requestedPage>1?fetchPage(1).catch(()=>null):null;
+      const data=await requested;
       if(epoch!==loadEpoch)return;
-      void notify((latest||data).items).catch(()=>{});
       items=data.items;page=data.page||1;pages=Math.max(1,data.pages||1);total=data.total??items.length;unread=data.unread;
       for(const badge of document.querySelectorAll('[data-notice-count]')){
         if(badge.textContent!==String(unread))badge.textContent=String(unread);
@@ -304,6 +305,10 @@
         render();
         if(!icloudMail)loadIcloudMailStatus();
       }
+      // History renders independently; only the current first page feeds background alerts.
+      void (latest||Promise.resolve(data)).then(recent=>{
+        if(recent&&epoch===loadEpoch)return notify(recent.items);
+      }).catch(()=>{});
     })();
     try{return await pendingLoad;}finally{if(epoch===loadEpoch)pendingLoad=null;}
   }

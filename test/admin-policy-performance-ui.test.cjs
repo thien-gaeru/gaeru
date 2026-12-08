@@ -50,6 +50,7 @@ function noticeSetup() {
     state.calls.push([url,opts]);
     if(url.includes('push-unsubscribe')){if(state.failServer)throw Error('Mất kết nối máy chủ');return {ok:true};}
     const p=Number(new URL(url,'https://example.invalid').searchParams.get('page'))||1;
+    if(p===1&&state.firstPageRequest)await state.firstPageRequest();
     return {items:p===1?state.data:[{...baseNotice,key:'order:26'}],page:p,pages:2,total:state.count,unread:2};
   }};
   const Notification={permission:'granted'};
@@ -77,6 +78,22 @@ test('notification polling retains controls and row nodes and page navigation sh
     assert.equal(root.querySelector('[data-notice-key]').dataset.noticeKey,'order:26');
     assert.ok(state.calls.some(([u])=>u.includes('page=2&pageSize=25')));
   }finally{proto.focus=oldFocus;}
+});
+
+test('history renders while the first-page refresh is pending or has failed',async()=>{
+  const {root,state,load,window}=noticeSetup();
+  await load();
+  let releasePageOne;
+  state.firstPageRequest=()=>new Promise(resolve=>{releasePageOne=resolve;});
+  root.querySelector('[data-notice-page="1"]').dispatchEvent(new window.Event('click',{bubbles:true}));
+  await settle();
+  assert.equal(root.querySelector('[data-notice-key]').dataset.noticeKey,'order:26');
+  releasePageOne();
+  await settle();
+  state.firstPageRequest=async()=>{throw Error('background request failed');};
+  await load(2,true);
+  assert.match(root.querySelector('[data-notice-page-info]').textContent,/2\/2/);
+  assert.equal(root.querySelector('[data-notice-key]').dataset.noticeKey,'order:26');
 });
 
 test('failed push disable retains retry; confirmation requires server and device success',async()=>{

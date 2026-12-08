@@ -73,3 +73,35 @@ test('unpublished articles and independently edited product claims remain untouc
   assert.deepEqual((await db.query('SELECT * FROM news_posts')).rows,before.rows);
   assert.equal((await db.query('SELECT edit_version FROM products')).rows[0].edit_version,1);
 });
+
+test('podcast and livestream upgrade corrects published copy once and retains editorial edits', async t => {
+  const {createLocalPool} = require('../src/local-server');
+  const {migrateDatabase,MIGRATION_FILES} = require('../src/migrate');
+  const file = 'news-podcast-livestream-corrections-20261208.sql';
+  const pool = await createLocalPool();
+  t.after(() => pool.end());
+  const podcast = 'ky-nang-thu-am-micro-phong-thu-podcast-chong-tap-am';
+  const livestream = 'ky-thuat-livestream-tiktok-shop-am-thanh-nguon-dien';
+  const readPosts = async () => (await pool.query(
+    'SELECT slug, excerpt, body, version, updated_at FROM news_posts WHERE slug IN ($1,$2) ORDER BY slug',
+    [podcast,livestream])).rows;
+  await migrateDatabase(pool,{migrationFiles:MIGRATION_FILES.filter(name=>name!==file)});
+  const old = await readPosts();
+  assert.match(old.find(row=>row.slug===podcast).body,/GAERU M3 Condenser/);
+  assert.match(old.find(row=>row.slug===livestream).excerpt,/100%/);
+  const note='Ghi chú riêng của biên tập viên.';
+  await pool.query("UPDATE news_posts SET body=body || chr(10) || $1 WHERE slug=$2",[note,podcast]);
+  await migrateDatabase(pool);
+  const fixed = await readPosts();
+  const podcastArticle = fixed.find(row=>row.slug===podcast);
+  const livestreamArticle = fixed.find(row=>row.slug===livestream);
+  assert.match(podcastArticle.body,/GAERU M3 là micro không dây cài áo thu đa hướng 360°/);
+  assert.doesNotMatch(podcastArticle.body,/M3 Condenser|như GAERU M3 đều ứng dụng hướng thu Cardioid/);
+  assert.ok(podcastArticle.body.endsWith(note));
+  assert.doesNotMatch(livestreamArticle.excerpt+livestreamArticle.body,/100%/);
+  assert.match(livestreamArticle.body,/đúng điện thoại, cáp và củ sạc/);
+  assert.equal(podcastArticle.version,old.find(row=>row.slug===podcast).version+1);
+  assert.equal(livestreamArticle.version,old.find(row=>row.slug===livestream).version+1);
+  await pool.query(fs.readFileSync(path.join(__dirname,'../db',file),'utf8'));
+  assert.deepEqual(await readPosts(),fixed);
+});

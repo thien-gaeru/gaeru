@@ -214,17 +214,22 @@ async function start() {
   const mediaCheck=await require('./lib/filesystem-media').probe();
   console.log('Media storage:',JSON.stringify(mediaCheck));
   const mediaAudit=require('./media-storage-audit');
+  function startMediaChecks() {
+    if(!isPrimaryWorkerSlot||shuttingDown)return;
+    staticMediaSyncTask=require('./persistent-assets').syncAssets(pool)
+      .then(res=>console.log('Static media:',JSON.stringify(res)))
+      .catch(err=>console.error('Static media sync failed:',errorSummary(err)));
+    mediaAuditTask=mediaAudit.runLocalMediaAudit(pool)
+      .then(audit=>console.log('Local media checks:',JSON.stringify({state:audit.state,failedChecks:audit.failedChecks,legacyReferences:audit.legacyReferences})))
+      .catch(error=>console.error('Local media audit failed:',errorSummary(error)));
+  }
   if(mediaCheck.verified){
     // GAERU F-06 & OPS-01: Mark Readiness Gate as READY once DB migrations and filesystem probe succeed; run static media sync asynchronously
     setReady(true);
     if (typeof process.send === 'function') {
       try { process.send({ type: 'WORKER_READY', workerIndex: process.env.WORKER_INDEX || '0' }); } catch (_) {}
     }
-    if (isPrimaryWorkerSlot) {
-      staticMediaSyncTask = require('./persistent-assets').syncAssets(pool)
-        .then(res => console.log('Static media:', JSON.stringify(res)))
-        .catch(err => console.error('Static media sync failed:', errorSummary(err)));
-    }
+    startMediaChecks();
   }else{
     const checkedMedia=await mediaAudit.auditMediaStorage(pool,{probeStatus:mediaCheck});
     console.log('Local media checks:',JSON.stringify({state:checkedMedia.state,failedChecks:checkedMedia.failedChecks,legacyReferences:checkedMedia.legacyReferences}));
@@ -243,7 +248,7 @@ async function start() {
           }
           try {
             const retryCheck = await require('./lib/filesystem-media').probe();
-            if (retryCheck.verified) {
+            if (retryCheck.verified && mediaRetryTimer && !shuttingDown) {
               if (typeof clearInterval !== 'undefined') clearInterval(mediaRetryTimer);
               mediaRetryTimer = null;
               console.log('Media storage verified via retry probe; opening readiness gate.');
@@ -251,11 +256,7 @@ async function start() {
               if (typeof process.send === 'function') {
                 try { process.send({ type: 'WORKER_READY', workerIndex: process.env.WORKER_INDEX || '0' }); } catch (_) {}
               }
-              if (isPrimaryWorkerSlot) {
-                staticMediaSyncTask = require('./persistent-assets').syncAssets(pool)
-                  .then(res => console.log('Static media (retry):', JSON.stringify(res)))
-                  .catch(err => console.error('Static media sync failed (retry):', errorSummary(err)));
-              }
+              startMediaChecks();
             }
           } catch (err) {
             console.warn('Media probe retry error:', errorSummary(err));
@@ -266,15 +267,6 @@ async function start() {
     }
   }
   if (shuttingDown) return;
-
-  if(mediaCheck.verified&&!shuttingDown&&isPrimaryWorkerSlot){
-    mediaAuditTask=mediaAudit.runLocalMediaAudit(pool)
-      .then(({localization,audit})=>{
-        console.log('Local media:',JSON.stringify(localization));
-        console.log('Local media checks:',JSON.stringify({state:audit.state,failedChecks:audit.failedChecks,legacyReferences:audit.legacyReferences}));
-      })
-      .catch(error=>console.error('Local media audit failed:',errorSummary(error)));
-  }
 
   // Cache warmup (including per-worker static CSS/JS, vector RAM hydration, and hot SSR HTML)
   try { require('./lib/cache-warmup').warmUpCache(highPriorityPool, { app }).catch(() => {}); } catch (_) {}

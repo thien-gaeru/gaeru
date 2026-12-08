@@ -43,7 +43,7 @@ if (process.env.GAERU_SHUTDOWN_TEST_CHILD) {
     './lib/filesystem-media': { probe: async () => ({ verified: true }) },
     './lib/cache-warmup': { warmUpCache: async () => {} },
     './persistent-assets': { syncAssets: async () => ({}) },
-    './media-storage-audit': { runLocalMediaAudit: async () => ({ localization: {}, audit: { state: 'verified' } }) },
+    './media-storage-audit': { runLocalMediaAudit: async () => ({ state: 'verified' }) },
     './realtime-sse': { closeAllSseStreams() {} },
     './shipping-adapters': { syncViettelProvinceCatalog: async () => {} }
   };
