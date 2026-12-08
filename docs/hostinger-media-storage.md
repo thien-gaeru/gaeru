@@ -14,7 +14,7 @@ New uploads use safe UUID filenames and a `GAERU_FS_V1:` reference in PostgreSQL
 
 The existing catalog/news/banner/video/chat APIs enforce publication and private access before reading bytes. `/media/products/:filename` is a compatibility alias for a published catalog image, not a general filesystem endpoint. Both administration upload endpoints use the validated image-optimization/filesystem pipeline.
 
-Old database-format markers can read a verified copy already present in this directory. Startup reference conversion only publishes a local reference after comparing integrity evidence, and retains the previous database value. An absent or corrupt local copy remains an actionable audit failure; the application cannot download it from a remote bucket. The former remote copy worker, activation command and SDK have been removed. Historical migration records remain recovery evidence.
+Legacy database references can read an existing local copy at their original key. The startup audit checks and reports references. For copies stored at a mapped key, use the [operator reconciliation procedure](disaster-recovery-runbook.md#local-media-reference-reconciliation) after verifying the manifest and backup. Missing or corrupt copies remain actionable audit findings. Historical migration records supply recovery evidence.
 
 Packaged raster assets are saved as immutable `site-assets` snapshots and retain their original public URLs. See [links and packaged assets](primary-links-and-assets.md). Source code, fonts, CSS and JavaScript remain deployment assets.
 

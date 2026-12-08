@@ -129,4 +129,4 @@ async function migrateLegacyBlobsToDisk(pool){
  }
  return {migrated,purgedOrphanNewsImages};
 }
-module.exports={storeMedia,storeUpload,storeStagedMedia,removeUploadedMedia,readMedia,readMediaRange,openMediaStream,metadata,pointer,PREFIX,migrateLegacyBlobsToDisk};
+module.exports={storeMedia,storeUpload,storeStagedMedia,removeUploadedMedia,readMedia,readMediaRange,openMediaStream,metadata,pointer,pointerFromStats,PREFIX,migrateLegacyBlobsToDisk};

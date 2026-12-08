@@ -1,9 +1,8 @@
 'use strict';
 const {createHash}=require('node:crypto'),fs=require('node:fs/promises'),path=require('node:path'),{constants}=require('node:fs');
 const disk=require('./lib/filesystem-media'),media=require('./lib/stored-media');
-const {checkKey}=require('./lib/media-keys'),{withTransaction}=require('./db');
+const {checkKey}=require('./lib/media-keys');
 const TABLES=Object.freeze(['catalog_images','news_images','marketing_banner_images','catalog_videos','shopping_chat_files','care_message_files']);
-const oldWhere="(substring(content from 1 for 12)=convert_to('GAERU_S3_V2:','UTF8') OR substring(content from 1 for 12)=convert_to('GAERU_S3_V1:','UTF8'))";
 const sha=b=>createHash('sha256').update(b).digest('hex');
 let last={state:'pending',message:'Chưa kiểm tra tệp cục bộ.'};
 function auditStatus(){return last;}
@@ -16,46 +15,21 @@ async function verifyFile(target,key,size,expectedHash,{library=false}={}){
  let directory=await disk.rootPath();const parts=key.split('/');
  for(const part of parts.slice(0,-1)){directory=path.join(directory,part);const st=await fs.lstat(directory);if(!st.isDirectory()||st.isSymbolicLink()||await fs.realpath(directory)!==directory)throw Error('MEDIA_DIRECTORY_INVALID');}
  const file=path.join(directory,parts.at(-1)),before=await fs.lstat(file);if(!before.isFile()||before.isSymbolicLink())throw Error('MEDIA_FILE_INVALID');
- const handle=await fs.open(file,constants.O_RDONLY|(constants.O_NOFOLLOW||0));
+ const handle=await fs.open(file,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0));
  try {
   const st=await handle.stat();
-  if(!st.isFile()||st.size!==size)throw Error('MEDIA_INTEGRITY_MISMATCH');
+  if(!st.isFile()||st.size!==size||st.dev!==before.dev||st.ino!==before.ino)throw Error('MEDIA_INTEGRITY_MISMATCH');
   const digest=createHash('sha256');
-  for await(const chunk of handle.createReadStream({autoClose:false}))digest.update(chunk);
-  if(digest.digest('hex')!==expectedHash)throw Error('MEDIA_INTEGRITY_MISMATCH');
- }finally{await handle.close();}
-}
-// Explicit reconciliation operation. The startup audit never invokes this writer.
-async function localizeCopiedMedia(pool,{target=disk}={}){
- const result={state:'verified',converted:0,failedChecks:0,message:'Các tham chiếu tệp đã dùng thư mục cục bộ.'};
- if(!target.configured())return {...result,state:'not-configured',message:'Chưa cấu hình thư mục tệp cục bộ.'};
- for(const table of TABLES){
-  let cursor='00000000-0000-0000-0000-000000000000';
-  for(;;){
-   const rows=(await pool.query('SELECT id,content FROM '+table+' WHERE id>$1 AND '+oldWhere+' ORDER BY id LIMIT 20',[cursor])).rows;
-   if(!rows.length)break;
-   for(const row of rows){cursor=row.id;const original=Buffer.from(row.content);
-    try{
-     const m=media.metadata(original),key=m?m.key:original.subarray(12).toString('utf8');checkKey(key);
-     const manifest=(await pool.query('SELECT target_key,byte_size,sha256 FROM media_filesystem_objects WHERE source_key=$1',[key])).rows[0];
-     const destination=manifest?.target_key||key;checkKey(destination);
-     const bytes=await target.readAsset(destination),expected=m||(manifest?{size:Number(manifest.byte_size),sha256:manifest.sha256}:null);
-     if(!expected||bytes.length!==expected.size||sha(bytes)!==expected.sha256)throw Error('MEDIA_LOCAL_INTEGRITY');
-     if(manifest&&(Number(manifest.byte_size)!==bytes.length||manifest.sha256!==sha(bytes)))throw Error('MEDIA_LOCAL_INTEGRITY');
-     const replacement=media.pointer(destination,bytes);
-     const converted=await withTransaction(pool,async client=>{
-      const current=(await client.query('SELECT content FROM '+table+' WHERE id=$1 FOR UPDATE',[row.id])).rows[0];
-      if(!current?.content||!Buffer.from(current.content).equals(original))return false;
-      await client.query('INSERT INTO media_filesystem_reference_backups(table_name,row_id,previous_content,replacement_content) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',[table,row.id,original,replacement]);
-      await client.query('UPDATE '+table+' SET content=$2 WHERE id=$1',[row.id,replacement]);return true;
-     });
-     if(converted)result.converted++;
-    }catch{result.failedChecks++;}
-   }
+  let count=0;
+  for await(const chunk of handle.createReadStream({autoClose:false})){
+   count+=chunk.length;
+   if(count>size)throw Error('MEDIA_INTEGRITY_MISMATCH');
+   digest.update(chunk);
   }
- }
- if(result.failedChecks){result.state='needs_review';result.message='Một số tệp cũ chưa xác minh được bản sao cục bộ; giữ nguyên tham chiếu để đối chiếu.';}
- return result;
+  const after=await fs.lstat(file);
+  if(count!==size||after.dev!==st.dev||after.ino!==st.ino||after.size!==size||
+     after.mtimeMs!==st.mtimeMs||after.ctimeMs!==st.ctimeMs||digest.digest('hex')!==expectedHash)throw Error('MEDIA_INTEGRITY_MISMATCH');
+ }finally{await handle.close();}
 }
 async function auditMediaStorage(pool,{target=disk,probeStatus}={}){
  const result={state:'verified',manifestFiles:0,filesystemReferences:0,protectedReferences:0,legacyReferences:0,inlineRecords:0,failedChecks:0,checkedAt:new Date().toISOString(),tables:{},protectedTables:{}};
@@ -101,4 +75,4 @@ async function runLocalMediaAudit(pool,{target=disk}={}){
   throw error;
  }
 }
-module.exports={TABLES,localizeCopiedMedia,auditMediaStorage,runLocalMediaAudit,auditStatus};
+module.exports={TABLES,verifyFile,auditMediaStorage,runLocalMediaAudit,auditStatus};

@@ -68,3 +68,28 @@ For each drill, record the RC/artifact identity, source data cutoff, archive/has
 5. Measured data loss window and complete recovery duration compared with the separately approved DB/media/config/offsite RPO and operation-specific RTO targets.
 
 Retain PASS/FAIL/BLOCKED/NOT_RUN evidence and reviewer/owner sign-off. A checksum-only cron pass or synthetic fixture is not approval of full disaster recovery readiness.
+
+
+## Local media reference reconciliation
+
+Readiness reports whether the service can start and reach its media volume. Use the local reference audit to check completeness separately. On startup and after a successful retry probe, the reference audit is read-only. The separate storage probe creates and removes its own test file.
+
+1. Select the intended database and persistent media volume. Back them up together, including the mapping and reference-backup tables. Pause media edits, copy jobs and volume changes while reconciling.
+2. Set the intended DATABASE_URL and MEDIA_ROOT in the process environment. Use a database role with SELECT access to the media, manifest and backup tables for the dry-run. The media directory needs read access and its existing GAERU volume sentinel. The tool does not create the sentinel.
+3. Run the dry-run and review both fingerprints and the counts for mapped keys, same keys, missing or corrupt data, ambiguous mappings and conflicting backups.
+
+   ~~~sh
+   npm run media:reconcile
+   ~~~
+
+4. After approving the target and results, use a role with the additional INSERT privilege on media_filesystem_reference_backups and UPDATE privilege on the reconciled content columns. PostgreSQL also requires UPDATE on at least one column of each relation used in SELECT FOR SHARE. Grant that privilege on media_filesystem_objects.verified_at and media_filesystem_reference_backups.migrated_at for those locks. Apply with the database and volume fingerprints returned by the dry-run.
+
+   ~~~sh
+   npm run media:reconcile -- --apply --expect-database "$DATABASE_FINGERPRINT" --expect-volume "$VOLUME_FINGERPRINT"
+   ~~~
+
+   The command rechecks the target, allows one apply at a time per database, and backs up and updates each reference in the same transaction. It preserves MIME, logical size and compression metadata. Mappings across storage scopes, invalid or changed evidence, and conflicting backups are left for review. Chat originals use the backup label shopping_chat_files.original_content so both references can be backed up independently.
+
+5. Review the post-apply audit, rerun the dry-run and check representative public images, private attachments with an authorized session, and video ranges. Exit 0 means the requested checks completed without review findings. Exit 2 indicates unresolved findings. Exit 1 indicates failure, including a busy operation or a target mismatch. An error after earlier per-row commits can leave partial progress. Rerun the dry-run to determine what remains and keep the saved backups.
+
+Preserve ambiguous or corrupt references and backups while investigating. For targeted rollback, verify that the current pointer still equals its saved replacement and that the old bytes are available before restoring the previous pointer.

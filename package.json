@@ -13,6 +13,7 @@
     "dev:local": "node src/local-server.js",
     "owner:setup": "node src/setup-owner.js",
     "db:migrate": "node src/migrate.js",
+    "media:reconcile": "node scripts/reconcile-local-media.js",
     "db:seed": "node src/seed.js",
     "admin:hash-password": "node src/hash-password.js",
     "test": "node --test test/*.test.js test/*.test.cjs",
