@@ -535,7 +535,11 @@ async function reconcilePrepaidOrder(poolOrClient,{provider,orderNumber,amountVn
    orderStatus:nextOrderStatus
   };
  };
- return typeof poolOrClient.connect==='function'?withTransaction(poolOrClient,run):run(poolOrClient);
+ // A checked-out pg Client also has connect(). Keep the caller's transaction and locks.
+ if(poolOrClient.__inTransaction === true || typeof poolOrClient.connect !== 'function'){
+  return run(poolOrClient);
+ }
+ return withTransaction(poolOrClient,run);
 }
 
 async function assertPaymentConfigurationChange(client,id,before,after){

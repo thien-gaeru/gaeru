@@ -27,7 +27,16 @@ test('MoMo recovery with PostgreSQL, signed HTTP IPN and real accounting', { tim
   }
   const pool = {
     async query(sql, values) { const release = await lock(); try { return await rawQuery(sql, values); } finally { release(); } },
-    async connect() { const release = await lock(); connections++; return { query: rawQuery, release() { connections--; release(); } }; }
+    async connect() {
+      const release = await lock();
+      connections++;
+      return {
+        query: rawQuery,
+        // node-postgres exposes connect() even after checkout from a pool.
+        async connect() { assert.fail('Reconciliation must not reconnect a checked-out client'); },
+        release() { connections--; release(); }
+      };
+    }
   };
   await migrateDatabase(pool);
   await writeRecord(pool, config, 'payment_momo', settings, 0, owner);
