@@ -2,3 +2,4 @@
 @media(max-width:700px){.guides-page{padding:24px 20px 56px}.guide-breadcrumb{margin-bottom:28px}.guides-hero{padding:16px 0 40px}.guides-grid{grid-template-columns:minmax(0,1fr);gap:18px}.guide-card{padding:24px}.guide-card img{height:220px}.guide-hero{grid-template-columns:minmax(0,1fr);gap:12px}.guide-hero img{height:240px}.guide-layout{grid-template-columns:minmax(0,1fr);gap:20px}.guide-toc{position:static;background:#f5f5f7;border-radius:20px;padding:24px}.guide-help{padding:24px}.guide-article h2{font-size:26px}}
 
 .guide-help-actions{display:flex;align-items:center;flex-wrap:wrap;gap:14px 20px;margin-top:24px}.guide-help-actions .button{flex:none}.guide-help-actions .text-link{font-size:15px}
+.guide-android-usb{margin-top:40px;scroll-margin-top:84px}.guide-android-usb li+li{margin-top:8px}

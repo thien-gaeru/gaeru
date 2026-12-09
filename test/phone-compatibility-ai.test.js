@@ -203,6 +203,33 @@ test('GAERU AI distinguishes iOS 18+ manual external mic selection from iOS unde
   assert.ok(iosThreadBound.answer.includes('iOS dưới 18'));
 });
 
+test('GAERU AI distinguishes Galaxy A/M field reports, peripheral USB and ADB setup', async () => {
+  const questions = [
+    'Danh sách điện thoại Samsung dòng A và M nào cần mở gỡ lỗi USB để nhận thiết bị ngoại vi?',
+    'Samsung A55 không nhận micro USB GAERU K9, mở gỡ lỗi USB và tắt chặn kết nối USB mới nhận?',
+    'M35 USB debugging cho đầu thu GAERU M3 có cần không?',
+    'Galaxy M55 tắt chặn kết nối USB khi bị khóa để dùng mic gắn ngoài?'
+  ];
+  for (const question of questions) {
+    const result = await generateGaeruAiResponse({ question, catalog: CATALOG });
+    assert.equal(result.handoff, false);
+    assert.match(result.answer, /Gỡ lỗi USB dùng.*ADB/);
+    assert.match(result.answer, /mở khóa màn hình/);
+    assert.match(result.answer, /bật lại chặn kết nối USB/);
+    assert.match(result.answer, /\/huong-dan#android-usb/);
+    assert.doesNotMatch(result.answer, /7 lần|Trung tâm điều khiển|Tổng hợp chuẩn chân cắm/);
+  }
+
+  const adb = await generateGaeruAiResponse({
+    question: 'Samsung Galaxy M35 bật USB debugging để dùng ADB với máy tính thế nào?',
+    catalog: CATALOG
+  });
+  assert.equal(adb.handoff, false);
+  assert.match(adb.answer, /Số hiệu bản tạo.*7 lần/);
+  assert.match(adb.answer, /máy tính bạn tin cậy/);
+  assert.match(adb.answer, /Tắt Gỡ lỗi USB sau khi/);
+});
+
 test('Self-learning filter rejects poisoned greeting/fallback catch-all entries from hijacking device & OTG queries', async () => {
   const { invalidateCache } = require('../src/ai-self-learning');
   invalidateCache();

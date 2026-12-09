@@ -28,6 +28,12 @@ const {
   buildIosMicSelectionGuide
 } = require('./device-guides');
 const { buildAudioSymptomAnswer } = require('./audio-troubleshooting');
+const { androidUsb } = require('./android-usb-guidance');
+
+const USB_DEBUGGING_TERMS = Object.freeze([
+  'go loi usb', 'nha phat trien', 'developer options', 'dinh tuyen am thanh usb',
+  'usb audio routing', 'chan ket noi usb', 'adb', 'android studio', 'android debug bridge'
+]);
 
 const PORT_TYPES = EXT_PORT_TYPES;
 
@@ -82,8 +88,8 @@ const BRAND_PROFILES = Object.freeze([
       'j7 prime', 'j7 pro', 'galaxy j7', 'galaxy j5', 'galaxy j4', 'galaxy j6', 'galaxy a10', 'a10s', 'a2 core', 'galaxy a02', 'a03 core'
     ],
     latestSummary: 'Galaxy S25 / S26 series, Z Fold 7 / Z Flip 7, Galaxy A56 / A36 / A26 / A16–A17',
-    portNote: 'Tất cả dòng Galaxy hiện đại từ S8, A/M series (từ 2020–2026) đến Z Fold 7 / Flip 7 đều dùng cổng **USB Type-C** (chỉ các dòng cũ như J7 Prime, J7 Pro, A10s, A03 Core dùng **Micro-USB**).',
-    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
+    portNote: 'Nhiều mẫu Galaxy dùng **USB Type-C**, như A15 5G, A55 5G, M15 5G Prime, M35 5G và M55 5G. Một số mẫu cũ như J7 Prime, A10s và A03 Core dùng **Micro-USB**. Đối chiếu cổng trên đúng mã máy.',
+    osTip: `${androidUsb.debugging} ${androidUsb.microphone}`
   },
   {
     id: 'oppo',
@@ -514,7 +520,8 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
     'danh sach dien thoai', 'nhung dong may nao', 'dien thoai nao dung', 'hang dien thoai nao',
     'tat ca thiet bi', 'nhung thiet bi nao', 'cac thiet bi ho tro'
   ]);
-  if (asksDirectory) {
+  const asksUsbDebugging = hasAnyBoundaryTerm(qNorm, USB_DEBUGGING_TERMS);
+  if (asksDirectory && !asksUsbDebugging) {
     return buildPhoneDirectorySummary();
   }
 
@@ -528,10 +535,6 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
     ...tabletPc.manualOtgBrands
   ]));
 
-  const asksUsbDebugging = hasAnyBoundaryTerm(qNorm, [
-    'go loi usb', 'bat go loi usb', 'mo go loi usb', 'nha phat trien',
-    'tuy chon nha phat trien', 'developer options', 'dinh tuyen am thanh usb', 'disable usb audio routing'
-  ]);
   const asksOtgTopic = hasAnyBoundaryTerm(qNorm, [
     'otg', 'bat otg', 'mo otg', 'ket noi otg',
     'khong nhan', 'chua nhan', 'chua sang', 'den khong sang', 'mat tieng', 'khong co tieng'
@@ -552,12 +555,19 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
   const isPureOtgGuide = asksOtgTopic && hasAnyBoundaryTerm(qNorm, ['otg', 'bat otg', 'mo otg', 'cach bat', 'huong dan']) && !hasAnyBoundaryTerm(qNorm, ['chan cam', 'chan gi', 'mua ban nao']);
   const isPureIosGuide = asksIosMicSelection && !hasAnyBoundaryTerm(qNorm, ['chan cam', 'chan gi', 'mua ban nao']) && brandMatches.length === 0 && !tabletPc.matched;
 
-  if (appleInfo.matched && !isPureIosGuide && !isPureUsbDebugGuide) {
+  if (isPureUsbDebugGuide) {
+    const usbGuide = buildUsbDebuggingGuide(qNorm, matchedBrandIds);
+    return asksOtgTopic && hasAnyBoundaryTerm(qNorm, ['otg']) && matchedBrandIds.some(id => id !== 'samsung')
+      ? `${usbGuide}\n\n${buildOtgGuide(qNorm, matchedBrandIds)}`
+      : usbGuide;
+  }
+
+  if (appleInfo.matched && !isPureIosGuide) {
     appleInfo.ports.forEach(p => portsFound.add(p));
     sections.push(...appleInfo.lines);
   }
 
-  if (brandMatches.length > 0 && !isPureUsbDebugGuide && !isPureOtgGuide) {
+  if (brandMatches.length > 0 && !isPureOtgGuide) {
     for (const m of brandMatches) {
       portsFound.add(m.detectedPort);
       if (m.detectedPort === PORT_TYPES.MICRO_USB) {
@@ -571,7 +581,7 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
     }
   }
 
-  if (tabletPc.matched && !isPureUsbDebugGuide && !isPureOtgGuide) {
+  if (tabletPc.matched && !isPureOtgGuide) {
     tabletPc.ports.forEach(p => portsFound.add(p));
     sections.push(...tabletPc.lines);
   }
@@ -579,7 +589,7 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
   // Trường hợp Android chung chưa nêu hãng cụ thể
   const asksGenericAndroid = hasAnyBoundaryTerm(qNorm, ['android', 'micro usb']) ||
     (asksOtgTopic && brandMatches.length === 0 && !appleInfo.matched && !tabletPc.matched);
-  if (brandMatches.length === 0 && asksGenericAndroid && !isPureOtgGuide && !isPureUsbDebugGuide) {
+  if (brandMatches.length === 0 && asksGenericAndroid && !isPureOtgGuide) {
     if (hasAnyBoundaryTerm(qNorm, ['micro usb'])) {
       portsFound.add(PORT_TYPES.MICRO_USB);
       sections.push('- Điện thoại / tablet Android đời cũ cổng **Micro-USB** (Samsung J7, OPPO A3s/A12, Redmi 9A/9C, vivo Y11/Y12…): chọn phân loại **Type C + chuyển Micro USB** trên **GAERU K9** và **GAERU M3**.');
@@ -595,7 +605,7 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
   }
 
   // Chèn hướng dẫn chuyên sâu iOS 18+ vs iOS dưới 18 nếu câu hỏi liên quan
-  if (asksIosMicSelection) {
+  if (asksIosMicSelection && (appleInfo.matched || (!asksUsbDebugging && brandMatches.length === 0 && !asksGenericAndroid))) {
     sections.push(buildIosMicSelectionGuide(qNorm));
   }
 
@@ -608,9 +618,10 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
 
   // Giải thích không cần USB debugging, hoặc nhắc kiểm tra cổng/quyền micro khi chưa nhận
   if (asksUsbDebugging) {
-    sections.push(buildUsbDebuggingGuide(qNorm, brandMatches.map(m => m.profile.id)));
+    sections.push(buildUsbDebuggingGuide(qNorm, matchedBrandIds));
   } else if (asksOtgTopic && !appleInfo.matched && (brandMatches.length > 0 || asksGenericAndroid)) {
-    sections.push('- **Nếu Android vẫn chưa nhận mic:** Kiểm tra cổng cắm, quyền micro và nguồn micro ngoài của ứng dụng. Không cần bật Gỡ lỗi USB để dùng micro thông thường. Liên hệ **082 919 1080** kèm mẫu máy, hệ điều hành và ứng dụng để kiểm tra cụ thể.');
+    if (matchedBrandIds.includes('samsung') && !shouldIncludeFullOtg) sections.push(`- ${androidUsb.samsung}`);
+    sections.push(`- ${androidUsb.connection} ${androidUsb.debugging} ${androidUsb.support} [Xem hướng dẫn](${androidUsb.path}).`);
   }
 
   // Cảnh báo nếu khách nhắc tới cổng 3.5mm trên điện thoại / laptop
@@ -665,7 +676,7 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
   }
 
   // Gợi ý đúng phân loại chân cắm GAERU nếu người hỏi đang chọn mua cho thiết bị
-  if (portsFound.size > 0 && sections.length > 0 && !isPureOtgGuide && !isPureUsbDebugGuide && !isPureIosGuide) {
+  if (portsFound.size > 0 && sections.length > 0 && !isPureOtgGuide && !isPureIosGuide) {
     const rec = recommendVariantForPorts(portsFound, matchedProdKey);
     if (rec && !sections.some(s => s.includes('Gợi ý chọn phân loại'))) {
       sections.push(`- ${rec}`);
@@ -685,6 +696,7 @@ module.exports = {
   TABLET_PROFILES,
   WINDOWS_LAPTOP_BRANDS,
   DESKTOP_PC_TRIGGERS,
+  USB_DEBUGGING_TERMS,
   detectAppleDeviceInfo,
   detectAndroidBrandMatches,
   detectTabletLaptopPcInfo,

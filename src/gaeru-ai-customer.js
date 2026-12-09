@@ -43,8 +43,10 @@ const {
   WINDOWS_LAPTOP_BRANDS,
   DESKTOP_PC_TRIGGERS,
   inferDevicePortsFromText,
-  buildComprehensiveCompatibilityAnswer
+  buildComprehensiveCompatibilityAnswer,
+  USB_DEBUGGING_TERMS
 } = require('./lib/phone-compatibility');
+const { androidUsb } = require('./lib/android-usb-guidance');
 
 function formatVnd(num) {
   return new Intl.NumberFormat('vi-VN').format(Math.round(num || 0)) + ' ₫';
@@ -567,7 +569,7 @@ const DEVICE_COMPAT_TERMS = Object.freeze(Array.from(new Set([
   'tuong thich', 'dung duoc', 'cam duoc', 'ket noi', 'cong cam', 'chan cam', 'chan sac', 'cong sac',
   'iphone', 'ipad', 'macbook', 'mb pro', 'mb air', 'mac air', 'mac pro', 'ios', 'apple', 'android',
   'otg', 'bat otg', 'mo otg', 'ket noi otg',
-  'go loi usb', 'bat go loi usb', 'mo go loi usb', 'nha phat trien', 'tuy chon nha phat trien', 'developer options', 'dinh tuyen am thanh usb', 'disable usb audio routing',
+  ...USB_DEBUGGING_TERMS,
   'ios 18', 'ios 19', 'ios 26', 'ios 17', 'ios 16', 'ios 15', 'ios 14', 'ios moi', 'ios duoi 18', 'ios cu',
   'mic ngoai', 'mic gan ngoai', 'micro ngoai', 'micro gan ngoai', 'chon mic', 'dau vao am thanh', 'trung tam dieu khien', 'mic may', 'mic iphone',
   'type c', 'lightning', 'micro usb', 'usb a', 'chuyen usb', 'usb thuong',
@@ -637,10 +639,9 @@ function buildProductGuideAnswer({ slug, displayName, space }) {
     const stepLines = guide.steps.slice(0, 5).map(([title, text], idx) => `${idx + 1}. **${title}:** ${text}`);
     const androidNote = ['gaeru-k9', 'gaeru-m3', 'gaeru-g1-ultra'].includes(slug)
       ? '\n**Lưu ý sử dụng quan trọng trên điện thoại Android:**\n' +
-        '- **Kiểm tra thiết bị:** Chọn đúng đầu thu và kiểm tra hỗ trợ USB audio. Chỉ bật **OTG** nếu nhà sản xuất hướng dẫn cho đúng mẫu máy.\n' +
-        '- **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Nếu chưa nhận mic, kiểm tra cổng cắm, quyền micro và nguồn âm thanh trong ứng dụng.\n' +
-        '- **Kiểm tra ứng dụng:** Chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc mẫu máy, hệ điều hành và phiên bản ứng dụng.\n' +
-        '- **Cần hướng dẫn trực tiếp:** Chưa rõ bước nào hãy gọi ngay **082 919 1080** để shop hướng dẫn trực tiếp nhé!'
+        `- ${androidUsb.debugging} ${androidUsb.connection}\n` +
+        `- ${androidUsb.microphone}\n` +
+        `- [Kiểm tra Galaxy A/M và Android](${androidUsb.path}). ${androidUsb.support}`
       : '';
     return `**Hướng dẫn sử dụng nhanh ${displayName}:**\n${stepLines.join('\n')}${androidNote}\n- 📖 [Xem đầy đủ hướng dẫn & xử lý lỗi ${displayName}](${guideLink})`;
   }
@@ -1805,7 +1806,7 @@ async function generateGaeruAiResponse({ pool, config = null, thread, question, 
 
   // So sánh chéo các dòng sản phẩm GAERU (không nhầm so sánh hệ điều hành / iOS / cổng kết nối thành so sánh sản phẩm)
   const isDeviceOrOsComparison = hasAnyBoundaryTerm(space, [
-    'ios', 'otg', 'go loi usb', 'nha phat trien', 'mic ngoai', 'mic gan ngoai',
+    'ios', 'otg', ...USB_DEBUGGING_TERMS, 'mic ngoai', 'mic gan ngoai',
     'dau vao am thanh', 'trung tam dieu khien', 'type c', 'lightning', 'micro usb', 'usb a'
   ]) && mentioned.items.length < 2;
   const wantsCompare = !isInternalK9VariantCompare && !isInternalP01VariantCompare && !isDeviceOrOsComparison && (

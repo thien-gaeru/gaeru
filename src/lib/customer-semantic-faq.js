@@ -12,6 +12,7 @@
 const { embedText, isGpuAiEnabled } = require('./gpu-ai-client');
 const { ensureEmbeddings, rankByCosine } = require('./embedding-store');
 const { tokenizeMeaningful } = require('./ai-nlu');
+const { androidUsb } = require('./android-usb-guidance');
 
 const CUSTOMER_SEMANTIC_FAQS = Object.freeze([
   {
@@ -33,12 +34,11 @@ const CUSTOMER_SEMANTIC_FAQS = Object.freeze([
   },
   {
     key: 'faq_android_otg_usb_debug',
-    text: 'Kiểm tra OTG USB audio Android OPPO vivo Realme Redmi Samsung không nhận micro gỡ lỗi USB quyền micro ứng dụng',
+    text: 'Kiểm tra OTG USB audio Android OPPO vivo Realme Redmi Samsung Galaxy A Galaxy M không nhận micro gỡ lỗi USB chặn kết nối USB khi bị khóa One UI quyền micro ứng dụng',
     answer:
-      '**Kiểm tra micro USB trên Android:**\n' +
-      '- Chỉ bật **OTG** nếu nhà sản xuất hướng dẫn cho đúng mẫu máy.\n' +
-      '- **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Kiểm tra đúng đầu thu, cổng cắm, hỗ trợ USB audio và quyền micro.\n' +
-      '- Chọn nguồn micro ngoài nếu có, ghi thử và nghe lại trước khi sử dụng. Cần hỗ trợ trực tiếp gọi **082 919 1080**.'
+      `**Kiểm tra micro USB trên Android**\n- ${androidUsb.debugging}\n- ${androidUsb.connection}\n` +
+      `- ${androidUsb.samsung}\n- ${androidUsb.microphone}\n` +
+      `- [Xem hướng dẫn Galaxy A/M và Android](${androidUsb.path}). ${androidUsb.support}`
   },
   {
     key: 'faq_cod_inspect',

@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),{Router}=require('express'),{parseHTML}=require('linkedom');
 const {loadProducts}=require('./store-api'),{image}=require('../product-art'),{readHtmlTemplate,setSafeTitle,escapeHtml}=require('./clean-routes');
+const { androidUsb } = require('./lib/android-usb-guidance');
 const h=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const content={
  'gaeru-k9':{intro:'Chọn đúng đầu thu, kiểm tra từng micro và ghi thử trước buổi quay.',steps:[['Đối chiếu phiên bản','Kiểm tra đơn mua là bộ một hay hai micro; đối chiếu đầu thu Type-C, Lightning hoặc đầu chuyển với thiết bị. Không ép đầu cắm không phù hợp.'],['Chuẩn bị micro và đầu thu','Sạc theo tài liệu trong hộp (nguồn 5V/1A). Cắm đầu thu chắc chắn vào điện thoại; nếu dùng ốp dày, tháo ốp để đầu cắm vào hết khớp.'],['Bật và thử từng micro','Bật micro theo nút trên đúng phiên bản (đèn kết nối sáng đứng là đã ghép đôi; nhấp nháy chậm là đang chờ kết nối hoặc pin yếu). Không cần ghép Bluetooth. Bộ hai micro cần thử từng nguồn riêng.'],['Thiết lập Android & chọn app quay','Kẹp gần vùng ngực (cách miệng 10–15 cm), tránh cọ áo. Kiểm tra thiết bị hỗ trợ USB audio và đúng đầu thu. Nếu nhà sản xuất yêu cầu OTG, bật theo hướng dẫn của đúng mẫu máy. Cấp quyền micro cho ứng dụng, chọn micro ngoài nếu ứng dụng có tùy chọn, rồi ghi thử và nghe lại. Không cần bật Gỡ lỗi USB để dùng micro thông thường. Nếu chưa nhận mic, liên hệ GAERU kèm mẫu máy, phiên bản hệ điều hành và ứng dụng đang dùng.'],['Thu thử và nghe lại','Ghi thử một đoạn ngắn rồi rút đầu thu ra để nghe lại bằng loa điện thoại, kiểm tra giọng nói và mức lọc ồn trước khi quay chính thức. Cần hỗ trợ trực tiếp hãy gọi 082 919 1080.']],faq:[['Không có tiếng trong video hoặc máy vẫn dùng mic điện thoại?','Kiểm tra thiết bị hỗ trợ USB audio và đúng đầu thu. Nếu nhà sản xuất yêu cầu OTG, bật theo hướng dẫn của đúng mẫu máy. Cấp quyền micro cho ứng dụng, chọn micro ngoài nếu ứng dụng có tùy chọn, rồi ghi thử và nghe lại. Không cần bật Gỡ lỗi USB để dùng micro thông thường. Nếu chưa nhận mic, liên hệ GAERU kèm mẫu máy, phiên bản hệ điều hành và ứng dụng đang dùng. Hotline: 082 919 1080.'],['Bộ hai mic chỉ có tiếng một người?','Sạc và bật từng bộ phát, kiểm tra đèn báo sáng đứng trên từng micro với đầu thu rồi ghi thử từng mic riêng. Đối chiếu đúng phiên bản đã đặt.']]},
@@ -11,6 +12,31 @@ const content={
 };
 const fallback={intro:'Đối chiếu đúng phiên bản, phụ kiện và hướng dẫn đi kèm trước khi sử dụng.',steps:[['Kiểm tra bộ sản phẩm','Đối chiếu tên, phiên bản và phụ kiện trên đơn hàng.'],['Chuẩn bị thiết bị','Kiểm tra nguồn điện, đầu kết nối, cách lắp và khả năng tương thích theo tài liệu trong hộp.'],['Dùng thử trước','Thử thao tác trong điều kiện sử dụng thực tế. Liên hệ GAERU khi cần hướng dẫn riêng cho phiên bản.']],faq:[['Cần hướng dẫn cụ thể?','Gửi mã đơn, ảnh nhãn phiên bản và thiết bị đang kết nối cho GAERU để được đối chiếu.']]};
 const cleanAlt=p=>{const raw=String(p?.imageAlt||'').trim();return (!raw||/^(?:new|image|img|photo|untitled)$/i.test(raw))?(p?.name||'GAERU'):raw;};
+const usbMicrophoneGuides = new Set(['gaeru-k9', 'gaeru-m3', 'gaeru-g1-ultra']);
+
+function renderAndroidUsbGuide() {
+  const setup = [androidUsb.connection, androidUsb.microphone, androidUsb.otgExample, androidUsb.routing];
+  const samsungChecks = [androidUsb.samsungLockSetting, androidUsb.samsungDebugCheck, androidUsb.samsungCombinedCheck];
+  const listItems = items => items.map(item => `<li>${h(item)}</li>`).join('');
+  const sources = androidUsb.sources.map(([label, url]) => `<li><a href="${h(url)}">${h(label)}</a></li>`).join('');
+
+  return `<section id="android-usb" class="guide-android-usb discover-faq" aria-labelledby="android-usb-title">
+    <h2 id="android-usb-title">${h(androidUsb.title)}</h2>
+    <p>${h(androidUsb.debugging)}</p>
+    <details><summary>Kiểm tra Galaxy A và M</summary>
+      <p>${h(androidUsb.samsung)}</p>
+      <p>${h(androidUsb.models)}</p>
+      <p>${h(androidUsb.samsungReported)}</p>
+      <ol>${listItems(samsungChecks)}</ol>
+      <p>${h(androidUsb.samsungAutoBlocker)}</p>
+    </details>
+    <details><summary>Kiểm tra đầu thu, OTG và nguồn micro trên Android</summary>
+      <ol>${listItems(setup)}</ol>
+    </details>
+    <p>${h(androidUsb.support)}</p>
+    <details><summary>Tài liệu Android và nhà sản xuất</summary><ul>${sources}</ul></details>
+  </section>`;
+}
 function detail(p){const c=content[p.slug]||fallback;return '<nav class="guide-breadcrumb" aria-label="Đường dẫn"><a href="/ho-tro">Hỗ trợ</a><span aria-hidden="true">/</span><a href="/huong-dan">Hướng dẫn</a><span aria-hidden="true">/</span><span aria-current="page">'+h(p.name)+'</span></nav><header class="guide-hero"><div><p class="eyebrow">HƯỚNG DẪN SỬ DỤNG</p><h1>'+h(p.name)+'</h1><p>'+h(c.intro)+'</p><a class="text-link" href="/san-pham/'+h(p.slug)+'">Xem đúng phiên bản sản phẩm ›</a></div><img src="'+h(image(p))+'" alt="'+h(cleanAlt(p))+'" width="560" height="440"></header><div class="guide-layout"><nav class="guide-toc" aria-label="Trong bài viết"><a href="#setup">Thiết lập từng bước</a><a href="#troubleshooting">Vấn đề thường gặp</a><a href="#help">Nhận hỗ trợ</a></nav><article class="guide-article"><section id="setup"><h2>Thiết lập từng bước</h2><p class="guide-note">Đối chiếu tài liệu trong hộp của đúng phiên bản. Hình dạng nút, chỉ báo và phụ kiện có thể khác nhau; hướng dẫn dưới đây không thay thế thông số an toàn trên thiết bị.</p><ol class="guide-steps">'+c.steps.map(([title,text])=>'<li><h3>'+h(title)+'</h3><p>'+h(text)+'</p></li>').join('')+'</ol></section><section id="troubleshooting" class="discover-faq"><h2>Vấn đề thường gặp</h2>'+c.faq.map(([q,a])=>'<details><summary>'+h(q)+'</summary><p>'+h(a)+'</p></details>').join('')+'</section><section id="help" class="guide-help"><h2>GAERU đồng hành cùng bạn.</h2><p>Chuẩn bị mã đơn, tên phiên bản, ảnh đầu kết nối và mô tả điều bạn đã thử. Không gửi mật khẩu hoặc mã xác thực.</p><div class="guide-help-actions"><button type="button" class="button button-blue" data-product-chat="'+h(p.slug)+'">Chat ngay</button> <a class="text-link" href="/care#care-request">Gửi yêu cầu hỗ trợ ›</a></div></section></article></div>';}
 function createProductGuidePages(pool){const router=Router();router.get(['/guides.html','/product-support.html','/ho-tro/san-pham/:slug','/huong-dan/:slug',/^\/guide-([a-z0-9-]+)\.html$/],async(req,res,next)=>{try{
  const products=await loadProducts(pool),list=req.path==='/guides.html',slug=String(req.params.slug||req.query.id||(req.path.match(/^\/guide-([a-z0-9-]+)\.html$/)?.[1]?'gaeru-'+req.path.match(/^\/guide-([a-z0-9-]+)\.html$/)[1]:''));
@@ -21,6 +47,20 @@ function createProductGuidePages(pool){const router=Router();router.get(['/guide
  const main=doc.querySelector('main');main.className='guides-page';
  if(list){main.innerHTML='<header class="guides-hero"><p class="eyebrow">HƯỚNG DẪN SỬ DỤNG</p><h1>Bắt đầu đúng.<br>Sáng tạo dễ dàng.</h1><p>Chọn đúng sản phẩm và đối chiếu phiên bản trong hộp trước khi thao tác.</p></header><section><h2>Bạn đang sử dụng sản phẩm nào?</h2><div class="guides-grid">'+products.map(p=>'<a class="guide-card" href="/huong-dan/'+h(p.slug)+'"><img src="'+h(image(p))+'" alt="'+h(p.name)+'" width="400" height="320" loading="lazy"><p class="eyebrow">'+h(p.descriptor)+'</p><h3>'+h(p.name)+'</h3><p>'+h((content[p.slug]||fallback).intro)+'</p><span class="guide-link">Đọc hướng dẫn ›</span></a>').join('')+'</div></section>';}
  else {main.innerHTML=detail(p);setSafeTitle(doc,'Hướng dẫn '+p.name+' — Kết nối, sử dụng và xử lý lỗi | GAERU');const prodImg=String(image(p)||'');if(prodImg){let ogNode=doc.head.querySelector('meta[property="og:image"]');if(!ogNode){ogNode=doc.createElement('meta');ogNode.setAttribute('property','og:image');doc.head.append(ogNode);}ogNode.setAttribute('content',new URL(prodImg.startsWith('/')?prodImg:'/'+prodImg,'https://gaeru.com').href);}}
+ if (list || usbMicrophoneGuides.has(p.slug)) {
+   const location = list ? main : doc.getElementById('troubleshooting');
+   location.insertAdjacentHTML(list ? 'beforeend' : 'afterend', renderAndroidUsbGuide());
+   const link = doc.createElement('a');
+   link.href = '#android-usb';
+   link.textContent = 'USB và micro ngoài trên Android';
+   if (list) {
+     link.className = 'text-link';
+     main.querySelector('.guides-hero').append(link);
+   } else {
+     const toc = main.querySelector('.guide-toc');
+     toc.insertBefore(link, toc.querySelector('[href="#help"]'));
+   }
+ }
  const canonical=doc.createElement('link');canonical.rel='canonical';canonical.href='https://gaeru.com'+(list?'/huong-dan':'/huong-dan/'+encodeURIComponent(p.slug));doc.head.append(canonical);
  const description=doc.querySelector('meta[name=description]');if(description)description.content=escapeHtml(list?'Hướng dẫn các sản phẩm GAERU đang bán: '+products.map(p=>p.name).join(', '):(content[p.slug]||fallback).intro);
  res.set('Cache-Control','no-cache').type('html').send('<!doctype html>'+doc.documentElement.outerHTML);

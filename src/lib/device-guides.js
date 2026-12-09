@@ -11,6 +11,7 @@
  */
 
 const { hasAnyBoundaryTerm, hasBoundaryTerm } = require('./ai-nlu');
+const { androidUsb } = require('./android-usb-guidance');
 
 const EXT_PORT_TYPES = Object.freeze({
   TYPE_C: 'type-c',
@@ -250,9 +251,13 @@ function detectTabletLaptopPcInfo(space, { hasPhoneMatch = false } = {}) {
 }
 
 const OTG_BRAND_STEPS = Object.freeze({
+  samsung: {
+    title: 'Samsung Galaxy A/M',
+    step: androidUsb.samsung
+  },
   oppo: {
     title: 'OPPO / OPPO Pad (ColorOS)',
-    step: '**Cài đặt (Settings) → Cài đặt hệ thống / Cài đặt bổ sung (System / Additional settings) → bật Kết nối OTG (OTG connection)** (hoặc gõ `OTG` vào thanh tìm kiếm đầu trang Cài đặt). *Lưu ý: Tự tắt sau 10 phút nếu rút đầu thu.*'
+    step: 'Tìm **Kết nối OTG** trong Cài đặt nếu mẫu máy có công tắc. OPPO ghi mục này ở **Trợ năng và tiện ích** trên ColorOS 15 trở lên và **Cài đặt bổ sung** trên ColorOS 13–14. Có thể tự tắt sau 10 phút không sử dụng.'
   },
   realme: {
     title: 'Realme (Realme UI)',
@@ -293,7 +298,7 @@ function buildOtgGuide(space, matchedBrandIds = []) {
     for (const id of targetedIds) {
       out.push(`- **${OTG_BRAND_STEPS[id].title}:** ${OTG_BRAND_STEPS[id].step}`);
     }
-    out.push('- **Kiểm tra ứng dụng:** Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng. Cần hỗ trợ gọi **082 919 1080**.');
+    out.push(`- ${androidUsb.debugging}`, `- ${androidUsb.microphone}`, `- ${androidUsb.support}`);
     return out.join('\n');
   }
 
@@ -305,19 +310,42 @@ function buildOtgGuide(space, matchedBrandIds = []) {
     `- **${OTG_BRAND_STEPS.oneplus.title}:** ${OTG_BRAND_STEPS.oneplus.step}`,
     `- **${OTG_BRAND_STEPS.vivo.title}:** ${OTG_BRAND_STEPS.vivo.step}`,
     `- **${OTG_BRAND_STEPS.tecno.title} / Infinix:** ${OTG_BRAND_STEPS.tecno.step}`,
-    '- **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Nếu máy không có mục OTG, kiểm tra tài liệu thiết bị thay vì mở cài đặt nhà phát triển.',
+    `- ${androidUsb.debugging}`,
     '- **Kiểm tra ứng dụng:** Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng. Cần hỗ trợ gọi **082 919 1080**.'
   ].join('\n');
 }
 
-/** Keep the existing entry point while correcting the old USB-debugging advice. */
-function buildUsbDebuggingGuide(_space, _matchedBrandIds = []) {
+function buildUsbDebuggingGuide(space, matchedBrandIds = []) {
+  const samsung = matchedBrandIds.includes('samsung');
+  const asksForAdb = hasAnyBoundaryTerm(space, ['adb', 'android studio', 'android debug bridge']);
+  const asksAboutPeripheral = hasAnyBoundaryTerm(space, [
+    'mic', 'micro', 'dau thu', 'otg', 'thiet bi ngoai vi', 'phu kien', 'usb audio', 'tai nghe', 'ban phim', 'chuot'
+  ]);
+
+  if (asksForAdb && !asksAboutPeripheral) {
+    const buildNumberPath = samsung
+      ? '**Cài đặt → Thông tin điện thoại → Thông tin phần mềm → Số hiệu bản tạo**'
+      : 'mục **Số hiệu bản tạo** trong phần thông tin thiết bị (đường dẫn tùy mẫu máy)';
+    return [
+      '**Gỡ lỗi USB khi dùng ADB với máy tính**',
+      `1. Mở ${buildNumberPath} và chạm 7 lần để hiện Tùy chọn nhà phát triển.`,
+      '2. Mở **Tùy chọn nhà phát triển → Gỡ lỗi USB**. Sau khi cắm cáp dữ liệu, chỉ xác nhận yêu cầu gỡ lỗi trên máy tính bạn tin cậy.',
+      '3. Tắt Gỡ lỗi USB sau khi chẩn đoán xong.',
+      `- ${androidUsb.debugging}`,
+      '- [Tài liệu Android Debug Bridge](https://developer.android.com/tools/adb)'
+    ].join('\n');
+  }
+
+  const general = matchedBrandIds.length === 0;
   return [
-    '**Kiểm tra micro USB trên Android:**',
-    '- **Không cần bật Gỡ lỗi USB** để dùng micro thông thường; không mở Tùy chọn nhà phát triển chỉ để kết nối micro.',
-    '- Kiểm tra đúng đầu thu, cổng cắm và hỗ trợ USB audio của mẫu máy. Chỉ bật OTG nếu nhà sản xuất hướng dẫn cho đúng mẫu máy.',
-    '- Cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng.',
-    '- Nếu vẫn chưa nhận, gửi mẫu máy, phiên bản hệ điều hành và ứng dụng cho GAERU qua **082 919 1080** để được kiểm tra cụ thể.'
+    '**Kiểm tra thiết bị USB trên Android**',
+    `- ${androidUsb.debugging}`,
+    ...(samsung || general ? [`- ${androidUsb.models}`, `- ${androidUsb.samsung}`] : []),
+    ...(samsung ? [`- ${androidUsb.samsungReported}`, `- ${androidUsb.samsungLockSetting} Hướng dẫn bên dưới có các bước thử riêng Gỡ lỗi USB và khôi phục cài đặt.`] : []),
+    `- ${androidUsb.connection}`,
+    `- ${androidUsb.microphone}`,
+    ...(hasAnyBoundaryTerm(space, ['dinh tuyen am thanh usb', 'usb audio routing']) ? [`- ${androidUsb.routing}`] : []),
+    `- ${androidUsb.support} [Xem hướng dẫn và tài liệu đối chiếu](${androidUsb.path}).`
   ].join('\n');
 }
 
