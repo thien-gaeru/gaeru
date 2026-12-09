@@ -85,7 +85,11 @@ test('STT 2: MISA e-Invoice: retryPendingInvoices scans pending completed orders
   const sweep = await retryPendingInvoices(pool, {}, { limit: 10 });
   assert.equal(sweep.success, true);
   assert.equal(sweep.pendingCount, 1);
-  assert.equal(sweep.retriedCount, 1);
+  assert.equal(sweep.retriedCount, 0);
+  assert.equal(sweep.skippedCount, 1);
+  assert.equal(sweep.issuedCount, 0);
+  assert.equal(sweep.failedCount, 0);
+  assert.equal(sweep.results[0].success, false);
   assert.equal(sweep.results[0].skipped, true);
   assert.equal(sweep.results[0].reason, 'misa_protocol_unverified');
 });
@@ -255,10 +259,11 @@ test('STT 2 (Nâng cao): MISA e-Invoice: Exponential Backoff (5p, 15p, 1h) và c
   const row3 = (await pool.query("SELECT attempts, status, last_error FROM misa_einvoice_retry_queue WHERE order_id = $1", [order.id])).rows[0];
   assert.equal(row3.attempts, 3);
   assert.equal(row3.status, 'failed');
-  assert.equal(row3.last_error, 'Mã số thuế không hợp lệ');
+  assert.equal(row3.last_error, 'MISA_INVOICE_RETRY_FAILED');
 
   // Sau lần 3: Phải bắn cảnh báo đỏ (level = 'error', target = 'business') trên thanh chuông quản trị
   const adminNoticesAfter = await notices(pool, { source: 'owner', permissions: ['orders.read', 'invoice.approve'] }, {});
+  assert.doesNotMatch(JSON.stringify(adminNoticesAfter), /Mã số thuế không hợp lệ|MISA_INVOICE_RETRY_FAILED/);
   const misaRedNotice = adminNoticesAfter.find(n => n.key.includes('misa-invoice-failed'));
   assert.ok(misaRedNotice, 'Phải có thông báo lỗi phát hành hóa đơn MISA trên thanh chuông quản trị');
   assert.equal(misaRedNotice.level, 'error');

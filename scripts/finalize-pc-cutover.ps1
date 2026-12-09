@@ -15,7 +15,24 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $LogsDir = Join-Path $RepoRoot "logs"
 $Mi6Host = "root@192.168.31.59"
 
+function Stop-GaeruPidFile {
+    param([string]$Name, [string]$Executable, [string]$CommandIdentity)
+    $pidPath = Join-Path $LogsDir $Name
+    if (-not (Test-Path -LiteralPath $pidPath -PathType Leaf)) { return }
+    $pidText = (Get-Content -LiteralPath $pidPath -Raw).Trim()
+    if ($pidText -notmatch '^\d{1,9}$') { return }
+    $candidate = Get-CimInstance Win32_Process -Filter "ProcessId=$pidText"
+    if ($candidate.Name -ieq $Executable -and
+        $candidate.CommandLine -and $candidate.CommandLine.IndexOf($CommandIdentity, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        Stop-Process -Id $candidate.ProcessId -Force
+    }
+}
+
 Write-Output "=== [1/6] Kiem tra Cloudflare Tunnel tren Xiaomi Mi 6 ==="
+$originRaw = & ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 $Mi6Host "curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:3000/readyz"
+if ($LASTEXITCODE -ne 0 -or -not $originRaw) { throw "Origin GAERU tren Mi 6 chua san sang." }
+$originHealth = $originRaw | ConvertFrom-Json -ErrorAction Stop
+if ($originHealth.isReady -ne $true -or $originHealth.db -ne 'ok') { throw "Ung dung hoac DB tren Mi 6 chua san sang." }
 if (-not $SkipMi6Check) {
     $readyRaw = & ssh -o BatchMode=yes -o ConnectTimeout=8 $Mi6Host "curl -sS http://127.0.0.1:20241/ready"
     if ($LASTEXITCODE -ne 0 -or -not $readyRaw) {
@@ -55,28 +72,8 @@ if (Test-Path -LiteralPath $envPath) {
         [System.IO.File]::WriteAllText($envPath, $envRaw, [System.Text.UTF8Encoding]::new($false))
     }
 }
-foreach ($pidFile in @("supervisor.pid", "cloudflared.pid")) {
-    $p = Join-Path $LogsDir $pidFile
-    if (Test-Path -LiteralPath $p) {
-        $pidVal = (Get-Content -LiteralPath $p -Raw).Trim()
-        if ($pidVal -match '^\d+$') {
-            Stop-Process -Id ([int]$pidVal) -Force -ErrorAction SilentlyContinue
-            Write-Output "Stopped $pidFile ($pidVal)"
-        }
-    }
-}
-
-Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object {
-    $_.CommandLine -like "*watchdog-supervisor.js*" -and $_.CommandLine -like "*gaeru*"
-} | ForEach-Object {
-    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-    Write-Output "Stopped watchdog-supervisor PID=$($_.ProcessId)"
-}
-
-Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" | Where-Object { -not $_.CommandLine -or $_.CommandLine -like "*gaeru*" -or $_.CommandLine -like "*tunnel*" } | ForEach-Object {
-    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-    Write-Output "Stopped cloudflared.exe PID=$($_.ProcessId)"
-}
+Stop-GaeruPidFile -Name 'supervisor.pid' -Executable 'node.exe' -CommandIdentity (Join-Path $PSScriptRoot 'watchdog-supervisor.js')
+Stop-GaeruPidFile -Name 'cloudflared.pid' -Executable 'cloudflared.exe' -CommandIdentity (Join-Path ([Environment]::GetFolderPath('UserProfile')) '.cloudflared\config.yml')
 
 Write-Output "Cho 6 giay de realtime-cluster-sync xa not hang doi ve Mi 6..."
 Start-Sleep -Seconds 6
@@ -97,27 +94,9 @@ $stopSignal = Join-Path $LogsDir "stop.signal"
 Set-Content -LiteralPath $stopSignal -Value "cutover $(Get-Date -Format o)" -Encoding UTF8
 Start-Sleep -Seconds 3
 
-foreach ($pidFile in @("cluster.pid", "server.pid", "cluster-sync.pid")) {
-    $p = Join-Path $LogsDir $pidFile
-    if (Test-Path -LiteralPath $p) {
-        $pidVal = (Get-Content -LiteralPath $p -Raw).Trim()
-        if ($pidVal -match '^\d+$') {
-            Stop-Process -Id ([int]$pidVal) -Force -ErrorAction SilentlyContinue
-        }
-    }
-}
-
-Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object {
-    $_.CommandLine -like "*$(Split-Path -Parent $PSScriptRoot)*" -and (
-        $_.CommandLine -like "*cluster-master.js*" -or
-        $_.CommandLine -like "*server.js*" -or
-        $_.CommandLine -like "*realtime-cluster-sync.js*" -or
-        $_.CommandLine -like "*watchdog-supervisor.js*"
-    )
-} | ForEach-Object {
-    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-    Write-Output "Stopped GAERU node PID=$($_.ProcessId)"
-}
+Stop-GaeruPidFile -Name 'cluster.pid' -Executable 'node.exe' -CommandIdentity (Join-Path $RepoRoot 'src\cluster-master.js')
+Stop-GaeruPidFile -Name 'server.pid' -Executable 'node.exe' -CommandIdentity (Join-Path $RepoRoot 'src\server.js')
+Stop-GaeruPidFile -Name 'cluster-sync.pid' -Executable 'node.exe' -CommandIdentity (Join-Path $RepoRoot 'src\realtime-cluster-sync.js')
 
 foreach ($f in @("supervisor.pid", "cloudflared.pid", "cluster.pid", "server.pid", "cluster-sync.pid", "stop.signal", "reload.signal")) {
     $fp = Join-Path $LogsDir $f

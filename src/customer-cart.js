@@ -10,7 +10,8 @@ const cartItemSchema = z.object({
 }).strict();
 
 const syncCartSchema = z.object({
-  items: z.array(cartItemSchema).max(100)
+  items: z.array(cartItemSchema).max(100),
+  revision: z.number().int().nonnegative().safe()
 }).strict();
 
 const mergeCartSchema = z.object({
@@ -137,21 +138,25 @@ function createCustomerCartRouter(pool) {
   router.get('/', async (req, res, next) => {
     try {
       const result = await pool.query(
-        `SELECT c.variant_id AS "variantId", c.quantity,
+        `SELECT owner.cart_revision AS revision, items.*
+         FROM customers owner LEFT JOIN LATERAL (
+         SELECT c.variant_id AS "variantId", c.quantity,
                 pv.stock_quantity AS "stockQuantity", pv.price_vnd AS "priceVnd",
                 pv.name AS "variantName", p.name AS "productName", p.slug AS "productSlug"
          FROM customer_cart_items c
          JOIN product_variants pv ON pv.id = c.variant_id
          JOIN products p ON p.id = pv.product_id
-         WHERE c.customer_id = $1 AND pv.active = true AND p.active = true AND p.deleted_at IS NULL
-         ORDER BY c.updated_at DESC`,
+         WHERE c.customer_id = owner.id AND pv.active = true AND p.active = true AND p.deleted_at IS NULL
+         ORDER BY c.updated_at DESC
+         ) items ON true WHERE owner.id=$1`,
         [req.customerId]
       );
       const promoted = await require('./product-promotions').applyPromotions(
         pool,
-        result.rows.map((r) => ({ ...r, id: r.variantId }))
+        result.rows.filter(r => r.variantId).map((r) => ({ ...r, id: r.variantId }))
       );
       res.json({
+        revision: Number(result.rows[0]?.revision ?? 0),
         items: promoted.map(r => ({
           variantId: r.variantId,
           quantity: r.quantity,
@@ -224,7 +229,8 @@ function createCustomerCartRouter(pool) {
     try {
       const items = parsed.data.items;
       const current = await withTransaction(pool, async client => {
-        await client.query('SELECT id FROM customers WHERE id=$1 FOR UPDATE', [req.customerId]);
+        const owner = (await client.query('SELECT cart_revision FROM customers WHERE id=$1 FOR UPDATE', [req.customerId])).rows[0];
+        if (!owner || Number(owner.cart_revision) !== parsed.data.revision) return null;
         await client.query('DELETE FROM customer_cart_items WHERE customer_id=$1', [req.customerId]);
         const mergedPut = new Map();
         for (const item of items) {
@@ -254,7 +260,8 @@ function createCustomerCartRouter(pool) {
         await client.query('UPDATE customers SET cart_revision = cart_revision + 1 WHERE id = $1', [req.customerId]);
         return snapshot;
       });
-      res.json({ message: 'Đã đồng bộ giỏ hàng.', items: current });
+      if (!current) return res.status(409).json({ error: 'Giỏ hàng đã thay đổi. Vui lòng tải lại trước khi lưu.' });
+      res.json({ message: 'Đã đồng bộ giỏ hàng.', items: current, revision: parsed.data.revision + 1 });
     } catch (e) {
       next(e);
     }
@@ -323,6 +330,10 @@ function createCustomerCartRouter(pool) {
 
   // POST /api/customer/cart/item: Thêm hoặc tăng số lượng sản phẩm
   router.post('/item', requireCsrf, async (req, res, next) => {
+    const operationId = req.get('Idempotency-Key');
+    if (!z.string().uuid().safeParse(operationId).success) {
+      return res.status(400).json({ error: 'Thiếu mã thao tác để thêm vào giỏ hàng.' });
+    }
     const parsed = cartItemSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Kiểm tra thông tin sản phẩm và số lượng.' });
@@ -342,6 +353,11 @@ function createCustomerCartRouter(pool) {
         if (!cust) {
           throw Object.assign(new Error('Tài khoản không còn hoạt động.'), { status: 401 });
         }
+        const claim = await client.query(
+          'INSERT INTO customer_cart_operations(operation_id,customer_id) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING operation_id',
+          [`cart-item:${req.customerId}:${operationId.toLowerCase()}`, req.customerId]
+        );
+        if (!claim.rows.length) return;
         const existing = (await client.query(
           'SELECT quantity FROM customer_cart_items WHERE customer_id=$1 AND variant_id=$2',
           [req.customerId, variantId]
@@ -374,6 +390,7 @@ function createCustomerCartRouter(pool) {
     }
     try {
       await withTransaction(pool, async client => {
+        await client.query('SELECT id FROM customers WHERE id=$1 FOR UPDATE', [req.customerId]);
         await client.query(
           'DELETE FROM customer_cart_items WHERE customer_id=$1 AND variant_id=$2',
           [req.customerId, req.params.variantId]
@@ -390,6 +407,7 @@ function createCustomerCartRouter(pool) {
   router.delete('/', requireCsrf, async (req, res, next) => {
     try {
       await withTransaction(pool, async client => {
+        await client.query('SELECT id FROM customers WHERE id=$1 FOR UPDATE', [req.customerId]);
         await client.query('DELETE FROM customer_cart_items WHERE customer_id=$1', [req.customerId]);
         await client.query('UPDATE customers SET cart_revision = cart_revision + 1 WHERE id = $1', [req.customerId]);
       });

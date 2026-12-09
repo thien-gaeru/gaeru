@@ -305,9 +305,14 @@ async function createGatewayPayment(provider, settings, options = {}) {
     if (data.return_code !== 1 || (data.sub_return_code !== undefined && (!Number.isInteger(data.sub_return_code) || data.sub_return_code < 0))) throw Object.assign(fail(provider, 'PAYMENT_PROVIDER_REJECTED', { ambiguous: data.sub_return_code === -68 }), { gatewayResultCode: data.return_code });
     if ((data.app_trans_id !== undefined && data.app_trans_id !== requestId) || (data.app_id !== undefined && Number(data.app_id) !== Number(settings.appId)) || (data.amount !== undefined && data.amount !== amount)) throw fail(provider, 'PAYMENT_RESPONSE_MISMATCH', { ambiguous: true });
   }
-  const validatedShortLink = provider === 'momo' && data.shortLink !== undefined
-    ? paymentUrl(provider, settings.environment, data.shortLink)
-    : undefined;
+  let validatedShortLink;
+  if (provider === 'momo' && data.shortLink !== undefined) {
+    try {
+      validatedShortLink = paymentUrl(provider, settings.environment, data.shortLink);
+    } catch (error) {
+      if (error.code !== 'PAYMENT_RESPONSE_INVALID') throw error;
+    }
+  }
   return { paymentUrl: paymentUrl(provider, settings.environment, provider === 'momo' ? data.payUrl : data.order_url), requestId,
     ...(provider === 'momo' ? { requestType: body.requestType } : {}),
     ...(validatedShortLink ? { shortLink: validatedShortLink } : {}),

@@ -1,6 +1,29 @@
 (()=>{
   const admin=window.GAERUAdmin,root=document.querySelector('#shopping-chat-view'),h=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let page=1,selected=null,client=null,loading=false,chatFilter='open';
+  const mobileFolders=window.matchMedia('(max-width: 900px)');
+
+  function setFolderDrawer(open,{focus=false}={}){
+    const nav=root.querySelector('.chat-folder-nav');
+    const toggle=root.querySelector('[data-chat-folder-drawer-toggle]');
+    if(!nav||!toggle)return;
+    const isOpen=mobileFolders.matches&&open;
+    if(focus&&!isOpen&&mobileFolders.matches)toggle.focus();
+    nav.classList.toggle('is-mobile-open',isOpen);
+    nav.toggleAttribute('inert',mobileFolders.matches&&!isOpen);
+    toggle.setAttribute('aria-expanded',String(isOpen));
+    root.querySelector('.chat-folder-backdrop')?.classList.toggle('is-active',isOpen);
+    if(focus&&isOpen)nav.querySelector('[data-chat-folder-close]')?.focus();
+  }
+
+  const syncFolderViewport=()=>setFolderDrawer(false);
+  if(mobileFolders.addEventListener)mobileFolders.addEventListener('change',syncFolderViewport);
+  else mobileFolders.addListener?.(syncFolderViewport);
+  root.addEventListener('keydown',event=>{
+    if(event.key!=='Escape'||!root.querySelector('.chat-folder-nav.is-mobile-open'))return;
+    event.preventDefault();
+    setFolderDrawer(false,{focus:true});
+  });
 
   const FOLDER_NAMES={
     open:'Tất cả',
@@ -22,7 +45,7 @@
       if(!root.querySelector('[data-admin-chat-list]')){
         root.innerHTML=(admin.can('staff.write')?'<details class="chat-email-settings" data-chat-email-settings><summary>Thông báo qua email</summary><div data-chat-email-content></div></details>':'')+
           '<div class="admin-shopping-chat'+(selected?' has-selected-thread':'')+'">'+
-            '<nav class="chat-folder-nav" role="navigation" aria-label="Danh mục hộp thư">'+
+            '<nav id="shopping-chat-folders" class="chat-folder-nav" role="navigation" aria-label="Danh mục hộp thư">'+
               '<div class="chat-folder-header">'+
                 '<span class="chat-folder-title" title="Hộp thư đến">Hộp thư đến</span>'+
                 '<button type="button" class="chat-folder-toggle" data-chat-folder-toggle title="Thu gọn / Mở rộng" aria-label="Thu gọn hoặc mở rộng danh mục">'+
@@ -93,7 +116,7 @@
             '<aside class="chat-threads-aside">'+
               '<div class="admin-chat-aside-header" style="display:flex;align-items:center;justify-content:space-between">'+
                 '<div style="display:flex;align-items:center;gap:8px">'+
-                  '<button type="button" class="chat-mobile-folder-btn" data-chat-folder-drawer-toggle title="Danh mục" aria-label="Mở danh mục hộp thư">'+
+                  '<button type="button" class="chat-mobile-folder-btn" data-chat-folder-drawer-toggle title="Danh mục" aria-label="Danh mục hộp thư" aria-controls="shopping-chat-folders" aria-expanded="false">'+
                     '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>'+
                   '</button>'+
                   '<h2 data-chat-active-folder-title>Tất cả</h2>'+
@@ -114,6 +137,7 @@
               '</div>'+
             '</section>'+
           '</div><p role="status" data-admin-chat-status></p>';
+        syncFolderViewport();
       }
       const chatWrap=root.querySelector('.admin-shopping-chat');
       if(chatWrap)chatWrap.classList.toggle('has-selected-thread',!!selected);
@@ -173,10 +197,7 @@
           folderClose=e.target.closest('[data-chat-folder-close]');
     try{
       if(folderBackdrop||folderClose){
-        const nav=root.querySelector('.chat-folder-nav');
-        if(nav)nav.classList.remove('is-mobile-open');
-        const bd=root.querySelector('.chat-folder-backdrop');
-        if(bd)bd.classList.remove('is-active');
+        setFolderDrawer(false,{focus:true});
         return;
       }
       if(folderToggle){
@@ -191,13 +212,7 @@
         return;
       }
       if(mobileFolderToggle){
-        const nav=root.querySelector('.chat-folder-nav');
-        const bd=root.querySelector('.chat-folder-backdrop');
-        if(nav){
-          const willOpen=!nav.classList.contains('is-mobile-open');
-          nav.classList.toggle('is-mobile-open',willOpen);
-          if(bd)bd.classList.toggle('is-active',willOpen);
-        }
+        setFolderDrawer(mobileFolderToggle.getAttribute('aria-expanded')!=='true',{focus:true});
         return;
       }
       if(backBtn){
@@ -216,10 +231,7 @@
       if(filterBtn){
         chatFilter=filterBtn.dataset.chatFilter;
         page=1;
-        const nav=root.querySelector('.chat-folder-nav');
-        if(nav)nav.classList.remove('is-mobile-open');
-        const bd=root.querySelector('.chat-folder-backdrop');
-        if(bd)bd.classList.remove('is-active');
+        setFolderDrawer(false,{focus:mobileFolders.matches});
         await load();
         return;
       }

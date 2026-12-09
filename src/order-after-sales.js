@@ -4,6 +4,7 @@ const { Router } = require('express');
 const { z } = require('zod');
 const { rateLimit } = require('express-rate-limit');
 const { requirePermission } = require('./staff-access');
+const { rmaStaffResponse } = require('./lib/rma-response');
 const { withTransaction } = require('./db');
 const { appendAudit } = require('./audit');
 
@@ -710,7 +711,7 @@ function afterSalesRouter(pool) {
       try {
         require('./realtime-sse').publishAdminEvent('after_sales:update', { caseId: id, orderId: changed.order_id, status: changed.status });
       } catch (_) {}
-      res.json(changed);
+      res.json(rmaStaffResponse(changed, req.admin));
     } catch (error) {
       if (error instanceof z.ZodError) return res.status(400).json({ error:'Kiểm tra lý do và xác nhận khách đã đồng ý đổi phương án.' });
       next(error);
@@ -852,7 +853,7 @@ function afterSalesRouter(pool) {
         sse.publishAdminEvent('after_sales:update', { caseId: result?.id, orderId: result?.order_id, status: result?.status });
         sse.publishAdminEvent('notification:refresh', { type: 'after_sales' });
       } catch (_) {}
-      res.json(result);
+      res.json(rmaStaffResponse(result, req.admin));
     } catch (e) {
       if (e instanceof z.ZodError) {
         return res.status(400).json({ error: 'Kiểm tra trạng thái và ghi chú xử lý.' });

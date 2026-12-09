@@ -9,6 +9,7 @@ const { withTransaction } = require('./db');
 const { appendAudit } = require('./audit');
 const { getCarrierTrackingUrl } = require('./tracking-api');
 const { parseBearerToken } = require('./lib/bearer-token');
+const { rmaStaffResponse } = require('./lib/rma-response');
 const { CSRF_HEADER, equalCsrfTokens, rejectCsrf } = require('./security');
 
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
@@ -452,9 +453,16 @@ function createRmaApi(pool, config = {}) {
         actor: req.admin
       });
 
+      const visible = rmaStaffResponse(updated, req.admin);
+      const fields = [
+        'id', 'order_id', 'order_number', 'rma_number', 'kind', 'status', 'return_type', 'version',
+        'inbound_status', 'inbound_carrier', 'inbound_tracking_number',
+        'outbound_status', 'outbound_carrier', 'outbound_tracking_number', 'inspection_notes',
+        'restock_eligible', 'restocked_at', 'updated_at', 'bank_info'
+      ];
       res.json({
         ok: true,
-        case: updated,
+        case: Object.fromEntries(fields.filter(key => Object.hasOwn(visible, key)).map(key => [key, visible[key]])),
         message: 'Đã cập nhật thông tin điều phối vận chuyển RMA thành công.'
       });
     } catch (err) {

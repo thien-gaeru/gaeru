@@ -106,6 +106,7 @@ test('Customer Cart & Multi-device Sync Integration Suite', async t => {
     method: 'PUT',
     headers,
     body: JSON.stringify({
+      revision: emptyData.revision,
       items: [
         { variantId: variant1.id, quantity: 2 },
         { variantId: inactiveVariant.id, quantity: 1 } // Inactive variant must be filtered out
@@ -174,7 +175,7 @@ test('Customer Cart & Multi-device Sync Integration Suite', async t => {
   // 9. Test: POST /item - Add or increment single item
   const addItemRes = await fetch(`${baseUrl}/item`, {
     method: 'POST',
-    headers,
+    headers: { ...headers, 'Idempotency-Key': '5bf51594-916f-4fe3-a0ab-0ae930fbd701' },
     body: JSON.stringify({ variantId: variant2.id, quantity: 2 })
   });
   assert.equal(addItemRes.status, 200);

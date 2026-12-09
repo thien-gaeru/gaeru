@@ -319,7 +319,8 @@ test('Internal Admin AI answers concisely, routes accurately, and avoids tool cr
         return { rows: [] };
       }
       if (q.includes('from internal_ai_threads')) {
-        if (q.includes('where id = $1')) return { rows: [{ id: '11111111-1111-4111-8111-111111111111', title: 'Test' }] };
+        if (q.includes('where id = $1')) return { rows: [{ id: '11111111-1111-4111-8111-111111111111',
+          title: 'Test', userId: 'owner-1', metadata: { accessContext: { owner: true, permissions: [] } } }] };
         return { rows: [] };
       }
       if (q.includes('insert into internal_ai_messages')) {

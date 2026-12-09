@@ -457,7 +457,7 @@ test('automatic background Web Push triggers fire for warranty requests, human-m
   assert.equal(replyRes.status, 200);
   await waitForDeliveries(2);
   assert.equal(deliveries[1].payload.target, 'shopping-chat');
-  assert.match(deliveries[1].payload.body, /Nhân viên hỗ trợ/);
+  assert.equal(deliveries[1].payload.body, 'Có tin nhắn mới. Mở quản trị để xem.');
 
   // 3. MISA invoice failure on 3rd attempt trigger
   const orderRow = (await pool.query(

@@ -137,8 +137,8 @@ test('MoMo Package B (payWithMethod AIO) & Package C (Refund + Query Refund) ful
     assert.equal(created.requestType, 'payWithMethod');
     assert.equal(created.shortLink, 'https://test-payment.momo.vn/shortlink/abc123');
 
-    // Hostile shortLink host must fail closed
-    await assert.rejects(createGatewayPayment('momo', momoAioSettings, {
+    // Reject the optional URL while keeping the independently validated pay URL.
+    const withoutShortLink = await createGatewayPayment('momo', momoAioSettings, {
       txnRef: 'GR-20261126-AIO0000002',
       amountVnd: 250000,
       baseUrl: 'https://gaeru.com',
@@ -151,7 +151,9 @@ test('MoMo Package B (payWithMethod AIO) & Package C (Refund + Query Refund) ful
           shortLink: 'https://evil.example/phish'
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
-    }), (e) => e.code === 'PAYMENT_RESPONSE_INVALID');
+    });
+    assert.equal(withoutShortLink.shortLink, undefined);
+    assert.equal(withoutShortLink.paymentUrl, 'https://test-payment.momo.vn/v2/gateway/pay?t=ok');
 
     // IPN from payWithMethod credit/napas carries orderType=momo_wallet and payType=credit|napas
     for (const payType of ['credit', 'napas']) {

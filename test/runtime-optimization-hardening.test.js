@@ -573,13 +573,14 @@ test("attachTransactionalCacheInvalidation on priority proxy never recurses or l
     const makePool = () => ({
       async query(sql, params) {
         if (String(sql).includes("INSERT INTO site_asset_snapshots")) {
-          const [rel, storageKey, mimeType, byteSize, sha256] = params;
-          const prev = snapshots.get(rel);
-          if (!prev || prev.sha256 !== sha256) {
-            snapshots.set(rel, { path: rel, storage_key: storageKey, mime_type: mimeType, byte_size: byteSize, sha256 });
-            return { rows: [], rowCount: 1 };
+          let rowCount = 0;
+          for (const row of JSON.parse(params[0])) {
+            if (snapshots.get(row.path)?.sha256 !== row.sha256) {
+              snapshots.set(row.path, row);
+              rowCount++;
+            }
           }
-          return { rows: [], rowCount: 0 };
+          return { rows: [], rowCount };
         }
         if (String(sql).includes("SELECT * FROM site_asset_snapshots WHERE path=$1")) {
           const row = snapshots.get(params[0]);

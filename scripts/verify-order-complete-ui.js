@@ -7,7 +7,6 @@ const os = require('node:os');
 const http = require('node:http');
 const session = require('express-session');
 const bcrypt = require('bcryptjs');
-const { Pool } = require('pg');
 const { PGlite } = require('@electric-sql/pglite');
 
 const { createApp } = require('../src/app');
@@ -93,19 +92,11 @@ async function verifyOrderCompleteUI() {
     fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
   }
 
-  const useLiveDb = process.env.GAERU_UI_TEST_LIVE_DB === '1';
-  if (useLiveDb && !process.env.DATABASE_URL) {
-    throw new Error('GAERU_UI_TEST_LIVE_DB=1 yêu cầu biến môi trường DATABASE_URL hợp lệ (không dùng thông tin đăng nhập mặc định).');
+  if (process.env.GAERU_UI_TEST_LIVE_DB === '1') {
+    throw new Error('Kiểm thử UI chỉ hỗ trợ cơ sở dữ liệu cô lập.');
   }
-  const pool = useLiveDb
-    ? new Pool({
-        connectionString: process.env.DATABASE_URL
-      })
-    : await createIsolatedPglitePool();
-
-  if (!useLiveDb) {
-    await migrateDatabase(pool);
-  }
+  const pool = await createIsolatedPglitePool();
+  await migrateDatabase(pool);
 
   const TEST_ORDER_ID = '99999999-8888-7777-6666-555555555555';
   const TEST_ORDER_CODE = 'GAERU-TEST-COMPLETE';

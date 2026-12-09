@@ -72,7 +72,7 @@ const UNSETTLED_MOMO_REFUND_STATUSES = Object.freeze(['pending_provider', 'pendi
 function toSafeMoneyInt(value, label = 'Số tiền hoàn') {
   const num = Number(value || 0);
   if (!Number.isSafeInteger(num)) {
-    throw fail(`${label} vượt giới hạn số nguyên an toàn.`, 503, 'MONEY_OVERFLOW');
+    throw fail(`${label} vượt giới hạn số nguyên an toàn.`, 503, { code: 'MONEY_OVERFLOW' });
   }
   return num;
 }

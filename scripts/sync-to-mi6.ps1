@@ -62,6 +62,7 @@ $codeTarName = "gaeru-code-$stamp.tar.gz"
 $gitTarName = "gaeru-git-$stamp.tar.gz"
 $codeTar = Join-Path $tmpDir $codeTarName
 $gitTar = Join-Path $tmpDir $gitTarName
+$remoteStage = $null
 
 try {
   Write-Host "[deploy:mi6] Packaging tracked files (git archive HEAD) and .git metadata ..."
@@ -73,7 +74,14 @@ try {
   }
 
   Write-Host "[deploy:mi6] Uploading archives to $Mi6Host ..."
-  Invoke-Native scp ($sshOpts + @($codeTar, $gitTar, "${Mi6Host}:/tmp/"))
+  $createdStage = (& ssh @sshOpts $Mi6Host "umask 077; mktemp -d /tmp/gaeru-release.XXXXXXXXXX" | Select-Object -Last 1)
+  if ($LASTEXITCODE -ne 0 -or $createdStage -cnotmatch '^/tmp/gaeru-release\.[A-Za-z0-9]{10}$') {
+    throw "Could not create a private upload staging directory on Mi 6"
+  }
+  $remoteStage = $createdStage
+  $codeHash = (Get-FileHash -LiteralPath $codeTar -Algorithm SHA256).Hash.ToLowerInvariant()
+  $gitHash = (Get-FileHash -LiteralPath $gitTar -Algorithm SHA256).Hash.ToLowerInvariant()
+  Invoke-Native scp ($sshOpts + @($codeTar, $gitTar, "${Mi6Host}:${remoteStage}/"))
 
   $reloadMode = if ($SkipReload) { "skip" } elseif ($FullRestart) { "restart" } else { "hup" }
 
@@ -83,8 +91,9 @@ set -Eeuo pipefail
 export LC_ALL=C
 APP_DIR="/storage/apps/gaeru"
 RELEASES_ROOT="/storage/releases"
-CODE_TAR="/tmp/__CODE_TAR__"
-GIT_TAR="/tmp/__GIT_TAR__"
+UPLOAD_STAGE="__UPLOAD_STAGE__"
+CODE_TAR="$UPLOAD_STAGE/__CODE_TAR__"
+GIT_TAR="$UPLOAD_STAGE/__GIT_TAR__"
 EXPECTED_SHA="__EXPECTED_SHA__"
 RELOAD_MODE="__RELOAD_MODE__"
 DEPLOY_LOCK="/run/gaeru-deploy.lock"
@@ -92,6 +101,9 @@ __LIFECYCLE_HELPERS__
 run_mi6_node() { gaeru_run_node "$@"; }
 gaeru_lock
 [ -d "$APP_DIR" ] || { echo "ERROR: Missing $APP_DIR" >&2; exit 1; }
+[ ! -L "$UPLOAD_STAGE" ] && [ "$(stat -c '%u:%a' "$UPLOAD_STAGE")" = "0:700" ]
+[ ! -L "$CODE_TAR" ] && [ -f "$CODE_TAR" ] && [ ! -L "$GIT_TAR" ] && [ -f "$GIT_TAR" ]
+printf '%s  %s\n' "__CODE_SHA256__" "$CODE_TAR" "__GIT_SHA256__" "$GIT_TAR" | sha256sum --strict -c -
 
 
 # Stage release in root-owned immutable directory (eliminates www-data->root LPE GAERU-FIND-P03-001 & enables atomic rollback GAERU-FIND-P11-001)
@@ -295,6 +307,9 @@ echo "RELEASE_VERIFIED=$EXPECTED_SHA"
 '@
 
   $remoteScript = $remoteTemplate.
+    Replace("__UPLOAD_STAGE__", $remoteStage).
+    Replace("__CODE_SHA256__", $codeHash).
+    Replace("__GIT_SHA256__", $gitHash).
     Replace("__CODE_TAR__", $codeTarName).
     Replace("__GIT_TAR__", $gitTarName).
     Replace("__EXPECTED_SHA__", $headSha).
@@ -318,6 +333,10 @@ echo "RELEASE_VERIFIED=$EXPECTED_SHA"
   }
   if ($SkipReload) { Write-Host "[deploy:mi6] Staged $headSha; live application unchanged." } else { Write-Host "[deploy:mi6] Completed cleanly at $headSha." }
 } finally {
+  if ($remoteStage) {
+    & ssh @sshOpts $Mi6Host "if test ! -L '$remoteStage' && test -d '$remoteStage'; then rm -f -- '$remoteStage/$codeTarName' '$remoteStage/$gitTarName' && rmdir -- '$remoteStage'; fi"
+    if ($LASTEXITCODE -ne 0) { Write-Warning "Mi 6 staging cleanup failed: $remoteStage" }
+  }
   if (Test-Path $tmpDir) {
     Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
   }

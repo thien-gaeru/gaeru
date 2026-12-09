@@ -27,7 +27,8 @@ test('P1: Internal Admin AI reports both active and pending warranty activations
         return { rows: [{ total: 0 }] };
       }
       if (/FROM internal_ai_threads/i.test(sql)) {
-        return { rows: [{ id: threadUuid, title: 'Kiểm tra bảo hành' }] };
+        return { rows: [{ id: threadUuid, title: 'Kiểm tra bảo hành', userId: 'owner-1',
+          metadata: { accessContext: { owner: true, permissions: [] } } }] };
       }
       if (/INSERT INTO internal_ai_messages[\s\S]*RETURNING/i.test(sql)) {
         return {

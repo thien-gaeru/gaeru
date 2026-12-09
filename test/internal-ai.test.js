@@ -64,8 +64,8 @@ test('GAERU AI Internal Test Suite', async (t) => {
 
       // Threads
       if (q.includes('insert into internal_ai_threads')) {
-        const id = '11111111-1111-4111-8111-111111111111';
-        const row = { id, user_id: params[0] || 'admin', title: params[3] || 'Hội thoại mới', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        const id = require('node:crypto').randomUUID();
+        const row = { id, user_id: params[0] || 'admin', metadata: JSON.parse(params[4]), title: params[3] || 'Hội thoại mới', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
         threadsDb.set(id, row);
         return { rows: [row] };
       }
@@ -107,16 +107,16 @@ test('GAERU AI Internal Test Suite', async (t) => {
           actionCard: params[4] ? JSON.parse(params[4]) : null,
           createdAt: new Date().toISOString()
         };
-        messagesDb.push(row);
+        messagesDb.push({ ...row, threadId: params[0] });
         return { rows: [row] };
       }
       if (q.includes('from internal_ai_messages')) {
-        return { rows: messagesDb };
+        return { rows: messagesDb.filter(m => m.threadId === params[0]) };
       }
 
       // Action logs
       if (q.includes('insert into internal_ai_action_logs')) {
-        const id = '33333333-3333-4333-8333-333333333333';
+        const id = params[4];
         const row = { id, actionType: params[1], payload: JSON.parse(params[2]), status: 'pending', createdBy: params[3], createdAt: new Date().toISOString() };
         actionLogsDb.set(id, row);
         return { rows: [row] };
@@ -287,7 +287,7 @@ test('GAERU AI Internal Test Suite', async (t) => {
       });
       assert.equal(res2.status, 200);
       const data2 = await res2.json();
-      assert.ok(data2.answer.includes('Viettel Post'));
+      assert.ok(data2.answer.includes('sẽ kiểm tra tình trạng vận chuyển'));
     });
 
     await t.test('10. F02 RBAC: Không cho phép nhân viên khác xem hoặc xóa thread của người khác', async () => {

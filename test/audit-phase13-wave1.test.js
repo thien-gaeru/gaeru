@@ -27,7 +27,7 @@ test('Phase 13 Wave 1 [P03-001/P11-001/P03-059]: sync-to-mi6.ps1 uses immutable 
   assert.match(lifecycleSrc, /\/readyz/);
 
   const standaloneSrc = fs.readFileSync(path.join(ROOT, 'scripts/test-mi6-standalone.js'), 'utf8');
-  assert.match(standaloneSrc, /GAERU_ALLOW_LIVE_MI6_TEST !== '1'/);
+  assert.match(standaloneSrc, /GAERU_RUN_MI6_FIXTURE !== '1'/);
   assert.match(standaloneSrc, /StrictHostKeyChecking=yes/);
 });
 

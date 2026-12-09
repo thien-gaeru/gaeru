@@ -255,10 +255,6 @@ function pendingOrder(owner=cartOwner()) {
 function readValidPendingOrder(owner=cartOwner()) {
   const record=pendingOrder(owner);
   if(!record || !/^[a-f0-9]{64}$/.test(record.key) || !/^gaeru-checkout-v1:[a-f0-9]{64}$/.test(record.storageKey) || !Array.isArray(record.items)) return null;
-  if(Date.now()-record.at>86400000){
-    try { sessionStorage.removeItem(pendingOrderKey(owner)); } catch {}
-    return null;
-  }
   return record;
 }
 function clearPendingOrderIfMatch(owner, key) {
@@ -452,6 +448,11 @@ async function restorePendingOrder(root, isCurrentRender) {
   if(!record) return false;
   const state = await checkPendingOrderStatus(record.key);
   if(owner!==cartOwner() || pendingOrder(owner)?.key!==record.key) return false;
+  if(state.status==="abandoned"){
+    completePendingGeneration(record.storageKey, record.generation);
+    clearPendingOrderIfMatch(owner,record.key);
+    return false;
+  }
   if(state.status==="unknown") return false;
   if(!isCurrentRender() && state.status!=="completed") return false;
   if(state.status!=="completed"){
@@ -2315,6 +2316,8 @@ async function renderCheckout() {
   loyaltyCheckbox?.addEventListener("change", onPricingControlChanged);
   loyaltyInput?.addEventListener("input", onPricingControlChanged);
 
+  let sending = false;
+  let closingAttempt = false;
   const pendingGuardEl = form.querySelector("[data-pending-checkout-guard]");
   const renderPendingGuardNotice = (message) => {
     if (!pendingGuardEl) return;
@@ -2359,13 +2362,25 @@ async function renderCheckout() {
     }
     if (resetBtn) {
       resetBtn.onclick = async () => {
-        if (!isActiveCheckoutForm()) return;
+        if (sending || closingAttempt || !isActiveCheckoutForm()) return;
         const active = readValidPendingOrder(formOwner);
         if (!active) { renderPendingGuardNotice(); return; }
         resetBtn.disabled = true;
         if (recheckBtn) recheckBtn.disabled = true;
-        // Always double-check server state before releasing the prior attempt lock.
-        const state = await checkPendingOrderStatus(active.key);
+        closingAttempt = true;
+        let state;
+        try {
+          state = await apiRequest("/api/orders/checkout-attempt/close", {
+            method: "POST",
+            headers: { "X-Idempotency-Key": active.key, "X-Checkout-Customer": formOwner },
+            gaeruBackground: true
+          });
+          if (state.status === "completed") state = await checkPendingOrderStatus(active.key);
+        } catch {
+          state = { status: "unavailable" };
+        } finally {
+          closingAttempt = false;
+        }
         if (!isActiveCheckoutForm() || pendingOrder(formOwner)?.key !== active.key) return;
         if (state.status === "completed") {
           renderCompletedOrderView(root, state, {
@@ -2379,10 +2394,15 @@ async function renderCheckout() {
           });
           return;
         }
-        if (state.status === "in_progress" || state.status === "unavailable") {
+        if (state.status === "in_progress") {
           renderPendingOrderStatusPanel(root, state, () => renderCheckout());
           return;
         }
+        if (state.status !== "abandoned") {
+          renderPendingGuardNotice("Chưa xác nhận đã đóng lượt trước. Vui lòng kiểm tra lại trạng thái.");
+          return;
+        }
+        completePendingGeneration(active.storageKey, active.generation);
         clearPendingOrderIfMatch(formOwner, active.key);
         renderPendingGuardNotice();
         const fb = root.querySelector("#checkout-feedback");
@@ -2392,10 +2412,9 @@ async function renderCheckout() {
   };
   if (readValidPendingOrder(formOwner)) renderPendingGuardNotice();
 
-  let sending=false;
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if(sending || !isActiveCheckoutForm())return;
+    if(sending || closingAttempt || !isActiveCheckoutForm())return;
     const submittingOwner=formOwner;
     sending=true;
     let keepLocked=false;
@@ -2530,7 +2549,14 @@ async function renderCheckout() {
           });
           return;
         }
-        if (priorState.status === "in_progress" || priorState.status === "unavailable") {
+        if (priorState.status === "abandoned") {
+          completePendingGeneration(existingPending.storageKey, existingPending.generation);
+          clearPendingOrderIfMatch(submittingOwner, existingPending.key);
+          renderPendingGuardNotice();
+          feedback.textContent = "Lượt trước đã đóng. Vui lòng bấm Đặt hàng để bắt đầu lượt mới.";
+          return;
+        }
+        if (priorState.status !== "unknown") {
           keepLocked = true;
           renderPendingOrderStatusPanel(root, priorState, () => renderCheckout());
           return;

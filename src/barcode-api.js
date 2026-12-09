@@ -199,10 +199,11 @@ async function resolveBarcode(pool, rawCode, { actor = null, logScan = true, ens
     JOIN products p ON p.id = pv.product_id
     WHERE (pv.sku = $1 OR pv.barcode = $1 ${isUuid ? "OR pv.id = $2" : ""})
       AND p.deleted_at IS NULL
-    LIMIT 1
+    LIMIT 2
   `;
   const variantParams = isUuid ? [code, code] : [code];
   const variantRes = await pool.query(variantQuery, variantParams);
+  if (variantRes.rows.length > 1) throw fail('Mã khớp nhiều biến thể. Vui lòng xác nhận mã biến thể riêng.', 409);
 
   if (variantRes.rows.length > 0) {
     const v = variantRes.rows[0];
@@ -456,6 +457,7 @@ async function receiveByBarcode(pool, { code, warehouseId, quantity, reason = "N
     if (varRes.rows.length === 0) {
       throw fail(`Không tìm thấy sản phẩm có mã vạch / SKU: ${normCode}`, 404);
     }
+    if (varRes.rows.length > 1) throw fail('Mã khớp nhiều biến thể. Vui lòng xác nhận mã biến thể riêng.', 409);
     const variant = varRes.rows[0];
 
     await verifyWarehouseBalance(client, variant.id, variant.stock_quantity);
@@ -579,6 +581,7 @@ async function countByBarcode(pool, { code, warehouseId, actualQuantity, expecte
     if (varRes.rows.length === 0) {
       throw fail(`Không tìm thấy sản phẩm có mã vạch / SKU: ${normCode}`, 404);
     }
+    if (varRes.rows.length > 1) throw fail('Mã khớp nhiều biến thể. Vui lòng xác nhận mã biến thể riêng.', 409);
     const variant = varRes.rows[0];
 
     await verifyWarehouseBalance(client, variant.id, variant.stock_quantity);
@@ -729,8 +732,11 @@ async function verifyPackItem(pool, { orderId, scannedCode, actor = null }) {
     const matchesCode = (it) =>
       (it.sku && it.sku.toLowerCase() === lowerCode) ||
       (it.barcode && it.barcode.toLowerCase() === lowerCode);
-    const matchedItem = checklist.find(it => matchesCode(it) && it.scannedQuantity < it.requiredQuantity)
-      || checklist.find(matchesCode);
+    const candidates = checklist.filter(matchesCode);
+    if (new Set(candidates.map(it => it.variantId || it.sku)).size > 1) {
+      throw fail('Mã khớp nhiều biến thể trong đơn. Vui lòng quét mã riêng của biến thể.', 409);
+    }
+    const matchedItem = candidates.find(it => it.scannedQuantity < it.requiredQuantity) || candidates[0];
 
     if (!matchedItem) {
       await client.query(`

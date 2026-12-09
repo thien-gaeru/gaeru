@@ -7,7 +7,7 @@ function visibleSources(admin, config) {
   const sources = [];
   if (can('orders.read') || can('invoice.approve')) sources.push(`
     SELECT 1,'misa-invoice-failed:'||q.id,NULL::text,q.updated_at,NULL::timestamptz,q.updated_at,0,
-      'Lỗi phát hành hóa đơn MISA','Đơn '||o.order_number||' thất bại sau '||q.attempts||' lần thử ('||coalesce(q.last_error,'Lỗi kết nối MISA')||').','business','error'
+      'Lỗi phát hành hóa đơn MISA','Đơn '||o.order_number||' thất bại sau '||q.attempts||' lần thử phát hành hóa đơn. Mở hồ sơ để kiểm tra.','business','error'
     FROM misa_einvoice_retry_queue q JOIN orders o ON o.id=q.order_id WHERE q.status='failed'`);
   if (can('orders.read')) sources.push(`
     SELECT 2,'order:'||id,NULL::text,created_at,created_at,created_at,0,

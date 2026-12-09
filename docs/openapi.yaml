@@ -156,6 +156,47 @@ paths:
       responses:
         '200':
           description: VNPAY RspCode JSON acknowledgement
+  /api/orders/checkout-attempt/close:
+    post:
+      summary: Close an unclaimed checkout attempt within the current session
+      description: An abandoned attempt cannot create a new order. Active or completed attempts retain their existing state. Only an abandoned response allows the storefront to discard a pending attempt.
+      parameters:
+        - name: X-CSRF-Token
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Checkout-Customer
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{64}$'
+      responses:
+        '200':
+          description: Attempt state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [abandoned, in_progress, completed]
+        '400':
+          description: Invalid attempt key
+        '403':
+          description: Invalid or missing CSRF token
+        '409':
+          description: Checkout session changed
+        '429':
+          description: Rate limit reached
   /api/payments/bank_transfer/webhook:
     post:
       summary: Bank transfer reconciliation webhook (HMAC-SHA256 + timestamp required in production, max 50 txns/batch)

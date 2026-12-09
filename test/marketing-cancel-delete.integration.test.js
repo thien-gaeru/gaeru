@@ -365,8 +365,12 @@ test("Marketing Cancel & Delete Comprehensive Integration Suite", { timeout: 600
     const aiCampId = campCreateRes.item.id;
 
     // Chat with AI asking to cancel campaign
-    const campChatRes = await owner.ok(`/api/gaeru_ceo/internal-ai/threads/${threadId}/chat`, "POST", {
+    const unspecifiedCampaign = await owner.ok(`/api/gaeru_ceo/internal-ai/threads/${threadId}/chat`, "POST", {
       question: "hủy chiến dịch khuyến mại Tết"
+    });
+    assert.equal(unspecifiedCampaign.actionCard, null);
+    const campChatRes = await owner.ok(`/api/gaeru_ceo/internal-ai/threads/${threadId}/chat`, "POST", {
+      question: `hủy chiến dịch khuyến mại ${aiCampId}`
     });
     assert.ok(campChatRes.actionCard, "AI should propose an Action Card for canceling campaign");
     assert.equal(campChatRes.actionCard.actionType, "cancel_campaign");
@@ -378,7 +382,7 @@ test("Marketing Cancel & Delete Comprehensive Integration Suite", { timeout: 600
 
     // Chat with AI asking to delete campaign
     const campDelChatRes = await owner.ok(`/api/gaeru_ceo/internal-ai/threads/${threadId}/chat`, "POST", {
-      question: "xóa chiến dịch khuyến mại"
+      question: `xóa chiến dịch khuyến mại ${aiCampId}`
     });
     assert.ok(campDelChatRes.actionCard, "AI should propose an Action Card for deleting campaign");
     assert.equal(campDelChatRes.actionCard.actionType, "delete_campaign");

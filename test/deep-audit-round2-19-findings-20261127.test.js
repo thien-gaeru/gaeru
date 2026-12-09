@@ -94,11 +94,12 @@ async function startRouter(mountPath, router, { sessionData = {}, adminUser = nu
   return {
     base,
     session: activeSession,
-    async req(urlPath, method = 'GET', body = undefined) {
+    async req(urlPath, method = 'GET', body = undefined, extraHeaders = {}) {
       const r = await fetch(base + urlPath, {
         method,
         headers: {
           'X-CSRF-Token': activeSession.csrfToken || 'test-csrf-token',
+          ...extraHeaders,
           ...(body !== undefined ? { 'Content-Type': 'application/json' } : {})
         },
         body: body !== undefined ? JSON.stringify(body) : undefined
@@ -744,9 +745,11 @@ test('Deep Audit Round 2 (19 findings #01-#19) — full PGlite & script verifica
     });
     t.after(() => srv.close());
 
-    assert.equal((await srv.req('/api/customer/cart/item', 'POST', { variantId: pSoftDel.variantId, quantity: 1 })).status, 404);
-    assert.equal((await srv.req('/api/customer/cart/item', 'POST', { variantId: pInactive.variantId, quantity: 1 })).status, 404);
-    assert.equal((await srv.req('/api/customer/cart/item', 'POST', { variantId: pActive.variantId, quantity: 1 })).status, 200);
+    const addCartItem = (variantId) => srv.req('/api/customer/cart/item', 'POST',
+      { variantId, quantity: 1 }, { 'Idempotency-Key': randomUUID() });
+    assert.equal((await addCartItem(pSoftDel.variantId)).status, 404);
+    assert.equal((await addCartItem(pInactive.variantId)).status, 404);
+    assert.equal((await addCartItem(pActive.variantId)).status, 200);
 
     const mergeRes = await srv.req('/api/customer/cart/merge', 'POST', { localItems: [] });
     assert.equal(mergeRes.status, 200);

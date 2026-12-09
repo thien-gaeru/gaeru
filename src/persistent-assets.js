@@ -132,6 +132,7 @@ const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const widths=[480,800,1200,1600];
 const snapshotCaches=new WeakMap();
 const assetCaches=new WeakMap();
+const verifiedVideoFiles=new Map();
 let snapshotEpoch=0;
 let last={state:'not-configured',files:0};
 const IS_ARM64 = process.arch === 'arm64';
@@ -147,10 +148,10 @@ function estimateSnapshotRowBytes(row){
  return b;
 }
 function clearAssetSnapshotCache(pool,{all=false}={}){
- if(all){snapshotEpoch++;preAvifCache.clear();preWebpCache.clear();}
+ if(all){snapshotEpoch++;preAvifCache.clear();preWebpCache.clear();verifiedVideoFiles.clear();}
  if(pool&&typeof pool==='object'){
   const state=snapshotCaches.get(pool);
-  if(state){state.rows.clear();state.pending.clear();state.bytes=0;state.epoch=snapshotEpoch;}
+  if(state)snapshotCaches.delete(pool);
  }
 }
 async function getCachedSnapshotRow(pool,relative,loader){
@@ -162,8 +163,9 @@ async function getCachedSnapshotRow(pool,relative,loader){
  if(hit&&hit.until>now){state.rows.delete(relative);state.rows.set(relative,hit);return hit.row;}
  if(hit){state.bytes=Math.max(0,state.bytes-(hit.bytes||0));state.rows.delete(relative);}
  if(state.pending.has(relative))return state.pending.get(relative);
+ const epoch = snapshotEpoch;
  const task=Promise.resolve().then(loader).then(row=>{
-  if(row){
+  if(row && snapshotCaches.get(pool)===state && epoch===snapshotEpoch && state.pending.get(relative)===task){
    const rowBytes=estimateSnapshotRowBytes(row);
    if(rowBytes<=MAX_SINGLE_SNAPSHOT_BYTES){
     if(state.rows.has(relative)){const prev=state.rows.get(relative);state.bytes=Math.max(0,state.bytes-(prev?.bytes||0));state.rows.delete(relative);}
@@ -178,7 +180,7 @@ async function getCachedSnapshotRow(pool,relative,loader){
    }
   }
   return row;
- }).finally(()=>state.pending.delete(relative));
+ }).finally(()=>{if(state.pending.get(relative)===task)state.pending.delete(relative);});
  state.pending.set(relative,task);
  return task;
 }
@@ -299,6 +301,41 @@ async function getPreGeneratedAvif(relative, width = null) {
   return null;
 }
 
+async function readVerifiedSnapshot(row, relative) {
+  let bytes;
+  try { bytes = await disk.read(row.storage_key); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    bytes = await readLocalAsset(relative);
+  }
+  if (bytes.length !== Number(row.byte_size) || hash(bytes) !== row.sha256) throw Error('SITE_ASSET_INTEGRITY');
+  return bytes;
+}
+
+function videoIdentity(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+async function verifyVideoSnapshot(handle, row) {
+  const stat = await handle.stat({ bigint: true });
+  const identity = videoIdentity(stat);
+  if (Number(stat.size) !== Number(row.byte_size)) throw Error('SITE_ASSET_INTEGRITY');
+  if (verifiedVideoFiles.get(identity) === row.sha256) return;
+  const digest = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(256 * 1024);
+  for (let offset = 0; offset < Number(stat.size);) {
+    const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, Number(stat.size) - offset), offset);
+    if (!bytesRead) throw Error('SITE_ASSET_INTEGRITY');
+    digest.update(buffer.subarray(0, bytesRead));
+    offset += bytesRead;
+  }
+  if (digest.digest('hex') !== row.sha256 || videoIdentity(await handle.stat({ bigint: true })) !== identity) {
+    throw Error('SITE_ASSET_INTEGRITY');
+  }
+  if (verifiedVideoFiles.size >= 128) verifiedVideoFiles.delete(verifiedVideoFiles.keys().next().value);
+  verifiedVideoFiles.set(identity, row.sha256);
+}
+
 async function warmStaticAssets(pool){
  if(!pool||!pool.__gaeruCacheHooked||process.env.MEDIA_CACHE_ENABLED==='false')return;
  const cache=assetCaches.get(pool);
@@ -336,7 +373,7 @@ async function warmStaticAssets(pool){
    try{
     const row=await getCachedSnapshotRow(pool,rel,async()=>(await pool.query('SELECT * FROM site_asset_snapshots WHERE path=$1',[rel])).rows[0]);
     if(row){
-     await cache.get(row.storage_key,async()=>disk.read(row.storage_key));
+     await cache.get(row.storage_key,()=>readVerifiedSnapshot(row,rel));
     }
     await getPreGeneratedAvif(rel,null);
    }catch{}
@@ -354,7 +391,7 @@ async function warmStaticAssets(pool){
    if(filesystem.configured()){
     const row=await getCachedSnapshotRow(pool,rel,async()=>(await pool.query('SELECT * FROM site_asset_snapshots WHERE path=$1',[rel])).rows[0]);
     if(!row)continue;
-    await cache.get(row.storage_key,async()=>disk.read(row.storage_key));
+    await cache.get(row.storage_key,()=>readVerifiedSnapshot(row,rel));
    }else{
     const raw=await readLocalAsset(rel);
     await cache.get('local:'+rel,()=>raw);
@@ -367,7 +404,8 @@ async function warmStaticAssets(pool){
 }
 async function syncAssets(pool,{source=path.join(__dirname,'..','assets')}={}){
  if(!filesystem.configured())return last={state:'not-configured',files:0};
- const dir=await disk.directory('site-assets','',true);let count=0,total=0,updated=0;
+ const dir=await disk.directory('site-assets','',true);let count=0,total=0;
+ const snapshots=[];
  async function scan(current,prefix=''){
   for(const entry of await fs.readdir(current,{withFileTypes:true})){
    if(entry.isSymbolicLink())throw Error('SITE_ASSET_SYMLINK');
@@ -380,15 +418,22 @@ async function syncAssets(pool,{source=path.join(__dirname,'..','assets')}={}){
    const sha256=hash(bytes),name=sha256+path.extname(relative).toLowerCase(),key='site-assets/'+name,target=path.join(dir,name);
    let exists=false;try{const actual=await disk.read(key);if(actual.length!==bytes.length||hash(actual)!==sha256)throw Error('SITE_ASSET_INTEGRITY');exists=true;}catch(e){if(e.code!=='ENOENT')throw e;}
    if(!exists){const temporary=path.join(dir,'.'+randomUUID()+'.copying'),file=await fs.open(temporary,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|(constants.O_NOFOLLOW||0),0o600);try{await file.writeFile(bytes);await file.sync();}finally{await file.close();}try{await fs.link(temporary,target);}catch(e){if(e.code!=='EEXIST')throw e;}finally{await fs.unlink(temporary);}const actual=await disk.read(key);if(actual.length!==bytes.length||hash(actual)!==sha256)throw Error('SITE_ASSET_INTEGRITY');}
-   const res=await pool.query(`INSERT INTO site_asset_snapshots(path,storage_key,mime_type,byte_size,sha256) VALUES($1,$2,$3,$4,$5)
-    ON CONFLICT(path) DO UPDATE SET storage_key=EXCLUDED.storage_key,mime_type=EXCLUDED.mime_type,byte_size=EXCLUDED.byte_size,sha256=EXCLUDED.sha256,updated_at=now()
-    WHERE site_asset_snapshots.sha256<>EXCLUDED.sha256`,[relative,key,types[path.extname(relative).toLowerCase()],bytes.length,sha256]);
-   if(res&&Number(res.rowCount)>0)updated++;
+   snapshots.push({ path: relative, storage_key: key, mime_type: types[path.extname(relative).toLowerCase()], byte_size: bytes.length, sha256 });
    total+=bytes.length;
   }
  }
  try{
   await scan(source);
+  // Publish only after every content-addressed object has been validated.
+  const publication = await pool.query(`
+    INSERT INTO site_asset_snapshots(path,storage_key,mime_type,byte_size,sha256)
+    SELECT path,storage_key,mime_type,byte_size,sha256
+      FROM jsonb_to_recordset($1::jsonb) AS s(path text,storage_key text,mime_type text,byte_size integer,sha256 text)
+    ON CONFLICT(path) DO UPDATE SET storage_key=EXCLUDED.storage_key,mime_type=EXCLUDED.mime_type,
+      byte_size=EXCLUDED.byte_size,sha256=EXCLUDED.sha256,updated_at=now()
+    WHERE site_asset_snapshots.sha256<>EXCLUDED.sha256
+  `, [JSON.stringify(snapshots)]);
+  const updated = Number(publication.rowCount || 0);
   clearAssetSnapshotCache(pool,{all:true});
   if(updated>0){try{require('./cache').invalidateTags(['catalog'],{immediate:true});}catch(_){}}
   return last={state:'verified',files:count,bytes:total,updated};
@@ -485,19 +530,16 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
         return res.send(preWebp.buffer);
       }
     }
-    // GAERU F-15: Fast 304 response before disk read if client already holds matching snapshot ETag
-    if(!width && req.headers['if-none-match'] === '"' + row.sha256 + '"'){
-      res.type(row.mime_type).set({'Cache-Control':cacheControl,'ETag':'"'+row.sha256+'"','X-GAERU-Asset-Backend':'media-root','X-Content-Type-Options':'nosniff'});
-      return res.status(304).end();
-    }
     // Stream large video/MP4 assets directly from disk (with exact Range support) instead of buffering 6MB+ into RAM per chunk
     if (row.mime_type === 'video/mp4') {
       let opened = null;
+      let backend = 'media-root';
       try {
         opened = await disk.openRead(row.storage_key);
       } catch (err) {
         if (err.code === 'ENOENT') {
           opened = await openLocalAsset(relative,ASSETS_ROOT,{maxBytes:Number.MAX_SAFE_INTEGER});
+          backend = 'local-fallback';
         } else {
           throw err;
         }
@@ -509,16 +551,21 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
         return res;
       }
       const totalSize = opened.stat.size;
-      if (totalSize !== Number(row.byte_size)) {
+      try { await verifyVideoSnapshot(opened.handle, row); }
+      catch (error) {
         await opened.handle.close().catch(() => {});
-        throw Error('SITE_ASSET_INTEGRITY');
+        throw error;
+      }
+      if (res.destroyed || res.writableEnded) {
+        await opened.handle.close().catch(() => {});
+        return res;
       }
       const tag = '"' + row.sha256 + '"';
       res.type(row.mime_type).set({
         'Cache-Control': cacheControl,
         'ETag': tag,
         'Accept-Ranges': 'bytes',
-        'X-GAERU-Asset-Backend': 'media-root',
+        'X-GAERU-Asset-Backend': backend,
         'X-Content-Type-Options': 'nosniff'
       });
       if (req.fresh) {
@@ -565,22 +612,7 @@ function serveAssets(pool){const configuredBytes=Number.parseInt(process.env.ASS
       }
       return stream.pipe(res);
     }
-    const bytes=await cache.get(row.storage_key,async()=>{
-      try{
-        const value=await disk.read(row.storage_key);
-        if(value.length!==Number(row.byte_size)||hash(value)!==row.sha256)throw Error('SITE_ASSET_INTEGRITY');
-        return value;
-      }catch(err){
-        if(err.code==='ENOENT'){
-          const fallbackBytes = await readLocalAsset(relative);
-          if(fallbackBytes.length!==Number(row.byte_size)||hash(fallbackBytes)!==row.sha256){
-            throw Error('SITE_ASSET_FALLBACK_INTEGRITY');
-          }
-          return fallbackBytes;
-        }
-        throw err;
-      }
-    });
+    const bytes=await cache.get(row.storage_key,()=>readVerifiedSnapshot(row,relative));
   if(width&&row.mime_type.startsWith('image/')){
    const resized=cache.peek(row.storage_key+':w='+width);
    if(resized){

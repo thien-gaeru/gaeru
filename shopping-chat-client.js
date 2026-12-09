@@ -153,7 +153,7 @@
       ta.addEventListener('focus',resizeTA);
     })();
     function media(url,mime,name){
-      if(['image/jpeg','image/png','image/webp','image/gif','image/heic','image/avif'].includes(mime)||String(mime||'').startsWith('image/'))return `<img class="chat-inline-media" data-chat-lightbox-src="${escape(url)}" src="${escape(url)}" alt="${escape(name)}" width="240" height="180" loading="lazy" decoding="async">`;
+      if(String(mime||'').startsWith('image/'))return `<button type="button" class="chat-media-open" data-chat-lightbox-open aria-label="Mở ảnh ${escape(name||'đính kèm')}"><img class="chat-inline-media" data-chat-lightbox-src="${escape(url)}" src="${escape(url)}" alt="${escape(name)}" width="240" height="180" loading="lazy" decoding="async"></button>`;
       if(['video/mp4','video/quicktime','video/webm'].includes(mime)||String(mime||'').startsWith('video/'))return `<video class="chat-inline-media" controls playsinline preload="metadata" src="${escape(url)}">Thiết bị chưa phát được video này.</video>`;
       if(['audio/mpeg','audio/mp4','audio/wav','audio/ogg','audio/webm'].includes(mime)||String(mime||'').startsWith('audio/')||/\.(mp3|m4a|aac|wav|ogg|opus|weba)$/i.test(name||''))return `<audio class="chat-inline-audio" controls preload="metadata" src="${escape(url)}">Thiết bị chưa phát được tệp âm thanh này.</audio>`;
       return '';
@@ -1147,7 +1147,13 @@
       if(!dlg){
         dlg=document.createElement('dialog');
         dlg.className='chat-media-lightbox';
+        dlg.setAttribute('aria-label','Xem ảnh đính kèm');
         document.body.appendChild(dlg);
+        dlg.addEventListener('close',()=>{
+          const trigger=dlg._lightboxState?.trigger;
+          dlg._lightboxState=null;
+          if(trigger?.isConnected)trigger.focus({preventScroll:true});
+        });
         dlg.addEventListener('click',ev=>{
           const state=dlg._lightboxState;
           if(!state)return;
@@ -1160,14 +1166,14 @@
             return;
           }
           if(ev.target.closest('[data-lightbox-prev]')){
-            state.index=(state.index-1+state.allImgs.length)%state.allImgs.length;state.zoomed=false;state.renderSlide();return;
+            state.index=(state.index-1+state.allImgs.length)%state.allImgs.length;state.zoomed=false;state.renderSlide();dlg.querySelector('[data-lightbox-prev]')?.focus();return;
           }
           if(ev.target.closest('[data-lightbox-next]')){
-            state.index=(state.index+1)%state.allImgs.length;state.zoomed=false;state.renderSlide();return;
+            state.index=(state.index+1)%state.allImgs.length;state.zoomed=false;state.renderSlide();dlg.querySelector('[data-lightbox-next]')?.focus();return;
           }
         });
       }
-      const state={allImgs,index,zoomed:false,clickedImg,renderSlide:null};
+      const state={allImgs,index,zoomed:false,clickedImg,trigger:clickedImg.closest('[data-chat-lightbox-open]'),renderSlide:null};
       state.renderSlide=function(){
         const current=state.allImgs[state.index]||state.clickedImg;
         const src=current.getAttribute('data-chat-lightbox-src')||current.src||'';
@@ -1317,7 +1323,7 @@
         }
         return;
       }
-      const lightImg=event.target.closest('img[data-chat-lightbox-src]');
+      const lightImg=event.target.closest('[data-chat-lightbox-open]')?.querySelector('img[data-chat-lightbox-src]');
       if(lightImg){
         event.preventDefault();
         openMediaLightbox(lightImg);
@@ -1382,10 +1388,11 @@
       badges.forEach(b=>{
         b.classList.toggle('is-fallback',!isOnline||isReconnecting);
         b.classList.toggle('is-offline',isOffline);
-        b.title=isRealtime?'Thời gian thực (SSE 0ms)':(isOffline?'Mất kết nối mạng':(isReconnecting?'Đang kết nối lại...':'Sẵn sàng kết nối'));
+        b.title=isRealtime?'Thời gian thực (SSE)':(isOffline?'Mất kết nối mạng':(isReconnecting?'Đang kết nối lại...':'Sẵn sàng kết nối'));
       });
       labels.forEach(l=>{
-        l.textContent=isOffline?'Mất mạng':(isReconnecting?'Đang kết nối':(isOnline?'Trực tuyến':'Đang kết nối'));
+        const text=isOffline?'Mất mạng':(isReconnecting?'Đang kết nối':'Trực tuyến');
+        if(l.textContent!==text)l.textContent=text;
       });
     };
     const poll = (window.GAERUCareLive && typeof window.GAERUCareLive.poll === 'function')

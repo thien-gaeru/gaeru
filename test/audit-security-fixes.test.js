@@ -366,9 +366,11 @@ test('audit fixes: checkout cart check-prices, marketing quote soft-delete filte
   await cust.ok('/api/customer/marketing/claim', { method: 'POST', body: { code: 'CAPTEST' } });
 
   // Soft-deleted product is ignored by PUT /cart and rejected by /marketing/quote
+  const currentCart = await cust.ok('/api/customer/cart');
   const putCartRes = await cust.ok('/api/customer/cart', {
     method: 'PUT',
     body: {
+      revision: currentCart.revision,
       items: [
         { variantId: v1.id, quantity: 1 },
         { variantId: v2.id, quantity: 1 },
@@ -1666,7 +1668,10 @@ test('batch 3 medium-severity fixes: [M-01] through [M-09]', async (t) => {
     assert.match(watchdogSrc, /typeof process\.stderr\.on\s*===\s*['"]function['"]/);
 
     const cutoverSrc = fs.readFileSync(cutoverPs1, 'utf8');
-    assert.match(cutoverSrc, /\$_\.CommandLine\s+-like\s+"\*gaeru\*"/);
+    assert.match(cutoverSrc, /ProcessId=\$pidText/);
+    assert.match(cutoverSrc, /\$candidate\.CommandLine\.IndexOf\(\$CommandIdentity/);
+    assert.match(cutoverSrc, /127\.0\.0\.1:3000\/readyz/);
+    assert.doesNotMatch(cutoverSrc, /CommandLine\s+-like\s+"\*tunnel\*"/);
 
     for (const psFile of [pullPs1, restorePs1, cutoverPs1]) {
       assertPowerShellAst(sub, psFile);

@@ -93,8 +93,7 @@ async function issueInvoiceForDocument() { throw protocolUnavailable(); }
 
 
 async function ensureMisaRetryTable(client) {
-  try {
-    await client.query(`
+  await client.query(`
       CREATE TABLE IF NOT EXISTS misa_einvoice_retry_queue (
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
         order_id uuid NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
@@ -108,16 +107,12 @@ async function ensureMisaRetryTable(client) {
         UNIQUE(order_id)
       );
       CREATE INDEX IF NOT EXISTS idx_misa_retry_pending ON misa_einvoice_retry_queue(next_attempt_at) WHERE status = 'pending';
-    `);
-  } catch (err) {
-    // If table already exists or client error, tolerate gracefully
-  }
+  `);
 }
 
-async function enqueueInvoiceRetry(pool, orderId, error, config = {}) {
+async function enqueueInvoiceRetry(pool, orderId, _error, config = {}) {
   try {
     await ensureMisaRetryTable(pool);
-    const errMsg = String(error?.message || error || 'Lỗi không xác định');
     const qRes = await pool.query(
       `INSERT INTO misa_einvoice_retry_queue (order_id, attempts, last_error, next_attempt_at, status, updated_at)
        VALUES ($1, 1, $2, now() + interval '5 minutes', 'pending', now())
@@ -135,7 +130,7 @@ async function enqueueInvoiceRetry(pool, orderId, error, config = {}) {
          END,
          updated_at = now()
        RETURNING status, attempts`,
-      [orderId, errMsg]
+      [orderId, 'MISA_INVOICE_RETRY_FAILED']
     );
     const row = qRes.rows?.[0];
     if (row?.status === 'failed') {
@@ -143,7 +138,7 @@ async function enqueueInvoiceRetry(pool, orderId, error, config = {}) {
         require('./admin-notifications').notifyAdminPushBackground(pool, config || {}, {
           requiredPermissions: ['orders.read', 'invoice.approve'],
           title: '⚠️ Hóa đơn MISA · Phát hành thất bại',
-          body: `Đơn ${orderId} thất bại sau ${row.attempts} lần thử (${errMsg.slice(0, 120)}).`,
+          body: `Đơn ${orderId} chưa phát hành được hóa đơn sau ${row.attempts} lần thử. Mở hồ sơ để kiểm tra.`,
           target: 'business',
           tag: 'misa:' + orderId
         });
@@ -161,12 +156,11 @@ async function dequeueInvoiceSuccess(pool, orderId) {
 }
 
 async function retryPendingInvoices(pool, config = {}, { fetcher, limit = 50 } = {}) {
+  const batchSize = Math.max(1, Math.min(100, Math.trunc(Number(limit)) || 50));
   try {
     await ensureMisaRetryTable(pool);
     // 1. Quét các mục đang chờ trong misa_einvoice_retry_queue đến hạn
-    let queuedRows = [];
-    try {
-      const qRes = await pool.query(
+    const queued = await pool.query(
         `SELECT q.order_id AS "orderId", q.attempts, o.order_number AS "orderNumber"
          FROM misa_einvoice_retry_queue q
          JOIN orders o ON o.id = q.order_id
@@ -175,15 +169,11 @@ async function retryPendingInvoices(pool, config = {}, { fetcher, limit = 50 } =
            AND o.return_completed_at IS NULL
          ORDER BY q.next_attempt_at ASC
          LIMIT $1`,
-        [Math.max(1, Math.min(100, Number(limit) || 50))]
-      );
-      queuedRows = qRes.rows || [];
-    } catch (_) {}
+      [batchSize]
+    );
 
     // 2. Quét các đơn completed + paid chưa có hóa đơn và chưa vào queue (loại trừ đơn đã hoàn trả)
-    let missingRows = [];
-    try {
-      const mRes = await pool.query(
+    const missing = await pool.query(
         `SELECT o.id AS "orderId", 0 AS attempts, o.order_number AS "orderNumber"
          FROM orders o
          WHERE o.status = 'completed' AND o.payment_status = 'paid'
@@ -192,41 +182,46 @@ async function retryPendingInvoices(pool, config = {}, { fetcher, limit = 50 } =
            AND NOT EXISTS (SELECT 1 FROM misa_einvoice_retry_queue q WHERE q.order_id = o.id)
          ORDER BY o.updated_at ASC
          LIMIT $1`,
-        [Math.max(1, Math.min(100, Number(limit) || 50))]
-      );
-      missingRows = mRes.rows || [];
-    } catch (_) {}
+      [batchSize]
+    );
 
-    const allCandidates = [...queuedRows, ...missingRows].slice(0, Number(limit) || 50);
+    const allCandidates = [...queued.rows, ...missing.rows].slice(0, batchSize);
     const results = [];
     for (const order of allCandidates) {
+      const reference = { orderId: order.orderId, orderNumber: order.orderNumber };
       try {
         const res = await autoIssueForOrder(pool, config, order.orderId, { fetcher, manual: false });
+        if (res?.skipped) {
+          results.push({ ...reference, success: false, skipped: true, reason: res.reason });
+          continue;
+        }
         if (res?.success) {
           await dequeueInvoiceSuccess(pool, order.orderId);
-        } else if (res?.skipped) {
-          // Chỉ đưa vào hàng đợi thử lại với lỗi tạm thời; không báo lỗi đỏ khi MISA đang tắt/chưa nghiệm thu
-          if (!['misa_protocol_unverified', 'misa_disabled', 'not_configured', 'already_issued'].includes(res.reason)) {
-            await enqueueInvoiceRetry(pool, order.orderId, res.reason || res.message, config);
-          }
+          results.push({ ...reference, success: true });
+          continue;
         }
-        results.push({ orderId: order.orderId, orderNumber: order.orderNumber, success: true, ...res });
-      } catch (err) {
-        await enqueueInvoiceRetry(pool, order.orderId, err.message, config);
-        results.push({ orderId: order.orderId, orderNumber: order.orderNumber, success: false, error: err.message });
+      } catch {
+        // The queue and operator notices use a fixed error code.
       }
+      await enqueueInvoiceRetry(pool, order.orderId, undefined, config);
+      results.push({ ...reference, success: false, error: 'MISA_INVOICE_RETRY_FAILED' });
     }
+    const skippedCount = results.filter(result => result.skipped).length;
+    const issuedCount = results.filter(result => result.success).length;
     return {
       success: true,
       pendingCount: allCandidates.length,
-      retriedCount: results.length,
+      retriedCount: results.length - skippedCount,
+      skippedCount,
+      issuedCount,
+      failedCount: results.length - skippedCount - issuedCount,
       results,
       scannedAt: new Date().toISOString()
     };
-  } catch (err) {
+  } catch {
     return {
       success: false,
-      error: err.message,
+      error: 'MISA_RETRY_SCAN_FAILED',
       scannedAt: new Date().toISOString()
     };
   }
@@ -241,10 +236,9 @@ function startMisaRetryScheduler(pool, config = {}, intervalMs = 30 * 60 * 1000)
     noop.active = false;
     return noop;
   }
-  const timer = setInterval(() => {
-    retryPendingInvoices(pool, config).catch((e) => {
-      console.warn('[MISA Retry Scheduler] Background sweep failed:', e.message);
-    });
+  const timer = setInterval(async () => {
+    const result = await retryPendingInvoices(pool, config);
+    if (!result.success) console.warn('[MISA Retry Scheduler] Background sweep failed:', result.error);
   }, Math.max(60000, Number(intervalMs) || 1800000));
   if (timer.unref) timer.unref();
   const stopper = () => clearInterval(timer);

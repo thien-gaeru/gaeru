@@ -13,6 +13,7 @@
  */
 
 const express = require('express');
+const { randomUUID } = require('node:crypto');
 const { getSystemHealth } = require('./security-shield');
 const { withTransaction } = require('./db');
 const { appendAudit } = require('./audit');
@@ -361,24 +362,18 @@ function createInternalAiRouter(pool, config) {
   }
 
   // Tool 6: Đề xuất hành động quản trị (Action Card Creation)
-  async function toolProposeAction({ actionType, title, description, payload }, user, threadId) {
+  async function toolProposeAction({ actionType, title, description, payload }, user) {
     if (!hasActionPermission(user, actionType)) {
       throw Object.assign(new Error('Bạn không có quyền đề xuất hoặc thực thi thao tác quản trị này.'), { status: 403 });
     }
-    const res = await pool.query(`
-      INSERT INTO internal_ai_action_logs (thread_id, action_type, payload, created_by)
-      VALUES ($1, $2, $3, $4)
-      RETURNING id, action_type, payload, status, created_at
-    `, [threadId, actionType, JSON.stringify(payload || {}), user?.username || 'admin']);
-
-    const action = res.rows[0];
+    const id = randomUUID();
     return {
-      id: action.id,
-      actionId: action.id,
+      id,
+      actionId: id,
       actionType,
       title: title || 'Hành động quản trị đề xuất',
       description: description || 'Nhấn Xác nhận để thực thi hành động này trên hệ thống.',
-      payload: action.payload,
+      payload: payload || {},
       status: 'pending'
     };
   }
@@ -480,7 +475,7 @@ Quy tắc cốt lõi:
 5. Tuân thủ phân quyền RBAC nghiêm ngặt theo vai trò người dùng.`;
 
   // Thực thi Function Calling logic
-  async function executeAgentTurn({ userQuestion, history = [], user, threadId, aiConfig, readOnly = false }) {
+  async function executeAgentTurn({ userQuestion, history = [], user, aiConfig, readOnly = false }) {
     const lower = userQuestion.toLowerCase();
     const norm = expandQueryVi(userQuestion);
     const toolResults = [];
@@ -530,7 +525,7 @@ Quy tắc cốt lõi:
           orderNumber: matchedOrder.order_number,
           targetStatus: 'processing'
         }
-      }, user, threadId);
+      }, user);
       toolResults.push({ tool: 'propose_action', data: actionCard });
     }
 
@@ -544,7 +539,7 @@ Quy tắc cốt lõi:
           orderId: matchedOrder.id,
           orderNumber: matchedOrder.order_number
         }
-      }, user, threadId);
+      }, user);
       toolResults.push({ tool: 'propose_action', data: actionCard });
     }
 
@@ -560,7 +555,7 @@ Quy tắc cốt lõi:
           orderNumber: matchedOrder.order_number,
           trackingNumber: matchedOrder.tracking_number
         }
-      }, user, threadId);
+      }, user);
       toolResults.push({ tool: 'propose_action', data: actionCard });
     }
 
@@ -614,7 +609,7 @@ Quy tắc cốt lõi:
           endsAt: new Date(Date.now() + 7 * 86400000).toISOString(),
           totalLimit: 50
         }
-      }, user, threadId);
+      }, user);
 
       toolResults.push({ tool: 'propose_action', data: actionCard });
     }
@@ -644,34 +639,26 @@ Quy tắc cốt lõi:
             code: targetVoucher.code,
             title: targetVoucher.title
           }
-        }, user, threadId);
+        }, user);
         toolResults.push({ tool: 'propose_action', data: actionCard });
       }
     }
 
     if (!readOnly && !actionCard && (isCancelCampaignIntent || isDeleteCampaignIntent) && hasActionPermission(user, isDeleteCampaignIntent ? 'delete_campaign' : 'cancel_campaign')) {
-      const campNameMatch = userQuestion.match(/(?:chiến\s+dịch(?:\s+khuyến\s+mại|\s+khuyến\s+mãi)?|campaign|flash\s+sale)\s+([^\n,.!?]{2,80})/i);
-      const rawCampName = campNameMatch ? campNameMatch[1].trim() : '';
-      const requestedName = /^(?:khuyến\s+mại|khuyến\s+mãi)$/i.test(rawCampName) ? '' : rawCampName;
+      const campaignId = userQuestion.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/ig) || [];
       let targetCampaign = null;
-      try {
-        if (requestedName) {
-          const escapedName = requestedName.toLowerCase().replace(/[\\%_]/g, '\\$&');
-          const cRes = await pool.query("SELECT id, title, active FROM marketing_campaigns WHERE lower(title) LIKE '%' || $1 || '%' ESCAPE '\\' OR id::text = $2 ORDER BY created_at DESC LIMIT 1", [escapedName, requestedName]);
-          if (cRes.rows.length) targetCampaign = { ...cRes.rows[0], type: 'campaign' };
-          if (!targetCampaign) {
-            const pRes = await pool.query("SELECT id, title, active FROM product_promotions WHERE lower(title) LIKE '%' || $1 || '%' ESCAPE '\\' OR id::text = $2 ORDER BY created_at DESC LIMIT 1", [escapedName, requestedName]);
-            if (pRes.rows.length) targetCampaign = { ...pRes.rows[0], type: 'promotion' };
-          }
-        } else {
-          const cRes = await pool.query('SELECT id, title, active FROM marketing_campaigns ORDER BY created_at DESC LIMIT 1');
-          if (cRes.rows.length) targetCampaign = { ...cRes.rows[0], type: 'campaign' };
-          if (!targetCampaign) {
-            const pRes = await pool.query('SELECT id, title, active FROM product_promotions ORDER BY created_at DESC LIMIT 1');
-            if (pRes.rows.length) targetCampaign = { ...pRes.rows[0], type: 'promotion' };
-          }
-        }
-      } catch (_) {}
+      if (campaignId.length === 1) {
+        const matches = (await pool.query(`
+          SELECT id,title,version,'campaign' AS type FROM marketing_campaigns WHERE id=$1
+          UNION ALL
+          SELECT id,title,version,'promotion' AS type FROM product_promotions WHERE id=$1
+        `, [campaignId[0]])).rows;
+        if (matches.length === 1) targetCampaign = matches[0];
+      }
+      if (!targetCampaign) return {
+        content: 'Vui lòng chọn đúng chiến dịch trong mục Marketing và cung cấp ID của chiến dịch để xác nhận thao tác.',
+        toolResults: [], actionCard: null
+      };
       if (targetCampaign) {
         const isDelete = isDeleteCampaignIntent;
         actionCard = await toolProposeAction({
@@ -681,9 +668,10 @@ Quy tắc cốt lõi:
           payload: {
             campaignId: targetCampaign.id,
             title: targetCampaign.title,
-            type: targetCampaign.type
+            type: targetCampaign.type,
+            version: targetCampaign.version
           }
-        }, user, threadId);
+        }, user);
         toolResults.push({ tool: 'propose_action', data: actionCard });
       }
     }
@@ -834,12 +822,12 @@ Quy tắc cốt lõi:
     }
 
     // 3. Tổng hợp phản hồi chính xác, súc tích, đúng trọng tâm câu hỏi
-    let dynamicShippingPhrase = 'Freeship toàn quốc';
+    let dynamicShippingPhrase = 'phí giao hàng được xác nhận trước khi đặt hàng';
     try {
       const liveFacts = await require('./chat-web-knowledge').loadLiveSiteFacts(pool);
       const nationwideFee = liveFacts?.shippingRates?.['Toàn quốc'];
       if (liveFacts?.shippingNote) dynamicShippingPhrase = liveFacts.shippingNote;
-      else if (nationwideFee === undefined) dynamicShippingPhrase = 'Freeship đơn từ 500.000 ₫';
+      else if (nationwideFee === 0 && Object.keys(liveFacts.shippingRates).length === 1) dynamicShippingPhrase = 'miễn phí giao hàng toàn quốc';
       else if (Number(nationwideFee) > 0) dynamicShippingPhrase = `phí ship đồng giá ${formatVnd(nationwideFee)}`;
     } catch (_) {}
 
@@ -857,7 +845,7 @@ Quy tắc cốt lõi:
   }
 
   // Bộ tổng hợp phản hồi chính xác, ngắn gọn, không lan man của GAERU AI
-  function synthesizeDeterministicResponse(question, toolResults, actionCard, user, dynamicShippingPhrase = 'Freeship toàn quốc') {
+  function synthesizeDeterministicResponse(question, toolResults, actionCard, user, dynamicShippingPhrase = 'phí giao hàng được xác nhận trước khi đặt hàng') {
     const norm = expandQueryVi(question);
     const detailed = isExplicitDetailedRequest(norm);
     const userTitle = user?.isOwner ? 'CEO' : (user?.username || 'Quản trị viên');
@@ -1070,7 +1058,7 @@ Quy tắc cốt lõi:
       } else if (hasAnyBoundaryTerm(norm, ['viet', 'soan', 'mau tin nhan', 'caption', 'kich ban', 'bai dang', 'xin loi khach'])) {
         if (hasAnyBoundaryTerm(norm, ['xin loi', 'giao tre', 'cham'])) {
           out += `Mẫu tin nhắn xin lỗi giao trễ:\n\n` +
-            `> *"Chào anh/chị, GAERU xin lỗi vì đơn hàng giao chậm hơn dự kiến. Bên mình đã làm việc trực tiếp với Viettel Post để ưu tiên phát sớm nhất tới anh/chị. Cảm ơn anh/chị đã thông cảm và đồng hành cùng GAERU ạ!"*`;
+            `> *"Chào anh/chị, GAERU xin lỗi vì đơn hàng giao chậm hơn dự kiến. Bên mình sẽ kiểm tra tình trạng vận chuyển và cập nhật lại cho anh/chị. Cảm ơn anh/chị đã thông cảm và đồng hành cùng GAERU ạ!"*`;
         } else if (hasBoundaryTerm(norm, 'p01')) {
           out += `Bản thảo giới thiệu **GAERU P01 (Gimbal AI quay theo người)**:\n\n` +
             `> Tự quay một mình vẫn luôn gọn khung hình với **GAERU P01** — tự động nhận diện và xoay 360° theo người không cần app, pin ~6–8 giờ, hỗ trợ bản để bàn hoặc chân 2m1. Bảo hành 12 tháng 1 đổi 1.`;
@@ -1098,6 +1086,70 @@ Quy tắc cốt lõi:
 
   const resolveAiActorId = (admin) => admin?.id || (admin?.source === 'bootstrap' ? `owner:${admin.username || 'owner'}` : (admin?.username || 'admin'));
 
+  function aiContext(admin) {
+    const owner = Boolean(admin?.isOwner || admin?.role === 'owner' || admin?.source === 'bootstrap');
+    return { owner, permissions: owner ? [] : [...new Set(admin?.permissions || [])].sort() };
+  }
+
+  async function accessibleThread(db, id, admin, { write = false } = {}) {
+    const actorId = resolveAiActorId(admin);
+    const current = aiContext(admin);
+    const thread = (await db.query(`
+      SELECT id, title, user_id AS "userId", user_role AS "userRole", metadata,
+             created_at AS "createdAt", updated_at AS "updatedAt"
+      FROM internal_ai_threads
+      WHERE id = $1 AND (user_id = $2 OR $3::boolean)
+    `, [id, actorId, current.owner])).rows[0];
+    if (!thread) return null;
+    const saved = thread.metadata?.accessContext;
+    if (write) {
+      if ((thread.userId ?? thread.user_id) !== actorId || !saved ||
+          saved.owner !== current.owner || !Array.isArray(saved.permissions) ||
+          saved.permissions.length !== current.permissions.length ||
+          !saved.permissions.every(p => current.permissions.includes(p))) return null;
+    } else if (!current.owner && (!saved || saved.owner !== false ||
+        !Array.isArray(saved.permissions) || !saved.permissions.every(p => current.permissions.includes(p)))) {
+      return null;
+    }
+    const { metadata, userId, user_id, ...safe } = thread;
+    return safe;
+  }
+
+  async function readThreadHistory(threadId) {
+    return (await pool.query(`
+      SELECT role, content FROM (
+        SELECT role, content, created_at, id FROM internal_ai_messages
+        WHERE thread_id = $1 ORDER BY created_at DESC, id DESC LIMIT 10
+      ) recent ORDER BY created_at ASC, id ASC
+    `, [threadId])).rows;
+  }
+
+  async function saveThreadTurn(thread, question, result, actor) {
+    return runAtomic(pool, async db => {
+      await db.query(`
+        INSERT INTO internal_ai_messages (thread_id, role, content, created_at) VALUES ($1, $2, $3, clock_timestamp())
+      `, [thread.id, 'user', question]);
+      const card = result.actionCard;
+      if (card) {
+        await db.query(`
+          INSERT INTO internal_ai_action_logs (thread_id, action_type, payload, created_by, id)
+          VALUES ($1, $2, $3, $4, $5)
+        `, [thread.id, card.actionType, JSON.stringify(card.payload), actor?.username || 'admin', card.actionId]);
+      }
+      const message = (await db.query(`
+        INSERT INTO internal_ai_messages (thread_id, role, content, tool_results, action_card, created_at)
+        VALUES ($1, $2, $3, $4, $5, clock_timestamp())
+        RETURNING id, role, content, tool_results AS "toolResults", action_card AS "actionCard", created_at AS "createdAt"
+      `, [thread.id, 'assistant', result.content, JSON.stringify(result.toolResults || []), card ? JSON.stringify(card) : null])).rows[0];
+      const title = question.slice(0, 40) + (question.length > 40 ? '...' : '');
+      await db.query(`
+        UPDATE internal_ai_threads SET title = CASE WHEN title = 'Hội thoại mới' THEN $2 ELSE title END,
+          updated_at = now() WHERE id = $1
+      `, [thread.id, title]);
+      return message;
+    });
+  }
+
   // 1. Lấy danh sách hội thoại của user
   router.get('/threads', async (req, res, next) => {
     try {
@@ -1105,10 +1157,16 @@ Quy tắc cốt lõi:
       const rows = (await pool.query(`
         SELECT id, title, created_at AS "createdAt", updated_at AS "updatedAt"
         FROM internal_ai_threads
-        WHERE user_id = $1 OR ($2::boolean = true AND user_id = 'admin')
+        WHERE (user_id = $1 OR ($2::boolean AND user_id = 'admin'))
+          AND ($3::boolean OR (
+            metadata->'accessContext'->'owner' = 'false'::jsonb
+            AND jsonb_typeof(metadata->'accessContext'->'permissions') = 'array'
+            AND metadata->'accessContext'->'permissions' <@ $4::jsonb
+          ))
         ORDER BY updated_at DESC
         LIMIT 20
-      `, [userId, Boolean(req.admin?.source === 'bootstrap')])).rows;
+      `, [userId, Boolean(req.admin?.source === 'bootstrap'),
+        aiContext(req.admin).owner, JSON.stringify(aiContext(req.admin).permissions)])).rows;
       res.json({ threads: rows });
     } catch (e) {
       next(e);
@@ -1124,10 +1182,10 @@ Quy tắc cốt lõi:
       const title = (req.body?.title || 'Hội thoại mới').trim().slice(0, 100);
 
       const row = (await pool.query(`
-        INSERT INTO internal_ai_threads (user_id, user_role, user_name, title)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO internal_ai_threads (user_id, user_role, user_name, title, metadata)
+        VALUES ($1, $2, $3, $4, $5::jsonb)
         RETURNING id, title, created_at AS "createdAt", updated_at AS "updatedAt"
-      `, [userId, userRole, userName, title])).rows[0];
+      `, [userId, userRole, userName, title, JSON.stringify({ accessContext: aiContext(req.admin) })])).rows[0];
 
       res.status(201).json({ thread: row });
     } catch (e) {
@@ -1143,13 +1201,7 @@ Quy tắc cốt lõi:
     try {
       const threadId = req.params.id;
       if (!isUuid(threadId)) return res.status(400).json({ error: 'Mã hội thoại không hợp lệ.' });
-      const userId = resolveAiActorId(req.admin);
-      const isOwner = req.admin?.isOwner || req.admin?.role === 'owner';
-      const thread = (await pool.query(`
-        SELECT id, title, user_role AS "userRole", created_at AS "createdAt", updated_at AS "updatedAt"
-        FROM internal_ai_threads
-        WHERE id = $1 AND (user_id = $2 OR $3 = true)
-      `, [threadId, userId, isOwner])).rows[0];
+      const thread = await accessibleThread(pool, threadId, req.admin);
 
       if (!thread) return res.status(404).json({ error: 'Không tìm thấy phiên hội thoại.' });
 
@@ -1229,55 +1281,11 @@ Quy tắc cốt lõi:
       if (!question) return res.status(400).json({ error: 'Nội dung câu hỏi không được để trống.' });
       if (question.length > 2000) return res.status(400).json({ error: 'Câu hỏi tối đa 2000 ký tự.' });
 
-      const userId = resolveAiActorId(req.admin);
-      const isOwner = req.admin?.isOwner || req.admin?.role === 'owner';
-      const thread = (await pool.query(`
-        SELECT id, title 
-        FROM internal_ai_threads 
-        WHERE id = $1 AND (user_id = $2 OR $3 = true)
-      `, [threadId, userId, isOwner])).rows[0];
-      if (!thread) return res.status(404).json({ error: 'Không tìm thấy phiên hội thoại.' });
-
-      // Lưu câu hỏi của user
-      await pool.query(`
-        INSERT INTO internal_ai_messages (thread_id, role, content)
-        VALUES ($1, $2, $3)
-      `, [threadId, 'user', question]);
-
-      // Lấy lịch sử hội thoại gần nhất
-      const history = (await pool.query(`
-        SELECT role, content FROM (
-          SELECT role, content, created_at, id
-          FROM internal_ai_messages
-          WHERE thread_id = $1
-          ORDER BY created_at DESC, id DESC
-          LIMIT 10
-        ) recent
-        ORDER BY created_at ASC, id ASC
-      `, [threadId])).rows;
-
-      // Thực thi Agent Turn GAERU AI
-      const turnResult = await executeAgentTurn({
-        userQuestion: question,
-        history,
-        user: req.admin,
-        threadId
-      });
-
-      // Lưu phản hồi của Assistant
-      const assistantMsg = (await pool.query(`
-        INSERT INTO internal_ai_messages (thread_id, role, content, tool_results, action_card)
-        VALUES ($1, $2, $3, $4, $5)
-        RETURNING id, role, content, tool_results AS "toolResults", action_card AS "actionCard", created_at AS "createdAt"
-      `, [threadId, 'assistant', turnResult.content, JSON.stringify(turnResult.toolResults || []), turnResult.actionCard ? JSON.stringify(turnResult.actionCard) : null])).rows[0];
-
-      // Cập nhật tiêu đề nếu phiên mới
-      if (thread.title === 'Hội thoại mới') {
-        const newTitle = question.slice(0, 40) + (question.length > 40 ? '...' : '');
-        await pool.query(`UPDATE internal_ai_threads SET title = $1, updated_at = NOW() WHERE id = $2`, [newTitle, threadId]);
-      } else {
-        await pool.query(`UPDATE internal_ai_threads SET updated_at = NOW() WHERE id = $1`, [threadId]);
-      }
+      const thread = await accessibleThread(pool, threadId, req.admin, { write: true });
+      if (!thread) return res.status(404).json({ error: 'Phiên hội thoại không còn khả dụng. Vui lòng mở hội thoại mới.' });
+      const history = await readThreadHistory(threadId);
+      const turnResult = await executeAgentTurn({ userQuestion: question, history, user: req.admin });
+      const assistantMsg = await saveThreadTurn(thread, question, turnResult, req.admin);
 
       res.json({
         answer: assistantMsg.content,
@@ -1310,15 +1318,7 @@ Quy tắc cốt lõi:
       return res.status(400).send('Câu hỏi tối đa 2000 ký tự.');
     }
 
-    // Bảo mật F02: Xác thực quyền sở hữu thread trước khi stream
-    const userId = req.admin?.id || 'admin';
-    const isOwner = Boolean(req.admin?.isOwner || req.admin?.role === 'owner' || req.admin?.source === 'bootstrap');
-    const thread = (await pool.query(`
-      SELECT id, title 
-      FROM internal_ai_threads 
-      WHERE id = $1 AND (user_id = $2 OR $3 = true)
-    `, [threadId, userId, isOwner])).rows[0];
-
+    const thread = await accessibleThread(pool, threadId, req.admin, { write: !readOnly });
     if (!thread) {
       return res.status(404).send('Không tìm thấy phiên hội thoại hoặc không có quyền truy cập');
     }
@@ -1363,34 +1363,15 @@ Quy tắc cốt lõi:
     try {
       sendEvent('status', { message: 'Đang kết nối cơ sở dữ liệu và phân tích...' });
 
-      let history = [];
-      if (!readOnly) {
-        // Chỉ lưu DB trên POST (GET SSE giữ read-only tuyệt đối, tránh CSRF đột biến)
-        await pool.query(`
-          INSERT INTO internal_ai_messages (thread_id, role, content)
-          VALUES ($1, $2, $3)
-        `, [threadId, 'user', cleanQuestion]);
-
-        history = (await pool.query(`
-          SELECT role, content FROM (
-            SELECT id, role, content, created_at
-            FROM internal_ai_messages
-            WHERE thread_id = $1
-            ORDER BY created_at DESC, id DESC
-            LIMIT 10
-          ) recent
-          ORDER BY created_at ASC, id ASC
-        `, [threadId]))?.rows || [];
-      }
-
+      const history = readOnly ? [] : await readThreadHistory(threadId);
       const turnResult = await executeAgentTurn({
         userQuestion: cleanQuestion,
         history,
         user: req.admin,
-        threadId,
         readOnly
       });
 
+      const assistantMsg = readOnly ? null : await saveThreadTurn(thread, cleanQuestion, turnResult, req.admin);
       sendEvent('tools', { toolResults: turnResult.toolResults });
 
       // Sửa F11: Phát đầy đủ 100% các từ qua sự kiện SSE token (theo nhóm 3 từ để mượt mà, không rơi từ)
@@ -1419,14 +1400,6 @@ Quy tắc cốt lõi:
           actionCard: null
         });
       } else {
-        const assistantMsg = (await pool.query(`
-          INSERT INTO internal_ai_messages (thread_id, role, content, tool_results, action_card)
-          VALUES ($1, $2, $3, $4, $5)
-          RETURNING id, role, content, tool_results AS "toolResults", action_card AS "actionCard", created_at AS "createdAt"
-        `, [threadId, 'assistant', turnResult.content, JSON.stringify(turnResult.toolResults || []), turnResult.actionCard ? JSON.stringify(turnResult.actionCard) : null])).rows[0];
-
-        await pool.query(`UPDATE internal_ai_threads SET updated_at = NOW() WHERE id = $1`, [threadId]);
-
         sendEvent('done', { message: assistantMsg, actionCard: turnResult.actionCard });
       }
       if (!res.writableEnded) res.end();
@@ -1463,6 +1436,14 @@ Quy tắc cốt lõi:
   });
 
   // 7. Xác nhận thực thi hành động từ Thẻ Action Card
+  async function verifyCampaignTarget(client, payload) {
+    const table = payload.type === 'promotion' ? 'product_promotions' : 'marketing_campaigns';
+    const result = await client.query(`SELECT title, version FROM ${table} WHERE id=$1 FOR UPDATE`, [payload.campaignId]);
+    if (!result.rows[0] || result.rows[0].title !== payload.title || result.rows[0].version !== payload.version) {
+      throw Object.assign(new Error('Chiến dịch đã thay đổi. Vui lòng chọn lại chiến dịch trước khi xác nhận.'), { status: 409 });
+    }
+  }
+
   router.post('/actions/:actionId/execute', async (req, res, next) => {
     try {
       const actionId = req.params.actionId;
@@ -1476,13 +1457,16 @@ Quy tắc cốt lõi:
 
       const phase1 = await runAtomic(pool, async (client) => {
         const row = (await client.query(`
-          SELECT id, action_type AS "actionType", payload, status, created_by AS "createdBy", executed_at AS "executedAt"
+          SELECT id, action_type AS "actionType", payload, status, created_by AS "createdBy", thread_id AS "threadId", executed_at AS "executedAt"
           FROM internal_ai_action_logs
           WHERE id = $1
           FOR UPDATE
         `, [actionId])).rows[0];
 
         if (!row) return { status: 404, body: { error: 'Không tìm thấy thẻ hành động.' } };
+        if (!isOwner && (!row.threadId || !await accessibleThread(client, row.threadId, req.admin, { write: true }))) {
+          return { status: 403, body: { error: 'Phiên của thẻ hành động không còn khả dụng.' } };
+        }
         if (row.status === 'executing' && row.executedAt && (Date.now() - new Date(row.executedAt).getTime()) > 120000) {
           if (externalActions.has(row.actionType)) {
             await client.query(
@@ -1561,6 +1545,7 @@ Quy tắc cốt lõi:
           try { require('./cache').invalidateTags(['promotions', 'vouchers', 'catalog', 'product:list']); } catch (_) {}
           result = { success: true, message: `Đã xóa vĩnh viễn mã voucher ${p.code} khỏi cơ sở dữ liệu!`, voucherId: p.voucherId, actionType: 'delete_voucher' };
         } else if (row.actionType === 'cancel_campaign') {
+          await verifyCampaignTarget(client, p);
           if (p.type === 'promotion') {
             await client.query('UPDATE product_promotions SET active=false, version=version+1, updated_at=now() WHERE id=$1', [p.campaignId]);
           } else {
@@ -1570,6 +1555,7 @@ Quy tắc cốt lõi:
           try { require('./cache').invalidateTags(['promotions', 'campaigns', 'catalog', 'product:list', 'search-index']); } catch (_) {}
           result = { success: true, message: `Đã dừng kích hoạt chiến dịch "${p.title}" thành công!`, campaignId: p.campaignId, actionType: 'cancel_campaign' };
         } else if (row.actionType === 'delete_campaign') {
+          await verifyCampaignTarget(client, p);
           if (p.type === 'promotion') {
             await client.query('DELETE FROM product_promotion_variants WHERE promotion_id=$1', [p.campaignId]);
             await client.query('DELETE FROM product_promotions WHERE id=$1', [p.campaignId]);
@@ -1699,13 +1685,16 @@ Quy tắc cốt lõi:
 
       const out = await runAtomic(pool, async (client) => {
         const row = (await client.query(`
-          SELECT id, action_type AS "actionType", status, created_by AS "createdBy"
+          SELECT id, action_type AS "actionType", status, created_by AS "createdBy", thread_id AS "threadId"
           FROM internal_ai_action_logs
           WHERE id = $1
           FOR UPDATE
         `, [actionId])).rows[0];
 
         if (!row) return { status: 404, body: { error: 'Không tìm thấy thẻ hành động.' } };
+        if (!isOwner && (!row.threadId || !await accessibleThread(client, row.threadId, req.admin, { write: true }))) {
+          return { status: 403, body: { error: 'Phiên của thẻ hành động không còn khả dụng.' } };
+        }
         if (row.createdBy && !isOwner && row.createdBy !== actor.username) {
           return { status: 403, body: { error: 'Bạn không có quyền hủy thẻ hành động do nhân sự khác tạo.' } };
         }

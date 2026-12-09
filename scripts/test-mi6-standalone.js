@@ -9,16 +9,37 @@
 
 const { Pool } = require('pg');
 const { execFileSync } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 
-const MI6_HOST = process.env.MI6_HOST;
-if (process.env.GAERU_ALLOW_LIVE_MI6_TEST !== '1' || !MI6_HOST) {
-  throw new Error('Set GAERU_ALLOW_LIVE_MI6_TEST=1 and MI6_HOST=<host> before running test-mi6-standalone.js');
+const MI6_HOST = '127.0.0.1';
+const runId = process.env.GAERU_MI6_FIXTURE_RUN_ID;
+if (process.env.GAERU_RUN_MI6_FIXTURE !== '1' || process.env.GAERU_ALLOW_LIVE_MI6_TEST === '1' ||
+    !/^[a-f0-9-]{36}$/i.test(runId || '')) {
+  throw new Error('Chỉ chạy bộ standalone với cụm thử riêng và GAERU_MI6_FIXTURE_RUN_ID.');
 }
-const MI6_BASE_URL = `http://${MI6_HOST}:3000`;
-const PC_DB_URL = process.env.PC_DB_URL || process.env.DATABASE_URL;
-const MI6_DB_URL = process.env.MI6_DB_URL;
-if (!PC_DB_URL || !MI6_DB_URL) {
-  throw new Error('Set PC_DB_URL (or DATABASE_URL) and MI6_DB_URL before running test-mi6-standalone.js');
+const target = new URL(process.env.GAERU_MI6_FIXTURE_ORIGIN || 'about:blank');
+if (target.protocol !== 'http:' || target.hostname !== MI6_HOST ||
+    !/^\/\s*$/.test(target.pathname) || target.search || target.hash || target.username || target.password ||
+    Number(target.port) < 1024 || target.port === '3000') {
+  throw new Error('Origin fixture phải dùng HTTP loopback ở cổng riêng.');
+}
+const MI6_BASE_URL = target.origin;
+function fixtureDatabase(raw) {
+  const url = new URL(raw || 'about:blank');
+  if (url.protocol !== 'postgresql:' || url.hostname !== MI6_HOST ||
+      Number(url.port) < 1024 || url.port === '5432' ||
+      !/^\/gaeru_test_[a-z0-9_]+$/.test(url.pathname) || url.search || url.hash) {
+    throw new Error('PostgreSQL fixture cần DB gaeru_test_* trên loopback ở cổng riêng.');
+  }
+  return url.href;
+}
+const PC_DB_URL = fixtureDatabase(process.env.PC_DB_URL);
+const MI6_DB_URL = fixtureDatabase(process.env.MI6_DB_URL);
+if (PC_DB_URL === MI6_DB_URL) throw new Error('Cần hai cơ sở dữ liệu thử tách biệt.');
+
+async function fetchFixture(url, options) {
+  if (new URL(url).origin !== MI6_BASE_URL) throw new Error('Origin ngoài phạm vi.');
+  return fetch(url, { ...options, redirect: 'error' });
 }
 
 const poolPC = new Pool({ connectionString: PC_DB_URL, max: 5 });
@@ -49,6 +70,10 @@ function parseTemp(rawVal) {
 }
 
 async function runStandaloneTests() {
+  for (const pool of [poolPC, poolMi6]) {
+    const marker = await pool.query('SELECT 1 FROM gaeru_fixture_runs WHERE id=$1 AND purpose=$2', [runId, 'mi6-standalone']);
+    if (marker.rows.length !== 1) throw new Error('Cơ sở dữ liệu chưa có dấu hiệu fixture của lượt này.');
+  }
   const results = {
     timestamp: new Date().toISOString(),
     nodeEnvironment: 'Xiaomi Mi 6 Standalone HA Node',
@@ -113,7 +138,7 @@ async function runStandaloneTests() {
     const healthzLatencies = [];
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const res = await fetch(`${MI6_BASE_URL}/healthz`, {
+      const res = await fetchFixture(`${MI6_BASE_URL}/healthz`, {
         headers: { 'X-Forwarded-Proto': 'https' }
       });
       const t1 = performance.now();
@@ -129,7 +154,7 @@ async function runStandaloneTests() {
     const apiHealthLatencies = [];
     for (let i = 0; i < 5; i++) {
       const t0 = performance.now();
-      const res = await fetch(`${MI6_BASE_URL}/api/health`, {
+      const res = await fetchFixture(`${MI6_BASE_URL}/api/health`, {
         headers: { 'X-Forwarded-Proto': 'https' }
       });
       const t1 = performance.now();
@@ -175,7 +200,7 @@ async function runStandaloneTests() {
     results.ssr.pages = [];
     for (const page of ssrPages) {
       const t0 = performance.now();
-      const res = await fetch(`${MI6_BASE_URL}${page.path}`, {
+      const res = await fetchFixture(`${MI6_BASE_URL}${page.path}`, {
         headers: { 'X-Forwarded-Proto': 'https' }
       });
       const t1 = performance.now();
@@ -201,7 +226,7 @@ async function runStandaloneTests() {
 
     // Kiểm tra API Catalog
     const t0 = performance.now();
-    const resProducts = await fetch(`${MI6_BASE_URL}/api/products`, {
+    const resProducts = await fetchFixture(`${MI6_BASE_URL}/api/products`, {
       headers: { 'X-Forwarded-Proto': 'https' }
     });
     const t1 = performance.now();
@@ -233,7 +258,7 @@ async function runStandaloneTests() {
     results.media.items = [];
     for (const item of assets) {
       const t0 = performance.now();
-      const res = await fetch(`${MI6_BASE_URL}${item.path}`, {
+      const res = await fetchFixture(`${MI6_BASE_URL}${item.path}`, {
         headers: { 'X-Forwarded-Proto': 'https' }
       });
       const t1 = performance.now();
@@ -268,11 +293,12 @@ async function runStandaloneTests() {
   console.log('\n[5/6] Kiểm thử Quy trình Đặt hàng E2E & Đồng bộ CDC Mi 6 -> PC...');
   let createdOrderId = null;
   let createdOrderNumber = null;
+  const testEmail = `fixture-${randomUUID()}@example.invalid`;
   let testVariantId = '2a6023ad-5c4b-4e37-9ca1-d2e0499585c6'; // M3-G5
 
   try {
     // 5.1 Lấy CSRF token và Cookie từ Mi 6 với HTTPS proto header
-    const csrfRes = await fetch(`${MI6_BASE_URL}/api/csrf`, {
+    const csrfRes = await fetchFixture(`${MI6_BASE_URL}/api/csrf`, {
       headers: { 'X-Forwarded-Proto': 'https' }
     });
     const setCookie = csrfRes.headers.get('set-cookie');
@@ -281,12 +307,10 @@ async function runStandaloneTests() {
     const cookieHeader = setCookie ? setCookie.split(';')[0] : '';
 
     if (!csrfToken || !cookieHeader) throw new Error('Không lấy được CSRF token hoặc session cookie từ Mi 6');
-    console.log(`  ✓ Nhận CSRF Token thành công: ${csrfToken.substring(0, 16)}...`);
-    console.log(`  ✓ Nhận Secure Session Cookie: ${cookieHeader.substring(0, 25)}...`);
+    console.log('  ✓ Đã nhận CSRF token và cookie fixture.');
 
     // 5.2 Đặt hàng thử nghiệm COD trực tiếp lên Mi 6 (tạo số điện thoại và email ngẫu nhiên để tránh rate limiter)
     const testPhone = '098' + Math.floor(1000000 + Math.random() * 9000000);
-    const testEmail = `test.standalone.${Date.now()}@gaeru.com`;
 
     const testOrderPayload = {
       customer: {
@@ -304,7 +328,7 @@ async function runStandaloneTests() {
     };
 
     const tOrderStart = performance.now();
-    const orderRes = await fetch(`${MI6_BASE_URL}/api/orders`, {
+    const orderRes = await fetchFixture(`${MI6_BASE_URL}/api/orders`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -390,18 +414,14 @@ async function runStandaloneTests() {
         await client.query('BEGIN');
         await client.query("SET LOCAL gaeru.allow_owner_order_purge = 'on'");
 
-        const orderIdSet = new Set();
-        if (createdOrderId) {
-          orderIdSet.add(createdOrderId);
+        const matching = (await client.query(
+          'SELECT id FROM orders WHERE id=$1 AND email=$2 FOR UPDATE', [createdOrderId, testEmail]
+        )).rows[0];
+        if (!matching) {
+          await client.query('ROLLBACK');
+          return;
         }
-        const leftoverOrders = await client.query(
-          `SELECT id FROM orders
-            WHERE email LIKE 'test.standalone.%'
-               OR customer_id IN (SELECT id FROM customers WHERE email LIKE 'test.standalone.%')`
-        );
-        for (const row of leftoverOrders.rows) {
-          orderIdSet.add(row.id);
-        }
+        const orderIdSet = [matching.id];
 
         const dependentTables = [
           'order_stock_allocations',
@@ -451,7 +471,10 @@ async function runStandaloneTests() {
           await client.query('DELETE FROM orders WHERE id = $1', [orderId]);
         }
 
-        await client.query("DELETE FROM customers WHERE email LIKE 'test.standalone.%'");
+        await client.query(
+          'DELETE FROM customers c WHERE c.email=$1 AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id=c.id)',
+          [testEmail]
+        );
         await client.query(
           `UPDATE product_variants pv
               SET stock_quantity = COALESCE(
@@ -466,7 +489,7 @@ async function runStandaloneTests() {
         console.log(`    - Đã dọn dẹp an toàn trên ${targetName}`);
       } catch (e) {
         await client.query('ROLLBACK').catch(() => {});
-        console.warn(`    ! Lỗi dọn dẹp ${targetName}:`, e.message);
+        throw new Error(`Lỗi dọn dẹp ${targetName}`, { cause: e });
       } finally {
         client.release();
       }
@@ -474,8 +497,12 @@ async function runStandaloneTests() {
 
     if (createdOrderId) {
       console.log(`  🧹 Đang dọn dẹp đơn hàng kiểm thử ${createdOrderNumber}...`);
-      await cleanOrder(poolMi6, 'Mi 6 DB');
-      await cleanOrder(poolPC, 'PC DB');
+      const cleanupOutcomes = await Promise.allSettled([cleanOrder(poolMi6, 'Mi 6 DB'), cleanOrder(poolPC, 'PC DB')]);
+      if (cleanupOutcomes.some(result => result.status === 'rejected')) {
+        results.checkout.cleanupFailed = true;
+        results.summary.failed++;
+        console.error('Dọn fixture thất bại. Xem ID đơn thử và cơ sở dữ liệu riêng của lượt này.');
+      }
     }
   }
   results.summary.total++;
@@ -509,7 +536,7 @@ async function runStandaloneTests() {
         const ep = endpoints[idx % endpoints.length];
         const t0 = performance.now();
         try {
-          const res = await fetch(`${MI6_BASE_URL}${ep}`, {
+          const res = await fetchFixture(`${MI6_BASE_URL}${ep}`, {
             headers: { 'X-Forwarded-Proto': 'https' }
           });
           const t1 = performance.now();
@@ -610,6 +637,7 @@ async function runStandaloneTests() {
   const fs = require('node:fs');
   fs.writeFileSync('mi6-standalone-test-results.json', JSON.stringify(results, null, 2));
   console.log('Đã xuất kết quả kiểm thử ra mi6-standalone-test-results.json');
+  if (results.summary.failed > 0) process.exitCode = 1;
   return results;
 }
 

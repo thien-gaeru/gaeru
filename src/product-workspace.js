@@ -5,7 +5,36 @@ const {requireCsrf}=require('./security'),{requirePermission}=require('./staff-a
 const inventory=require('./inventory');
 const { readStoredImage } = require('./lib/stored-images');
 const MAX_BATCH_UPLOAD_FILES = 10;
+const MAX_BATCH_UPLOAD_BYTES = 32 * 1024 * 1024;
 const BATCH_UPLOAD_LIMIT_MESSAGE = `Tối đa ${MAX_BATCH_UPLOAD_FILES} file ảnh mỗi lần tải lên.`;
+const batchBytes = Symbol('catalog batch bytes');
+const batchStorage = {
+  _handleFile(req, file, done) {
+    let size = 0;
+    let oversized = false;
+    const chunks = [];
+    file.stream.on('data', chunk => {
+      req[batchBytes] = (req[batchBytes] || 0) + chunk.length;
+      if (req[batchBytes] > MAX_BATCH_UPLOAD_BYTES) {
+        oversized = true;
+        chunks.length = 0;
+        return;
+      }
+      size += chunk.length;
+      chunks.push(chunk);
+    });
+    file.stream.once('end', () => {
+      if (oversized) {
+        return done(Object.assign(new Error('Tổng kích thước ảnh mỗi lượt tối đa 32 MiB.'), { code: 'CATALOG_BATCH_BYTES' }));
+      }
+      done(null, { buffer: Buffer.concat(chunks, size), size });
+    });
+  },
+  _removeFile(_req, file, done) {
+    delete file.buffer;
+    done(null);
+  }
+};
 // Only images attached to published products reach this function.
 // Storage objects use immutable keys; a format migration changes the pointer and MIME.
 async function sendPublicCatalogImage(req, res, row) {
@@ -143,7 +172,7 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
   }catch(error){next(error);}
  });
  const uploadBatch = multer({
-   storage: multer.memoryStorage(),
+   storage: batchStorage,
    limits: { fileSize: 10 * 1024 * 1024, files: MAX_BATCH_UPLOAD_FILES, fields: 20 },
    fileFilter: (_req, file, cb) => {
      if (/image\/(jpeg|png|webp)/.test(file.mimetype) || /\.(png|jpe?g|webp)$/i.test(file.originalname)) {
@@ -165,6 +194,9 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
      return res.status(400).json({ error: 'Vui lòng chọn ít nhất một file ảnh.' });
    }
    const totalFiles = Math.min(files.length, MAX_BATCH_UPLOAD_FILES);
+   if (files.reduce((sum, file) => sum + file.size, 0) > MAX_BATCH_UPLOAD_BYTES) {
+     return res.status(413).json({ error: 'Tổng kích thước ảnh mỗi lượt tối đa 32 MiB.' });
+   }
    for (let idx = 0; idx < totalFiles; idx++) {
      const f = files[idx];
      const b = f.buffer;
@@ -199,57 +231,72 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
      // Product catalog images are stored exclusively in MEDIA_ROOT / PostgreSQL via stored-media.js.
      // No local public/uploads directory write.
 
-     // Concurrency bounded runner: sequential on ARM64 to protect RAM/CPU during sharp decoding
-     const results = new Array(totalFiles);
-     const storedMediaRefs = [];
-     let cursor = 0;
-     const concurrency = process.arch === 'arm64' ? 1 : Math.min(3, totalFiles);
-     const workers = Array.from({ length: concurrency }, async () => {
-       while (cursor < totalFiles) {
-         const i = cursor++;
-         const f = files[i];
-         const b = f.buffer;
-         let optimized;
-         try {
-           optimized = await require('./lib/stored-media').storeUpload('products', b, f.mimetype, pool, {
-             removeBackground,
-             ...bgOpts
-           });
-         } finally {
-           f.buffer = null;
-         }
-         const content = optimized.content;
-         storedMediaRefs.push({ content, committed: false });
-         const mainRef = storedMediaRefs[storedMediaRefs.length - 1];
-
-         const row = (await pool.query(
-           'INSERT INTO catalog_images(content,mime_type) VALUES($1,$2) RETURNING id',
-           [content, optimized.mimeType]
-         )).rows[0];
-         mainRef.committed = true;
-
-         let thumbUrl = null;
-         if (optimized.thumbBuffer) {
-           const thumbSaved = await require('./lib/stored-media').storeUpload('products', optimized.thumbBuffer, 'image/webp', pool, { removeBackground: false });
-           const thumbRef = { content: thumbSaved.content, committed: false };
-           storedMediaRefs.push(thumbRef);
-           const thumbRow = (await pool.query('INSERT INTO catalog_images(content,mime_type) VALUES($1,$2) RETURNING id', [thumbSaved.content, thumbSaved.mimeType])).rows[0];
-           thumbRef.committed = true;
-           thumbUrl = '/api/catalog-images/' + thumbRow.id;
-         }
-
-         results[i] = { originalName: f.originalname || `image-${i + 1}`, imageUrl: '/api/catalog-images/' + row.id, thumbUrl, backgroundRemoved: Boolean(optimized.backgroundRemoved) };
-       }
-     });
-     try {
-       await Promise.all(workers);
-     } catch (batchErr) {
-       const { removeUploadedMedia } = require('./lib/stored-media');
-       await Promise.allSettled(
-         storedMediaRefs.filter((ref) => !ref.committed && ref.content).map((ref) => removeUploadedMedia(ref.content))
-       );
-       throw batchErr;
-     }
+     const { storeUpload, removeUploadedMedia, metadata } = require('./lib/stored-media');
+      const prepared = new Array(totalFiles);
+      const stored = [];
+      let cursor = 0;
+      let failed = false;
+      const concurrency = process.arch === 'arm64' ? 1 : Math.min(3, totalFiles);
+      const workers = Array.from({ length: concurrency }, async () => {
+        try {
+          while (!failed && cursor < totalFiles) {
+            const i = cursor++;
+            const file = files[i];
+            let main;
+            try {
+              main = await storeUpload('products', file.buffer, file.mimetype, pool, { removeBackground, ...bgOpts });
+            } finally {
+              file.buffer = null;
+            }
+            stored.push(main.content);
+            let thumb;
+            if (main.thumbBuffer) {
+              thumb = await storeUpload('products', main.thumbBuffer, 'image/webp', pool, { removeBackground: false });
+              delete main.thumbBuffer;
+              stored.push(thumb.content);
+            }
+            prepared[i] = { main, thumb, originalName: file.originalname || `image-${i + 1}` };
+          }
+        } catch (err) {
+          failed = true;
+          throw err;
+        }
+      });
+      const outcome = (await Promise.allSettled(workers)).find(result => result.status === 'rejected');
+      let results;
+      try {
+        if (outcome) throw outcome.reason;
+        results = await withTransaction(pool, async db => {
+          async function save(image) {
+            const row = (await db.query(
+              'INSERT INTO catalog_images(content,mime_type) VALUES($1,$2) RETURNING id',
+              [image.content, image.mimeType]
+            )).rows[0];
+            return '/api/catalog-images/' + row.id;
+          }
+          const published = [];
+          for (const { main, thumb, originalName } of prepared) {
+            const imageUrl = await save(main);
+            const thumbUrl = thumb ? await save(thumb) : null;
+            published.push({ originalName, imageUrl, thumbUrl, backgroundRemoved: Boolean(main.backgroundRemoved) });
+          }
+          return published;
+        });
+      } catch (batchErr) {
+        await Promise.allSettled(stored.map(async content => {
+          const key = metadata(content)?.key;
+          if (!key) return;
+          // A disconnect during COMMIT can leave a published row. Keep its file.
+          const published = (await pool.query('SELECT 1 FROM catalog_images WHERE content=$1 LIMIT 1', [content])).rows.length;
+          if (published) return;
+          const original = (await pool.query(
+            'DELETE FROM media_upload_originals WHERE derivative_key=$1 RETURNING original_key', [key]
+          )).rows[0];
+          if (original) await require('./lib/file-library-storage').remove(original.original_key);
+          await removeUploadedMedia(content);
+        }));
+        throw batchErr;
+      }
 
      await appendAudit(pool, {
        actor: req.admin,
@@ -287,7 +334,7 @@ async function serveCatalogImage(req,res,next){if(!uuid.safeParse(req.params.id)
    requirePermission('catalog.write'),
    requireCsrf,
    (req, res, next) => uploadBatch(req, res, e => e
-     ? res.status(400).json({
+      ? res.status(e.code === 'CATALOG_BATCH_BYTES' ? 413 : 400).json({
          error: e.code === 'LIMIT_FILE_COUNT' ? BATCH_UPLOAD_LIMIT_MESSAGE : (e.message || 'Chọn ảnh PNG, JPG hoặc WebP tối đa 10 MB.')
        })
      : next()),

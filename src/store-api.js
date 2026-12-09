@@ -1586,20 +1586,66 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     };
   }
 
+  function attemptOwner(req) {
+    if (req.session?.customer?.id) return { key: "customer:" + req.session.customer.id, guest: false };
+    return req.sessionID ? { key: "session:" + req.sessionID, guest: true } : null;
+  }
+
+  function attemptOwnerFilter(owner) {
+    return owner.guest ? "starts_with(scope_key,$2 || ':')" : "scope_key=$2";
+  }
+
+  async function lockCheckoutAttempt(client, owner, key) {
+    await client.query("SELECT gaeru_checkout_attempt_lock($1, $2)", [owner.key, key]);
+  }
+
+  async function isAbandoned(db, owner, key) {
+    return Boolean((await db.query(
+      "SELECT 1 FROM checkout_abandoned_attempts WHERE owner_key=$1 AND attempt_key=$2", [owner.key, key]
+    )).rows[0]);
+  }
+
+  router.post("/orders/checkout-attempt/close", orderLimit, requireCsrf, async (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    const key = req.get("X-Idempotency-Key");
+    const owner = attemptOwner(req);
+    const customer = req.get("X-Checkout-Customer");
+    if (!owner || customer !== (req.session?.customer?.id || "guest")) {
+      return res.status(409).json({ error: "Phiên đặt hàng đã thay đổi. Vui lòng tải lại trang." });
+    }
+    if (!/^[a-f0-9]{64}$/.test(key || "")) {
+      return res.status(400).json({ error: "Mã lần đặt hàng không hợp lệ." });
+    }
+    try {
+      const status = await withTransaction(pool, async client => {
+        await lockCheckoutAttempt(client, owner, key);
+        const current = (await client.query(
+          `SELECT status FROM order_idempotency_keys WHERE idempotency_key=$1 AND ${attemptOwnerFilter(owner)}
+            ORDER BY (status='in_progress') DESC LIMIT 1`, [key, owner.key]
+        )).rows[0];
+        if (current) return current.status;
+        await client.query(
+          "INSERT INTO checkout_abandoned_attempts(owner_key,attempt_key) VALUES($1,$2) ON CONFLICT DO NOTHING",
+          [owner.key, key]
+        );
+        return "abandoned";
+      });
+      res.json({ status });
+    } catch (error) { next(error); }
+  });
+
   router.get("/orders/checkout-attempt", async (req,res,next)=>{
     res.set("Cache-Control","no-store");
     const key=req.get("X-Idempotency-Key");
     if(!/^[a-f0-9]{64}$/.test(key||"")) return res.status(400).json({error:"Mã lần đặt hàng không hợp lệ."});
-    const owner=req.session?.customer?.id;
-    if(!owner && !req.sessionID) return res.json({status:"unknown"});
+    const owner=attemptOwner(req);
+    if(!owner) return res.json({status:"unknown"});
     try{
-      const scope=owner ? "customer:"+owner : "session:"+req.sessionID+":";
-      const where=owner ? "scope_key=$2" : "starts_with(scope_key,$2)";
       const row=(await pool.query(
-        `SELECT status,response_body AS result FROM order_idempotency_keys WHERE idempotency_key=$1 AND ${where} AND expires_at>now() LIMIT 1`,
-        [key,scope]
+        `SELECT status,response_body AS result FROM order_idempotency_keys WHERE idempotency_key=$1 AND ${attemptOwnerFilter(owner)} AND expires_at>now() LIMIT 1`,
+        [key,owner.key]
       )).rows[0];
-      if(!row) return res.json({status:"unknown"});
+      if(!row) return res.json({status: await isAbandoned(pool, owner, key) ? "abandoned" : "unknown"});
       if(row.status!=="completed") return res.json({status:"in_progress"});
       const result=row.result||{};
       const safeOrder=result.order ? {
@@ -1726,6 +1772,11 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         idempotencyClaimToken = randomUUID();
 
         const claimOutcome = await withTransaction(pool, async (client) => {
+          const owner = attemptOwner(req);
+          if (owner && /^[a-f0-9]{64}$/.test(idempotencyKey)) {
+            await lockCheckoutAttempt(client, owner, idempotencyKey);
+            if (await isAbandoned(client, owner, idempotencyKey)) return { abandoned: true };
+          }
           const ins = await client.query(
             `INSERT INTO order_idempotency_keys (scope_key, idempotency_key, request_hash, claim_token, status)
              VALUES ($1, $2, $3, $4, 'in_progress')
@@ -1752,6 +1803,10 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           return { claimed: false, existing };
         });
 
+        if (claimOutcome.abandoned) {
+          return res.status(409).json({ error: "Lượt đặt hàng đã được đóng. Vui lòng bắt đầu lượt mới.",
+            code: "ORDER_ATTEMPT_ABANDONED", orderNotCreated: true });
+        }
         if (!claimOutcome.claimed) {
           let existing = claimOutcome.existing;
           if (existing && existing.requestHash !== requestHash) {

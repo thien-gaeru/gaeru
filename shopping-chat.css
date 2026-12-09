@@ -78,7 +78,8 @@
 .chat-header-main{display:flex;flex-direction:column;flex:1;min-width:0}
 .chat-header-title-row{display:flex;align-items:center;gap:0;flex-wrap:nowrap;min-width:0}
 .shopping-chat-dialog .chat-live-badge{display:inline-flex!important;align-items:center!important;justify-content:center!important;width:10px!important;min-width:10px!important;height:10px!important;min-height:10px!important;padding:0!important;margin:0 12px 0 8px!important;border:none!important;background:transparent!important;box-shadow:none!important;border-radius:50%!important;flex-shrink:0!important;vertical-align:middle!important;cursor:help;position:relative}
-.shopping-chat-dialog .chat-live-badge [data-chat-live-text]{display:none!important}
+.shopping-chat-dialog .chat-header-title-row .chat-live-badge{width:auto!important;height:auto!important;gap:4px;margin-inline:4px;color:#374151;font-size:11px;line-height:1.25;white-space:nowrap}
+.shopping-chat-dialog .chat-header-title-row [data-chat-live-text]{display:inline}
 .shopping-chat-dialog .chat-live-badge.is-fallback{background:transparent!important;border:none!important}
 .shopping-chat-dialog .chat-live-dot{display:block!important;width:8px!important;min-width:8px!important;height:8px!important;min-height:8px!important;border-radius:50%!important;background:#22c55e!important;box-shadow:0 0 0 2.5px rgba(34,197,94,0.25)!important;animation:chatLivePulse 2s cubic-bezier(0.4,0,0.6,1) infinite!important;transition:background-color 0.2s ease,box-shadow 0.2s ease;flex-shrink:0!important}
 .shopping-chat-dialog .chat-live-badge.is-fallback .chat-live-dot{background:#eab308!important;box-shadow:0 0 0 2.5px rgba(234,179,8,0.25)!important}
@@ -776,6 +777,7 @@
     min-width: 0 !important;
     z-index: 1100 !important;
     transform: translateX(-105%) !important;
+    visibility: hidden;
     transition: transform .28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow .28s ease !important;
     box-shadow: none !important;
     border-right: 1px solid #e5e5ea !important;
@@ -787,6 +789,7 @@
 
   .chat-folder-nav.is-mobile-open {
     transform: translateX(0) !important;
+    visibility: visible;
     box-shadow: 4px 0 28px rgba(0, 0, 0, 0.25) !important;
   }
 
@@ -1234,8 +1237,18 @@
   outline-offset: -4px !important;
   background-color: rgba(0, 113, 227, 0.04) !important;
 }
-img[data-chat-lightbox-src] {
+.chat-media-open {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
   cursor: zoom-in;
+}
+.chat-media-open:focus-visible {
+  outline: 2px solid #0060c7;
+  outline-offset: 3px;
 }
 dialog.chat-media-lightbox {
   width: 92vw; max-width: 1080px; width: min(92vw, 1080px);

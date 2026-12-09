@@ -1,12 +1,9 @@
 'use strict';
 
-const fs = require('node:fs');
+const fs = require('node:fs/promises');
 const path = require('node:path');
-const sharp = require('sharp');
-const { Pool } = require('pg');
-require('dotenv').config();
+const { createHash } = require('node:crypto');
 
-const ROOT = path.resolve(__dirname, '..');
 const FONT_FAMILY = 'Arial, Segoe UI, Liberation Sans, sans-serif';
 
 const THEMES = {
@@ -263,7 +260,7 @@ Một chiếc micro được gắn Deadcat có thể chống chịu sức gió l
 Sự kết hợp giữa công nghệ AI hiện đại và phụ kiện khí động học chuẩn mực sẽ mang lại bản thu trong trẻo chuẩn studio cho mọi hành trình khám phá của bạn. Xem chi tiết bộ phụ kiện lọc gió GAERU M3 tại https://gaeru.com/san-pham/gaeru-m3.`
   },
   {
-    uuid: 'c0000000-0000-4000-8000-000000000003',
+    uuid: 'd3070310-2026-4000-8000-000000000003',
     slug: 'setup-goc-quay-livestream-tai-nha-duoi-1-trieu',
     title: 'Setup góc quay livestream bán hàng tại nhà dưới 1 triệu đồng: Đủ sáng, chuẩn âm, không cần phòng cách âm',
     badge: 'SETUP TIẾT KIỆM',
@@ -273,10 +270,10 @@ Sự kết hợp giữa công nghệ AI hiện đại và phụ kiện khí đ�
       {
         theme: 'amber',
         tag: 'BƯỚC 1: ÁNH SÁNG',
-        title: 'Đèn 2 Điểm Tự Chế',
+        title: 'Chiếu Sáng Hai Điểm',
         desc: [
           'Đèn LED bàn làm việc 15W - 20W',
-          'Tản sáng bằng giấy nến chống chói',
+          'Dùng tản sáng đúng loại đèn',
           'Đèn vàng hắt phông tạo chiều sâu'
         ],
         tip: '✓ Chi phí chỉ ~200.000 VNĐ',
@@ -301,7 +298,7 @@ Sự kết hợp giữa công nghệ AI hiện đại và phụ kiện khí đ�
         desc: [
           'Chân đỡ nhôm P185 dài tối đa 176 cm',
           'Micro cài áo GAERU K9 cự ly gần',
-          'Cổng sạc bypass nuôi nguồn liên tục'
+          'Kiểm tra cổng sạc theo phiên bản'
         ],
         tip: '✓ Combo hoàn thiện ~700.000 VNĐ',
         icon: 'tripod'
@@ -313,7 +310,7 @@ Sự kết hợp giữa công nghệ AI hiện đại và phụ kiện khí đ�
 
 ## 1. Ánh sáng: Tận dụng nguyên lý 2 điểm (Chi phí: ~200.000 VNĐ)
 Khuôn mặt tối hoặc ám vàng là nguyên nhân hàng đầu khiến khách hàng lướt qua phiên live của bạn:
-- **Đèn chính (Key Light):** Tận dụng một chiếc đèn bàn LED ánh sáng trắng (công suất 15W - 20W). Đặt đèn chếch góc 45 độ so với mặt bạn. Để ánh sáng không bị chói gắt, hãy dán một tờ giấy nến (giấy nướng bánh) hoặc treo một mảnh vải trắng mỏng phía trước bóng đèn để làm mềm ánh sáng.
+- **Đèn chính (Key Light):** Đặt đèn chếch khoảng 45 độ so với mặt. Nếu ánh sáng quá gắt, dùng bộ tản sáng tương thích và giữ khoảng cách theo hướng dẫn của đèn. Tránh đặt giấy hoặc vải sát bóng đèn.
 - **Đèn hắt phông (Background Light):** Đặt một bóng đèn vàng nhỏ phía sau lưng rọi vào góc tường hoặc kệ trưng bày sản phẩm để tạo chiều sâu không gian, giúp bạn tách biệt nổi bật khỏi phông nền.
 
 ## 2. Xử lý âm thanh: Khắc phục tiếng dội phòng hẹp (Chi phí: 0 đồng)
@@ -323,7 +320,7 @@ Phòng ngủ hoặc phòng trọ có tường gạch trơn láng thường tạo
 
 ## 3. Thiết bị ghi hình & âm thanh: Bộ đôi GAERU K9 + P185 (Chi phí: ~600.000 - 800.000 VNĐ)
 - **Góc máy vững chãi với chân đỡ GAERU P185:** Chân tripod hợp kim nhôm nhỏ gọn, có chiều dài tối đa 176 cm. Giúp điện thoại đặt thẳng tầm mắt người xem, không bị rung lắc khi bạn bấm chọn sản phẩm trên màn hình. Kèm theo remote Bluetooth bấm chụp hoặc quay từ xa rảnh tay.
-- **Âm thanh trong trẻo với micro GAERU K9:** Micro cài áo bắt trọn giọng nói cự ly gần, loại bỏ hoàn toàn tiếng ồn quạt máy hay xe cộ ngoài ngõ. Đầu thu cắm trực tiếp vào điện thoại và hỗ trợ sạc truyền tiếp (Bypass charging), giúp điện thoại không bao giờ sập nguồn suốt phiên live 3 - 4 tiếng.
+- **Dùng micro GAERU K9:** Cài micro gần người nói và thu thử để kiểm tra tiếng nền. Khả năng vừa sạc vừa thu phụ thuộc phiên bản đầu thu, điện thoại và nguồn sạc. Kiểm tra đúng cấu hình trước một phiên dài.
 
 Chỉ với sự sắp xếp khéo léo và lựa chọn công cụ đúng chỗ, bạn đã có ngay một phòng phát sóng chuyên nghiệp để tự tin bùng nổ doanh số mỗi ngày. Khám phá các thiết bị livestream chính hãng tại https://gaeru.com/cua-hang.`
   },
@@ -471,7 +468,7 @@ Khi đang xào nấu hay nhào bột, bạn chỉ cần ra hiệu bằng cử ch
 Khám phá trợ thủ đắc lực GAERU P01 tại https://gaeru.com/cua-hang.`
   },
   {
-    uuid: 'c0000000-0000-4000-8000-000000000006',
+    uuid: 'd3070310-2026-4000-8000-000000000006',
     slug: 'kich-ban-video-ngan-45-giay-chuyen-doi-cao-affiliate',
     title: 'Kịch bản video ngắn 45 giây đập tan nỗi sợ mua hàng: Công thức "Vấn đề – Thử nghiệm thật – Giới hạn sản phẩm"',
     badge: 'KỊCH BẢN CHUYỂN ĐỔI',
@@ -540,12 +537,12 @@ Thứ hai, nó chỉ phù hợp cho cự ly phỏng vấn từ 10 - 20 mét; n�
 
 ### 4. Kêu gọi hành động văn minh (33 - 45 giây)
 - **Hình ảnh:** Cầm hộp sản phẩm, chỉ vào logo GAERU và tem bảo hành.
-- **Lời thoại:** *"Nếu bạn đang cần một bộ mic nhỏ gọn để quay vlog hay bán hàng online, bạn có thể tham khảo link mình ghim ở góc trái. Hãng có chính sách bảo hành 1 đổi 1 trong 12 tháng và hỗ trợ dùng thử 7 ngày nên hoàn toàn yên tâm thử nghiệm nhé."*
+- **Lời thoại:** *"Nếu bạn cần một bộ mic nhỏ gọn để quay vlog hoặc bán hàng online, hãy xem đúng phiên bản trong liên kết ghim. Điều kiện bảo hành và đổi trả được công bố trên website GAERU."*
 
 Sự chân thành không làm giảm doanh số; ngược lại, nó giúp khách hàng mua đúng phiên bản họ cần và không bao giờ hoàn hàng. Đăng ký tham gia mạng lưới đối tác sáng tạo tại https://gaeru.com/tin-tuc/gaeru-affiliate-hop-tac-sang-tao.`
   },
   {
-    uuid: 'c0000000-0000-4000-8000-000000000007',
+    uuid: 'd3070310-2026-4000-8000-000000000007',
     slug: 'so-sanh-chi-tiet-micro-gaeru-k9-va-gaeru-m3',
     title: 'Nên chọn GAERU K9 hay GAERU M3? Bảng so sánh chi tiết giúp bạn không mua thừa tính năng',
     badge: 'SO SÁNH SẢN PHẨM',
@@ -560,7 +557,7 @@ Sự chân thành không làm giảm doanh số; ngược lại, nó giúp khác
         features: [
           { f: 'Cực kỳ nhỏ gọn (8.2g)', sub: 'Kẹp áo thoải mái, không làm trễ cổ áo thun' },
           { f: 'Cắm trực tiếp Type-C / Lightning', sub: 'Không cần cài app thứ 3, nhận ngay trong 3s' },
-          { f: 'Pin liên tục hơn 2 giờ', sub: 'Hỗ trợ cổng sạc bypass vừa sạc vừa live cả ngày' }
+          { f: 'Cấp nguồn khi quay', sub: 'Kiểm tra phiên bản đầu thu và điện thoại' }
         ],
         verdictTag: 'Phù hợp nhất:',
         verdictText: 'Livestream bán hàng, quay video phòng kín, TikToker mới'
@@ -610,14 +607,14 @@ Bạn nên đầu tư ngay vào **GAERU M3** nếu công việc của bạn có 
 - **Phỏng vấn 2 người chuyên nghiệp:** M3 quản lý 2 micro cùng lúc cực kỳ ổn định, màn hình hiển thị chính xác dung lượng pin từng chiếc giúp bạn làm chủ buổi quay.
 - **Môi trường nhiều gió:** M3 đi kèm sẵn bông lọc lông Deadcat chuyên dụng giúp triệt tiêu tiếng gió lùa ngoài trời mà K9 không có sẵn.
 
-Cả hai sản phẩm đều được áp dụng chính sách bảo hành 12 tháng 1 đổi 1 và 7 ngày trải nghiệm đổi trả an tâm. Xem chi tiết [GAERU K9](https://gaeru.com/san-pham/gaeru-k9) và [GAERU M3](https://gaeru.com/san-pham/gaeru-m3).`
+Xem chi tiết [GAERU K9](https://gaeru.com/san-pham/gaeru-k9) và [GAERU M3](https://gaeru.com/san-pham/gaeru-m3). Quyền lợi bảo hành và đổi trả áp dụng theo điều kiện công bố cho từng sản phẩm.`
   },
   {
-    uuid: 'c0000000-0000-4000-8000-000000000008',
+    uuid: 'd3070310-2026-4000-8000-000000000008',
     slug: 'phan-biet-gimbal-ai-gaeru-p01-va-tripod-p185',
     title: 'Phân biệt Gimbal xoay theo dõi AI GAERU P01 và Chân tripod GAERU P185: Đâu là thiết bị bạn thực sự cần?',
     badge: 'TƯ VẤN THIẾT BỊ',
-    subHeader: 'Khi nào nên chọn gimbal bám người tự động, khi nào nên chọn chân đỡ 4 chân dài tối đa 176 cm?',
+    subHeader: 'So sánh thiết bị bám người tự động và chân đỡ kéo dài tối đa 176 cm',
     type: 'comparison',
     comparison: {
       left: {
@@ -639,7 +636,7 @@ Cả hai sản phẩm đều được áp dụng chính sách bảo hành 12 th�
         model: 'TRIPOD P185',
         sub: 'CHIỀU DÀI TỐI ĐA 176 CM',
         features: [
-          { f: 'Hợp kim nhôm 4 chân siêu vững', sub: 'Chống gió lật, đứng vững trên mọi mặt phẳng gồ ghề' },
+          { f: 'Chân đỡ bằng hợp kim nhôm', sub: 'Đặt trên mặt phẳng và kiểm tra độ ổn định' },
           { f: 'Chiều dài tối đa 176 cm', sub: 'Góc quay ngang tầm mắt, chuẩn tỷ lệ vàng khung hình' },
           { f: 'Remote Bluetooth bấm từ xa 10m', sub: 'Chụp ảnh nhóm, quay video không cần nhờ người' }
         ],
@@ -664,7 +661,7 @@ Dù cùng hỗ trợ giữ điện thoại để ghi hình, hai sản phẩm nà
   - Vlogger nấu ăn, làm đồ handmade tại bàn bếp.
 
 ## 2. GAERU P185: Gậy chụp ảnh kiêm Chân đế Tripod nối dài (Multi-function Tripod)
-- **Bản chất:** Là một chiếc chân đỡ cơ học 3 chân bằng hợp kim nhôm, có chiều dài tối đa 176 cm và gấp gọn thành gậy cầm tay.
+- **Bản chất:** Chân đỡ cơ học bằng hợp kim nhôm, kéo dài tối đa 176 cm và gấp gọn thành gậy cầm tay.
 - **Thế mạnh lớn nhất:** Độ vững chãi, linh hoạt về chiều cao và góc nhìn bao quát.
 - **Phù hợp nhất cho:**
   - Chụp ảnh nhóm, chụp ảnh gia đình đông người khi đi du lịch nhờ remote Bluetooth bấm chụp từ xa.
@@ -680,7 +677,7 @@ Bạn có biết rằng hai thiết bị này được thiết kế để có th
 Khám phá ngay bộ đôi phụ kiện hỗ trợ quay phim tại https://gaeru.com/cua-hang.`
   },
   {
-    uuid: 'c0000000-0000-4000-8000-000000000009',
+    uuid: 'd3070310-2026-4000-8000-000000000009',
     slug: 'huong-dan-sac-va-bao-quan-micro-thu-am-khong-day',
     title: 'Cách sạc và bảo quản thiết bị thu âm không dây: Tránh chai pin và hỏng chân tiếp xúc hộp sạc',
     badge: 'CHĂM SÓC THIẾT BỊ',
@@ -690,13 +687,13 @@ Khám phá ngay bộ đôi phụ kiện hỗ trợ quay phim tại https://gaeru
       {
         theme: 'amber',
         tag: 'NGUYÊN TẮC 1',
-        title: 'Tránh Củ Sạc >15W',
+        title: 'Chọn Nguồn Sạc Phù Hợp',
         desc: [
-          'Chỉ dùng nguồn 5V-1A hoặc 5V-2A',
-          'Tránh sạc nhanh 65W/100W laptop',
-          'Bảo vệ IC nguồn nhỏ không sốc điện'
+          'Đọc điện áp ghi trên thiết bị',
+          'Dùng nguồn và cáp tương thích',
+          'Kiểm tra cổng sạc trước khi cắm'
         ],
-        tip: '✓ Ngăn ngừa chai phồng pin',
+        tip: '✓ Theo hướng dẫn của thiết bị',
         icon: 'zap'
       },
       {
@@ -704,11 +701,11 @@ Khám phá ngay bộ đôi phụ kiện hỗ trợ quay phim tại https://gaeru
         tag: 'NGUYÊN TẮC 2',
         title: 'Lau Chân Pogo Pin',
         desc: [
-          'Dùng tăm bông khô hoặc cồn nhẹ',
+          'Dùng tăm bông khô khi đã ngắt sạc',
           'Lau sạch mồ hôi và bụi ở điểm đồng',
           'Tránh oxy hóa làm tiếp xúc chập chờn'
         ],
-        tip: '✓ Dòng sạc luôn ổn định 100%',
+        tip: '✓ Kiểm tra lại chỉ báo sạc',
         icon: 'sparkle'
       },
       {
@@ -730,27 +727,25 @@ Khám phá ngay bộ đôi phụ kiện hỗ trợ quay phim tại https://gaeru
 
 Dưới đây là 3 nguyên tắc sống còn giúp thiết bị của bạn luôn bền bỉ như mới sau nhiều năm sử dụng.
 
-## 1. Nói KHÔNG với củ sạc nhanh công suất lớn (65W, 100W, sạc laptop)
-Nhiều người có thói quen tiện tay dùng củ sạc nhanh của laptop hoặc củ sạc siêu nhanh 65W - 120W của điện thoại để cắm sạc cho hộp micro qua đêm.
-- **Nguy cơ tiềm ẩn:** Mặc dù sạc Type-C có giao thức bắt tay nguồn điện (Power Delivery), một số củ sạc kém chất lượng hoặc sạc đa cổng khi cắm rút đột ngột có thể sinh ra xung điện áp cao (Voltage Spike), làm sốc IC nguồn của thiết bị nhỏ.
-- **Khuyến nghị chuẩn mực:** Hãy sử dụng củ sạc tiêu chuẩn **5V/1A hoặc 5V/2A** (công suất từ 5W đến 10W), hoặc cắm sạc qua cổng USB của máy tính/cục sạc dự phòng. Dòng điện ổn định sẽ giúp các cell pin tích điện mát mẻ và kéo dài tuổi thọ tối đa.
+## 1. Chọn nguồn sạc theo thông số thiết bị
+Kiểm tra điện áp và cổng sạc được ghi trên thiết bị hoặc tài liệu đi kèm. Dùng cáp và nguồn tương thích với mẫu đang sử dụng. Ngừng sạc và liên hệ hỗ trợ nếu cổng sạc lỏng, thiết bị nóng bất thường hoặc pin có dấu hiệu phồng.
 
 ## 2. Vệ sinh định kỳ các chân tiếp xúc kim loại (Pogo Pin)
 Sau nhiều tuần sử dụng, mồ hôi cơ thể, bụi vải cổ áo và dầu nhờn có thể bám vào các điểm đồng tiếp xúc ở đáy micro hoặc chân lò xo bên trong hộp sạc **GAERU M3**:
 - Dẫn đến hiện tượng: Đặt micro vào hộp nhưng đèn không báo sạc, hoặc một bên mic sạc không đầy.
-- **Cách vệ sinh:** Dùng một chiếc tăm bông khô (hoặc thấm một giọt cồn y tế 70 độ vắt thật ráo), nhẹ nhàng lau sạch các chấm đồng ở đáy micro và bên trong lòng hộp sạc. Thực hiện việc này mỗi tháng một lần.
+- **Cách vệ sinh:** Rút nguồn sạc, dùng tăm bông khô lau nhẹ các điểm tiếp xúc. Kiểm tra hướng dẫn vệ sinh riêng theo mẫu thiết bị.
 
 ## 3. Cách bảo quản khi không có lịch quay trong thời gian dài
 Nếu bạn nghỉ quay video từ 1 đến vài tháng:
 - **Tuyệt đối không để pin cạn kiệt 0%:** Pin lithium để cạn kiệt lâu ngày sẽ rơi vào trạng thái "chết lâm sàng" (Deep Discharge) và không thể nhận sạc lại được.
 - **Mức pin lý tưởng:** Hãy sạc thiết bị đến khoảng **50% - 70%** pin (hộp sạc GAERU M3 hiển thị khoảng 2 - 3 vạch) trước khi cất vào hộp bảo quản. Cất giữ ở nơi khô ráo, thoáng mát, tránh ánh nắng trực tiếp hoặc cốp xe máy nóng bức.
 
-Nếu thiết bị của bạn gặp bất kỳ vấn đề nào về pin hoặc nguồn sạc trong thời hạn 12 tháng, GAERU cam kết hỗ trợ đổi mới chính hãng tại https://gaeru.com/dang-ky-bao-hanh.`
+Nếu gặp vấn đề về pin hoặc sạc, hãy gửi yêu cầu tại https://gaeru.com/dang-ky-bao-hanh để GAERU kiểm tra và thông báo phương án theo điều kiện bảo hành.`
   },
   {
-    uuid: 'c0000000-0000-4000-8000-000000000010',
+    uuid: 'd3070310-2026-4000-8000-000000000010',
     slug: 'chinh-sach-bao-hanh-dien-tu-mot-doi-mot-gaeru',
-    title: 'Mua hàng online an tâm với Bảo hành điện tử 1 đổi 1 trong 12 tháng: Cách kiểm tra và quy trình xử lý tại GAERU',
+    title: 'Bảo hành điện tử GAERU: Cách tra cứu và gửi yêu cầu hỗ trợ',
     badge: 'CHÍNH SÁCH BẢO HÀNH',
     subHeader: 'Minh bạch, tốc độ và an tâm tuyệt đối – Quyền lợi khách hàng luôn đặt lên hàng đầu',
     type: 'cards',
@@ -770,11 +765,11 @@ Nếu thiết bị của bạn gặp bất kỳ vấn đề nào về pin hoặc
       {
         theme: 'emerald',
         tag: 'QUY TRÌNH 2',
-        title: '1 Đổi 1 Thân Máy',
+        title: 'Kiểm Tra Điều Kiện',
         desc: [
-          'Lỗi kỹ thuật do NSX được đổi ngay',
-          'Thân máy mới nguyên seal 100%',
-          'Không sửa chữa chắp vá'
+          'Đối chiếu lỗi và chứng từ',
+          'Thông báo phương án phù hợp',
+          'Theo chính sách của từng mẫu'
         ],
         tip: '✓ An tâm chất lượng chuẩn mực',
         icon: 'shield'
@@ -782,55 +777,30 @@ Nếu thiết bị của bạn gặp bất kỳ vấn đề nào về pin hoặc
       {
         theme: 'purple',
         tag: 'QUY TRÌNH 3',
-        title: 'Thu Đổi Tận Nhà',
+        title: 'Thống Nhất Giao Nhận',
         desc: [
-          'Shipper đến tận nhà nhận máy lỗi',
-          'Giao máy mới tận tay khách hàng',
-          'GAERU miễn phí ship 2 chiều'
+          'Xác nhận địa chỉ tiếp nhận',
+          'Hẹn cách bàn giao thiết bị',
+          'Xác nhận phí nếu áp dụng'
         ],
         tip: '✓ Tiết kiệm thời gian tối đa',
         icon: 'truck'
       }
     ],
-    excerpt: 'Khám phá quy trình bảo hành minh bạch không cần giữ hóa đơn giấy: tra cứu theo số điện thoại, đổi mới nguyên thân máy và hỗ trợ phí ship 2 chiều cho người mua hàng tại GAERU.',
-    imageAlt: 'Quy trình kích hoạt và tra cứu bảo hành điện tử chính hãng 1 đổi 1 tại GAERU',
-    body: `Nỗi lo lớn nhất của người tiêu dùng khi mua thiết bị công nghệ trực tuyến là: *"Lúc mua thì dễ, lúc hỏng thì không biết tìm ai; mất tờ phiếu bảo hành giấy là bị từ chối phục vụ"*.
+    excerpt: 'Cách tra cứu, gửi yêu cầu bảo hành và xác nhận phương án xử lý, thời gian dự kiến và phí giao nhận theo chính sách GAERU.',
+    imageAlt: 'Quy trình tra cứu và tiếp nhận yêu cầu bảo hành điện tử tại GAERU',
+    body: `Bạn có thể tra cứu thông tin bảo hành và gửi yêu cầu hỗ trợ trên website GAERU. Giữ mã đơn hàng hoặc chứng từ mua hàng để GAERU đối chiếu.
 
-Tại GAERU, chúng tôi tin rằng trải nghiệm sau bán hàng mới là thước đo chân thực nhất cho sự tử tế của một thương hiệu. Đó là lý do hệ sinh thái **Bảo hành điện tử 1 đổi 1** được xây dựng nhằm mang lại sự an tâm tuyệt đối cho khách hàng trên toàn quốc.
+## 1. Tra cứu và gửi yêu cầu
+Truy cập https://gaeru.com/dang-ky-bao-hanh và cung cấp thông tin đơn hàng, mẫu thiết bị cùng mô tả tình trạng. GAERU có thể đề nghị bổ sung chứng từ hoặc kiểm tra thiết bị.
 
-## 1. Bảo hành điện tử là gì? Tạm biệt nỗi lo mất giấy tờ
-Mọi đơn hàng đặt mua qua website chính thức GAERU hoặc các gian hàng đối tác được ủy quyền đều được tự động đồng bộ lên hệ thống dữ liệu trung tâm:
-- **Định danh bằng Số điện thoại:** Thông tin bảo hành được gắn liền với số điện thoại nhận hàng của bạn. Bạn không cần phải giữ lại vỏ hộp hay bất kỳ tờ hóa đơn giấy nào.
-- **Tra cứu trực tuyến 24/7:** Bất cứ lúc nào, bạn chỉ cần truy cập vào cổng **https://gaeru.com/dang-ky-bao-hanh**, nhập số điện thoại hoặc mã đơn hàng là toàn bộ thời hạn bảo hành, lịch sử kích hoạt sẽ hiển thị minh bạch.
+## 2. Xác nhận phương án
+Điều kiện bảo hành và phương án xử lý phụ thuộc sản phẩm, chứng từ và kết quả kiểm tra. GAERU thông báo phương án và thời gian dự kiến khi tiếp nhận đủ thông tin hoặc thiết bị.
 
-## 2. Cam kết "1 đổi 1 trong 12 tháng": Đổi mới, không sửa chữa chắp vá
-Khi thiết bị gặp lỗi kỹ thuật từ nhà sản xuất (như không nhận sạc, mất kết nối không dây, lỗi micro thu âm):
-- GAERU áp dụng chính sách **đổi mới nguyên thân máy** cho khách hàng, thay vì giữ máy lại để tháo mở sửa chữa chắp vá làm mất giá trị thiết bị.
-- Thời gian xử lý thần tốc trong vòng **24 - 48 giờ** làm việc kể từ khi tiếp nhận sản phẩm.
-
-## 3. Quy trình bảo hành 3 bước cực kỳ đơn giản ngay tại nhà
-Bạn không cần phải mang máy đi đâu xa:
-1. **Bước 1:** Gửi yêu cầu hỗ trợ qua cổng trực tuyến https://gaeru.com/ho-tro hoặc nhắn tin trực tiếp trên website.
-2. **Bước 2:** Chuyên viên kỹ thuật GAERU hỗ trợ hướng dẫn kiểm tra nhanh từ xa (để loại trừ trường hợp quên bật OTG hoặc cài đặt ứng dụng).
-3. **Bước 3:** Nếu xác định lỗi do thiết bị, GAERU sẽ điều phối nhân viên bưu tá đến tận nhà nhận lại sản phẩm và gửi thiết bị đổi mới đến tận tay bạn hoàn toàn miễn phí vận chuyển.
-
-Bên cạnh đó, khách hàng luôn có quyền lợi **7 ngày dùng thử trải nghiệm đổi trả minh bạch**. Sự hài lòng của bạn là cam kết bền vững nhất của GAERU. Khám phá toàn bộ sản phẩm chính hãng tại https://gaeru.com/cua-hang.`
+## 3. Thống nhất giao nhận
+GAERU xác nhận cách bàn giao và phí giao nhận nếu áp dụng trước khi khách gửi thiết bị. Xem chính sách hiện hành trên website hoặc liên hệ https://gaeru.com/ho-tro để được hướng dẫn. Yêu cầu đổi trả trong 7 ngày được xem xét theo các điều kiện của chính sách bán hàng và hoàn tiền.`
   }
 ];
-
-// Helper to wrap text into lines
-function wrapText(text, maxChars = 56) {
-  const words = text.split(' ');
-  const lines = [];
-  let current = '';
-  for (const w of words) {
-    if (!current) current = w;
-    else if ((current + ' ' + w).length <= maxChars) current += ' ' + w;
-    else { lines.push(current); current = w; }
-  }
-  if (current) lines.push(current);
-  return lines;
-}
 
 function escapeXml(str) {
   if (!str) return '';
@@ -842,15 +812,18 @@ function escapeXml(str) {
     .replace(/'/g, '&apos;');
 }
 
-function generateEditorialCoverSvg(art) {
+async function generateEditorialCoverSvg(art) {
+  const sharp = require('sharp');
   const safeBadge = escapeXml(art.badge);
-  const safeHeadline = escapeXml(art.title);
   const safeSubHeader = escapeXml(art.subHeader);
-
-  // Split headline if needed
-  const headlineLines = wrapText(safeHeadline, 52);
-  const hlLine1 = headlineLines[0] || '';
-  const hlLine2 = headlineLines.slice(1).join(' ') || '';
+  const renderHeadline = fontSize => sharp({ text: {
+    text: `<span foreground="#0f172a">${escapeXml(art.title)}</span>`,
+    font: `Liberation Sans Bold ${fontSize}`, width: 1040, rgba: true, dpi: 72, wrap: 'word-char',
+  } }).png().toBuffer({ resolveWithObject: true });
+  let headline = await renderHeadline(30);
+  if (headline.info.height > 80) headline = await renderHeadline(24);
+  if (headline.info.height > 94) throw new Error(`Tiêu đề vượt vùng ảnh: ${art.slug}`);
+  const subtitleY = 87 + headline.info.height + 24;
 
   // Background and ambient accents
   const bgSvg = `
@@ -877,15 +850,14 @@ function generateEditorialCoverSvg(art) {
 
     <!-- Top Eyebrow & Headline -->
     <text x="80" y="70" fill="#0284c7" font-family="${FONT_FAMILY}" font-size="13" font-weight="bold" letter-spacing="2">GAERU / ${safeBadge}</text>
-    <text x="80" y="112" fill="#0f172a" font-family="${FONT_FAMILY}" font-size="${hlLine2 ? '30' : '32'}" font-weight="bold">${hlLine1}</text>
-    ${hlLine2 ? `<text x="80" y="148" fill="#0f172a" font-family="${FONT_FAMILY}" font-size="28" font-weight="bold">${hlLine2}</text>` : ''}
-    <text x="80" y="${hlLine2 ? '182' : '148'}" fill="#64748b" font-family="${FONT_FAMILY}" font-size="15" font-weight="500">${safeSubHeader}</text>
+    <image x="80" y="87" width="${headline.info.width}" height="${headline.info.height}" href="data:image/png;base64,${headline.data.toString('base64')}" />
+    <text x="80" y="${subtitleY}" fill="#64748b" font-family="${FONT_FAMILY}" font-size="15" font-weight="500">${safeSubHeader}</text>
   `;
 
   // Content Area: either 3 cards or 2 comparison cards
   let contentSvg = '';
-  const cardStartY = hlLine2 ? 205 : 175;
-  const cardHeight = hlLine2 ? 440 : 465;
+  const cardStartY = subtitleY + 24;
+  const cardHeight = 650 - cardStartY;
 
   if (art.type === 'comparison' && art.comparison) {
     const comp = art.comparison;
@@ -1028,129 +1000,109 @@ function generateEditorialCoverSvg(art) {
   `;
 }
 
-async function main() {
-  console.log(`[publish-10-articles] Preparing ${articles.length} new articles with tailored visual infographic covers...`);
-
-  const newsDir = path.join(ROOT, 'assets', 'news');
-  if (!fs.existsSync(newsDir)) fs.mkdirSync(newsDir, { recursive: true });
-
-  const generatedImages = [];
-  const sqlInsertsImages = [];
-  const sqlInsertsPosts = [];
-
-  for (let i = 0; i < articles.length; i++) {
-    const art = articles[i];
-    const svg = generateEditorialCoverSvg(art);
-
-    const webpBuf = await sharp(Buffer.from(svg))
-      .webp({ quality: 90, effort: 6 })
-      .toBuffer();
-    const avifBuf = await sharp(Buffer.from(svg))
-      .avif({ quality: 86, effort: 8, chromaSubsampling: '4:4:4', tune: 'ssim' })
-      .toBuffer();
-
-    // Write to assets/news
-    const webpPath = path.join(newsDir, `${art.slug}.webp`);
-    const avifPath = path.join(newsDir, `${art.slug}.avif`);
-    fs.writeFileSync(webpPath, webpBuf);
-    fs.writeFileSync(avifPath, avifBuf);
-
-    generatedImages.push({
-      uuid: art.uuid,
-      slug: art.slug,
-      webpBytes: webpBuf.length,
-      avifBytes: avifBuf.length
-    });
-
-    const hexWebp = webpBuf.toString('hex');
-    sqlInsertsImages.push(
-      `INSERT INTO news_images(id, content, mime_type, created_at)\nVALUES('${art.uuid}'::uuid, decode('${hexWebp}', 'hex'), 'image/webp', now())\nON CONFLICT(id) DO NOTHING;`
-    );
-
-    const safeTitle = art.title.replace(/'/g, "''");
-    const safeExcerpt = art.excerpt.replace(/'/g, "''");
-    const safeBody = art.body.replace(/'/g, "''");
-    const safeAlt = art.imageAlt.replace(/'/g, "''");
-
-    const minutesAgo = (articles.length - i) * 2;
-    sqlInsertsPosts.push(`INSERT INTO news_posts(slug, title, excerpt, body, cover_id, image_alt, status, published_at, updated_at)
-VALUES(
-  '${art.slug}',
-  '${safeTitle}',
-  '${safeExcerpt}',
-  '${safeBody}',
-  '${art.uuid}'::uuid,
-  '${safeAlt}',
-  'published',
-  now() - interval '${minutesAgo} minutes',
-  now()
-)
-ON CONFLICT (slug) DO NOTHING;`);
-  }
-
-  // 1. Write SQL Migration file
-  const sqlFile = path.join(ROOT, 'db', 'practical-guides-and-comparisons-20261117.sql');
-  const fullSql = [
-    '-- Migration: 10 Practical Guides, Comparisons & Policy Articles with WebP/AVIF Covers',
-    '-- Conforms to news_images(id, content, mime_type) and news_posts(...) schema.\n',
-    '-- 1. Insert/Update cover images in news_images',
-    sqlInsertsImages.join('\n\n'),
-    '\n-- 2. Insert/Update articles in news_posts',
-    sqlInsertsPosts.join('\n\n')
-  ].join('\n');
-  fs.writeFileSync(sqlFile, fullSql, 'utf8');
-  console.log(`[publish-10-articles] Wrote SQL migration to ${sqlFile}`);
-
-  // 2. Write JSON content backup
-  const jsonFile = path.join(ROOT, 'content', 'practical-guides-and-comparisons-20261117.json');
-  fs.writeFileSync(
-    jsonFile,
-    JSON.stringify(
-      articles.map(a => ({
-        slug: a.slug,
-        title: a.title,
-        excerpt: a.excerpt,
-        body: a.body,
-        coverId: a.uuid,
-        imageUrl: `/api/news-images/${a.uuid}`,
-        imageAlt: a.imageAlt,
-        status: 'published'
-      })),
-      null,
-      2
-    ) + '\n',
-    'utf8'
-  );
-  console.log(`[publish-10-articles] Wrote content JSON backup to ${jsonFile}`);
-
-  if (!process.argv.includes('--assets-only')) {
-    if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL cần được cấu hình để xuất bản. Chọn --assets-only nếu chỉ dựng ảnh.');
-    const pool = new Pool({connectionString: process.env.DATABASE_URL});
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query(fullSql);
-      const slugs = articles.map(article => article.slug);
-      const {rows} = await client.query(
-        'SELECT p.slug,p.status FROM news_posts p JOIN news_images i ON i.id=p.cover_id WHERE p.slug=ANY($1::text[])',
-        [slugs]
-      );
-      if (rows.length !== slugs.length) throw new Error('Chưa xác minh đủ bài và ảnh bìa sau khi ghi.');
-      await client.query('COMMIT');
-      console.log('Đã đối chiếu ' + rows.length + ' bài; ' + rows.filter(r=>r.status==='published').length + ' bài đang xuất bản. Giữ nguyên bài đã biên tập.');
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-      await pool.end();
-    }
-  }
-  console.log('Đã dựng ảnh cho ' + generatedImages.length + ' bài.');
-  console.table(generatedImages);
+function sha256(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
-main().catch(err => {
-  console.error('[publish-10-articles] Fatal error:', err);
-  process.exitCode = 1;
-});
+async function renderCover(article, format = 'webp') {
+  const sharp = require('sharp');
+  const image = sharp(Buffer.from(await generateEditorialCoverSvg(article)));
+  return format === 'avif'
+    ? image.avif({ quality: 82, effort: 4, chromaSubsampling: '4:4:4' }).toBuffer()
+    : image.webp({ quality: 88, effort: 4 }).toBuffer();
+}
+
+function editorialRecord(article) {
+  return {
+    slug: article.slug, title: article.title, excerpt: article.excerpt, body: article.body,
+    coverId: article.uuid, imageAlt: article.imageAlt,
+  };
+}
+
+async function writeDraftAssets(directory) {
+  const destination = path.resolve(directory);
+  await fs.mkdir(destination);
+  const manifest = [];
+  for (const article of articles) {
+    const webp = await renderCover(article);
+    const avif = await renderCover(article, 'avif');
+    await fs.writeFile(path.join(destination, `${article.slug}.webp`), webp, { flag: 'wx' });
+    await fs.writeFile(path.join(destination, `${article.slug}.avif`), avif, { flag: 'wx' });
+    manifest.push({ ...editorialRecord(article), coverMime: 'image/webp', coverSha256: sha256(webp) });
+  }
+  await fs.writeFile(path.join(destination, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
+  return { mode: 'assets-only', directory: destination, drafts: manifest.length };
+}
+
+function comparePublishedContent(expected, rows) {
+  const bySlug = new Map(rows.map(row => [row.slug, row]));
+  const comparableFields = ['title', 'excerpt', 'body', 'coverId', 'imageAlt', 'coverMime', 'coverSha256'];
+  return expected.map(article => {
+    const row = bySlug.get(article.slug);
+    if (!row) return { slug: article.slug, result: 'missing-post' };
+    const differentFields = comparableFields.filter(field => article[field] !== row[field]);
+    return { slug: article.slug, publicationStatus: row.status,
+      result: differentFields.length ? 'differs' : 'matches', differentFields };
+  });
+}
+
+async function checkDatabase(filename) {
+  const manifest = JSON.parse(await fs.readFile(filename, 'utf8'));
+  const fields = ['slug', 'title', 'excerpt', 'body', 'coverId', 'imageAlt', 'coverMime', 'coverSha256'];
+  if (!Array.isArray(manifest) || manifest.length < 1 || manifest.length > 100 ||
+      manifest.some(item => !item || fields.some(field => typeof item[field] !== 'string') ||
+        !/^[a-f0-9]{64}$/.test(item.coverSha256) || !item.slug) ||
+      new Set(manifest.map(item => item.slug)).size !== manifest.length) {
+    throw new Error('Manifest đối chiếu không hợp lệ.');
+  }
+  const connectionString = process.env.GAERU_EDITORIAL_READ_DATABASE_URL;
+  if (!connectionString) throw new Error('Cần cấu hình GAERU_EDITORIAL_READ_DATABASE_URL cho tài khoản chỉ đọc.');
+  const { Pool } = require('pg');
+  const pool = new Pool({ connectionString, connectionTimeoutMillis: 5000, statement_timeout: 10000 });
+  try {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN READ ONLY');
+      const { rows } = await client.query(`
+        SELECT p.slug,p.title,p.excerpt,p.body,p.cover_id AS "coverId",p.image_alt AS "imageAlt",p.status,
+               i.mime_type AS "coverMime",encode(sha256(i.content),'hex') AS "coverSha256"
+        FROM news_posts p LEFT JOIN news_images i ON i.id=p.cover_id
+        WHERE p.slug=ANY($1::text[])
+      `, [manifest.map(item => item.slug)]);
+      const comparisons = comparePublishedContent(manifest, rows);
+      return { mode: 'check-db', comparisons };
+    } finally {
+      try {
+        await client.query('ROLLBACK');
+      } finally {
+        client.release();
+      }
+    }
+  } finally {
+    await pool.end();
+  }
+}
+
+async function main(args) {
+  let result;
+  if (!args.length || (args.length === 1 && args[0] === '--dry-run')) {
+    result = { mode: 'dry-run', drafts: articles.map(({ slug, title, uuid }) => ({ slug, title, coverId: uuid })) };
+  } else if (args.length === 3 && args[0] === '--assets-only' && args[1] === '--output-dir' && args[2]) {
+    result = await writeDraftAssets(args[2]);
+  } else if (args.length === 3 && args[0] === '--check-db' && args[1] === '--manifest' && args[2]) {
+    result = await checkDatabase(args[2]);
+    if (result.comparisons.some(row => row.result !== 'matches')) process.exitCode = 1;
+  } else {
+    throw new Error('Dùng --dry-run, --assets-only --output-dir <thư mục mới>, hoặc --check-db --manifest <tệp JSON>.');
+  }
+  console.log(JSON.stringify(result, null, 2));
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2)).catch(error => {
+    console.error('[publish-10-articles]', error.code || error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { articles, comparePublishedContent, editorialRecord, renderCover };
