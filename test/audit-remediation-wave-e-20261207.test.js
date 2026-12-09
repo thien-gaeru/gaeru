@@ -303,7 +303,13 @@ test('CHECKOUT-DUP-01: uncertain order attempt blocks duplicate order on edited 
 
   // --- Scenario 3: unknown status on modified payload blocks silent overwrite until explicit user confirmation ---
   const tab3 = deviceStorage();
-  const pendingUnknownKey = crypto.createHash('sha256').update('never-reached-server-key').digest('hex');
+  const issued = await fetch(baseUrl + '/api/orders/checkout-attempt/open', {
+    method: 'POST',
+    headers: { 'X-CSRF-Token': 'csrf-wave-e', 'X-Checkout-Customer': 'guest',
+      'X-Idempotency-Key': crypto.createHash('sha256').update('unclaimed-draft').digest('hex') }
+  });
+  assert.equal(issued.status, 200);
+  const { key: pendingUnknownKey } = await issued.json();
   tab3.setItem('gaeru-pending-checkout:guest', JSON.stringify({
     key: pendingUnknownKey,
     storageKey: fakeStorageKey,
@@ -348,7 +354,7 @@ test('CHECKOUT-DUP-01: uncertain order attempt blocks duplicate order on edited 
   const startNewBtn = h3.root.querySelector('[data-pending-start-new]');
   assert.ok(startNewBtn, 'must offer explicit button to start a new attempt');
 
-  // Explicit click on "Bắt đầu lượt đặt mới" rechecks server, clears pending when still unknown, then allows independent Order #2
+  // The server confirms closure of the issued, unclaimed attempt before allowing an independent order.
   await startNewBtn.onclick();
   assert.equal(tab3.getItem('gaeru-pending-checkout:guest'), null);
   form3.dispatchEvent(new h3.domWindow.Event('submit', { cancelable: true }));

@@ -8,6 +8,7 @@ const { z } = require("zod");
 const { requireAdmin, requireCsrf } = require("./security");
 const { requirePermission } = require("./staff-access");
 const { withTransaction } = require("./db");
+const { checkoutAttemptKey, attemptOwner, lockCheckoutAttempt, openCheckoutAttempt, readCheckoutAttempt, attemptReceipt, closeCheckoutAttempt } = require("./checkout-attempts");
 const { verifyVnpayQuery } = require("./vnpay");
 const { activeChannelIds } = require("./payment-channels");
 const { decoratePublicProductImages } = require("./lib/public-image-urls");
@@ -285,7 +286,12 @@ async function releaseExpiredCheckoutIntents(poolInstance) {
     }
     try {
       await qClient.query(
-        "DELETE FROM order_idempotency_keys WHERE ctid IN (SELECT ctid FROM order_idempotency_keys WHERE expires_at <= now() LIMIT 200)"
+        `DELETE FROM order_idempotency_keys WHERE ctid IN (
+          SELECT k.ctid FROM order_idempotency_keys k WHERE k.expires_at <= now()
+          AND (k.status = 'completed' OR NOT EXISTS (
+            SELECT 1 FROM checkout_attempt_ledger l WHERE l.attempt_key = k.idempotency_key
+              AND l.owner_key = gaeru_checkout_canonical_owner(k.scope_key) AND l.state = 'claimed'))
+          ORDER BY k.expires_at LIMIT 200 FOR UPDATE OF k SKIP LOCKED)`
       );
     } catch (_) {}
   } catch (_) {
@@ -451,14 +457,14 @@ async function getSettings(pool, keys) {
 function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, vnpayConfig = null, getVnpayConfig = null, paymentChannels = null, getPaymentChannels = null, paymentFetcher = fetch, publicBaseUrl = "https://gaeru.com", inventory = null, finance = null, audit = async () => {}, shippingChoices = false, checkoutAccounts = false, config = null, misaFetcher = fetch } = {}) {
   const router = Router();
   const { sharedStore } = require("./security-hardening");
-  const orderLimit = rateLimit({
-    ...sharedStore(pool, config || {}, "store-order-submit"),
+  const orderRateOptions = {
     windowMs: 15 * 60 * 1000,
-    limit: 10,
     standardHeaders: "draft-8",
     legacyHeaders: false,
     message: { error: "Quá nhiều yêu cầu đặt hàng. Vui lòng thử lại sau." }
-  });
+  };
+  const orderLimit = rateLimit({ ...orderRateOptions, ...sharedStore(pool, config || {}, "store-order-submit"), limit: 10 });
+  const attemptLimit = rateLimit({ ...orderRateOptions, ...sharedStore(pool, config || {}, "store-checkout-attempt"), limit: 20 });
   const imageUpload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 8 * 1024 * 1024, files: 1 },
@@ -1586,87 +1592,38 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     };
   }
 
-  function attemptOwner(req) {
-    if (req.session?.customer?.id) return { key: "customer:" + req.session.customer.id, guest: false };
-    return req.sessionID ? { key: "session:" + req.sessionID, guest: true } : null;
+  const attemptReviewMessage = "Chưa xác minh được lượt đặt trước. Vui lòng tra cứu đơn hoặc liên hệ GAERU trước khi gửi lại.";
+  function checkoutAttemptRoute(handler) {
+    return async (req, res, next) => {
+      res.set("Cache-Control", "no-store");
+      const key = req.get("X-Idempotency-Key");
+      const owner = attemptOwner(req);
+      if (!owner || req.get("X-Checkout-Customer") !== (req.session?.customer?.id || "guest")) {
+        return res.status(409).json({ error: "Phiên đặt hàng đã thay đổi. Vui lòng tải lại trang." });
+      }
+      if (!checkoutAttemptKey.test(key || "")) return res.status(400).json({ error: "Mã lần đặt hàng không hợp lệ." });
+      try {
+        const result = await withTransaction(pool, async client => {
+          await lockCheckoutAttempt(client, owner, key);
+          return handler(client, owner, key);
+        });
+        res.json(result);
+      } catch (error) { next(error); }
+    };
   }
 
-  function attemptOwnerFilter(owner) {
-    return owner.guest ? "starts_with(scope_key,$2 || ':')" : "scope_key=$2";
-  }
+  router.post("/orders/checkout-attempt/open", attemptLimit, requireCsrf, checkoutAttemptRoute(openCheckoutAttempt));
+  router.post("/orders/checkout-attempt/close", attemptLimit, requireCsrf, checkoutAttemptRoute(closeCheckoutAttempt));
 
-  async function lockCheckoutAttempt(client, owner, key) {
-    await client.query("SELECT gaeru_checkout_attempt_lock($1, $2)", [owner.key, key]);
-  }
-
-  async function isAbandoned(db, owner, key) {
-    return Boolean((await db.query(
-      "SELECT 1 FROM checkout_abandoned_attempts WHERE owner_key=$1 AND attempt_key=$2", [owner.key, key]
-    )).rows[0]);
-  }
-
-  router.post("/orders/checkout-attempt/close", orderLimit, requireCsrf, async (req, res, next) => {
+  router.get("/orders/checkout-attempt", async (req, res, next) => {
     res.set("Cache-Control", "no-store");
     const key = req.get("X-Idempotency-Key");
     const owner = attemptOwner(req);
-    const customer = req.get("X-Checkout-Customer");
-    if (!owner || customer !== (req.session?.customer?.id || "guest")) {
-      return res.status(409).json({ error: "Phiên đặt hàng đã thay đổi. Vui lòng tải lại trang." });
-    }
-    if (!/^[a-f0-9]{64}$/.test(key || "")) {
-      return res.status(400).json({ error: "Mã lần đặt hàng không hợp lệ." });
-    }
+    if (!checkoutAttemptKey.test(key || "")) return res.status(400).json({ error: "Mã lần đặt hàng không hợp lệ." });
+    if (!owner) return res.json({ status: "needs_review" });
     try {
-      const status = await withTransaction(pool, async client => {
-        await lockCheckoutAttempt(client, owner, key);
-        const current = (await client.query(
-          `SELECT status FROM order_idempotency_keys WHERE idempotency_key=$1 AND ${attemptOwnerFilter(owner)}
-            ORDER BY (status='in_progress') DESC LIMIT 1`, [key, owner.key]
-        )).rows[0];
-        if (current) return current.status;
-        await client.query(
-          "INSERT INTO checkout_abandoned_attempts(owner_key,attempt_key) VALUES($1,$2) ON CONFLICT DO NOTHING",
-          [owner.key, key]
-        );
-        return "abandoned";
-      });
-      res.json({ status });
+      res.json(attemptReceipt(await readCheckoutAttempt(pool, owner, key)));
     } catch (error) { next(error); }
-  });
-
-  router.get("/orders/checkout-attempt", async (req,res,next)=>{
-    res.set("Cache-Control","no-store");
-    const key=req.get("X-Idempotency-Key");
-    if(!/^[a-f0-9]{64}$/.test(key||"")) return res.status(400).json({error:"Mã lần đặt hàng không hợp lệ."});
-    const owner=attemptOwner(req);
-    if(!owner) return res.json({status:"unknown"});
-    try{
-      const row=(await pool.query(
-        `SELECT status,response_body AS result FROM order_idempotency_keys WHERE idempotency_key=$1 AND ${attemptOwnerFilter(owner)} AND expires_at>now() LIMIT 1`,
-        [key,owner.key]
-      )).rows[0];
-      if(!row) return res.json({status: await isAbandoned(pool, owner, key) ? "abandoned" : "unknown"});
-      if(row.status!=="completed") return res.json({status:"in_progress"});
-      const result=row.result||{};
-      const safeOrder=result.order ? {
-        orderNumber:result.order.orderNumber,
-        subtotalVnd:result.order.subtotalVnd,
-        discountVnd:result.order.discountVnd,
-        shippingFeeVnd:result.order.shippingFeeVnd,
-        totalVnd:result.order.totalVnd,
-        shippingCarrierName:result.order.shippingCarrierName,
-        paymentMethod:result.order.paymentMethod
-      } : undefined;
-      res.json({
-        status:"completed",
-        orderNumber:result.order?.orderNumber,
-        ...(safeOrder ? {order:safeOrder} : {}),
-        ...(result.trackingToken ? {trackingToken:result.trackingToken} : {}),
-        paymentUrl:result.paymentUrl,
-        bankTransfer:result.bankTransfer,
-        message:result.message
-      });
-    }catch(error){next(error);}
   });
 
   router.post("/orders", (req, res, next) => {
@@ -1684,6 +1641,9 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     let idempotencyKey = null;
     let idempotencyRequestHash = null;
     let idempotencyClaimToken = null;
+    let trackedAttemptOwner = null;
+    let providerDispatched = false;
+    let providerDeclined = false;
     try {
       if (Array.isArray(req.body?.items) && req.body.items.some((item) => !isValidOrderQuantity(item?.quantity))) {
         return res.status(400).json({ error: "Số lượng sản phẩm phải là số nguyên từ 1 đến 99." });
@@ -1756,6 +1716,10 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           return res.status(400).json({ error: "X-Idempotency-Key không hợp lệ (1-128 ký tự ASCII an toàn)." });
         }
         idempotencyKey = trimmedKey;
+        if (checkoutAttemptKey.test(idempotencyKey)) {
+          trackedAttemptOwner = attemptOwner(req);
+          if (!trackedAttemptOwner) return res.status(409).json({ error: attemptReviewMessage, code: "ORDER_ATTEMPT_REVIEW" });
+        }
         scopeKey = req.session?.customer?.id
           ? `customer:${req.session.customer.id}`
           : `session:${req.sessionID || "guest"}:${parsed.data.customer.email}`;
@@ -1772,10 +1736,11 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         idempotencyClaimToken = randomUUID();
 
         const claimOutcome = await withTransaction(pool, async (client) => {
-          const owner = attemptOwner(req);
-          if (owner && /^[a-f0-9]{64}$/.test(idempotencyKey)) {
-            await lockCheckoutAttempt(client, owner, idempotencyKey);
-            if (await isAbandoned(client, owner, idempotencyKey)) return { abandoned: true };
+          if (trackedAttemptOwner) {
+            await lockCheckoutAttempt(client, trackedAttemptOwner, idempotencyKey);
+            const attempt = await readCheckoutAttempt(client, trackedAttemptOwner, idempotencyKey);
+            if (attempt.state === "claimed") return { existing: { requestHash: attempt.requestHash } };
+            if (attempt.state !== "issued") return { attempt };
           }
           const ins = await client.query(
             `INSERT INTO order_idempotency_keys (scope_key, idempotency_key, request_hash, claim_token, status)
@@ -1803,9 +1768,22 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           return { claimed: false, existing };
         });
 
-        if (claimOutcome.abandoned) {
-          return res.status(409).json({ error: "Lượt đặt hàng đã được đóng. Vui lòng bắt đầu lượt mới.",
-            code: "ORDER_ATTEMPT_ABANDONED", orderNotCreated: true });
+        if (claimOutcome.attempt) {
+          const attempt = claimOutcome.attempt;
+          if (attempt.state === "abandoned") {
+            return res.status(409).json({ error: "Lượt đặt hàng đã được đóng. Vui lòng bắt đầu lượt mới.",
+              code: "ORDER_ATTEMPT_ABANDONED", orderNotCreated: true });
+          }
+          if (attempt.state === "needs_review") {
+            return res.status(409).json({ error: attemptReviewMessage, code: "ORDER_ATTEMPT_REVIEW" });
+          }
+          if (attempt.requestHash !== requestHash) {
+            return res.status(409).json({ error: "Mã lượt đã được sử dụng cho nội dung đơn hàng khác." });
+          }
+          if (attempt.state === "completed") {
+            if (attempt.live && attempt.responseBody) return res.status(attempt.responseStatus || 201).json(attempt.responseBody);
+            return res.json(attemptReceipt(attempt));
+          }
         }
         if (!claimOutcome.claimed) {
           let existing = claimOutcome.existing;
@@ -1821,6 +1799,15 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           while (Date.now() < deadline) {
             await new Promise((r) => setTimeout(r, Math.min(pollDelayMs, Math.max(10, deadline - Date.now()))));
             pollDelayMs = Math.min(250, Math.round(pollDelayMs * 1.5));
+            if (trackedAttemptOwner) {
+              const current = await readCheckoutAttempt(pool, trackedAttemptOwner, idempotencyKey);
+              if (current.requestHash === requestHash && current.state === "claimed") continue;
+              if (current.requestHash === requestHash && current.state === "completed") {
+                if (current.live && current.responseBody) return res.status(current.responseStatus || 201).json(current.responseBody);
+                return res.json(attemptReceipt(current));
+              }
+              return res.status(409).json({ error: attemptReviewMessage, code: "ORDER_ATTEMPT_REVIEW" });
+            }
             const polled = (await pool.query(
               `SELECT request_hash AS "requestHash", status, response_status AS "responseStatus", response_body AS "responseBody"
                FROM order_idempotency_keys WHERE scope_key = $1 AND idempotency_key = $2`,
@@ -1836,7 +1823,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
               return res.status(polled.responseStatus || 201).json(polled.responseBody);
             }
           }
-          return res.status(409).json({ error: "Yêu cầu đặt hàng với cùng X-Idempotency-Key đang được xử lý." });
+          return res.status(409).json({ error: "Yêu cầu đặt hàng với cùng X-Idempotency-Key đang được xử lý.",
+            ...(trackedAttemptOwner ? { code: "ORDER_ATTEMPT_IN_PROGRESS" } : {}) });
         }
         idempotencyClaimed = true;
       }
@@ -1957,6 +1945,12 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             );
           }
           const intentId = intentIns.rows[0].id;
+          if (trackedAttemptOwner) {
+            const linked = await client.query(`UPDATE checkout_attempt_ledger SET payment_intent_id=$3
+              WHERE owner_key=$1 AND attempt_key=$2 AND state='claimed' AND request_hash=$4`,
+            [trackedAttemptOwner.key, idempotencyKey, intentId, idempotencyRequestHash]);
+            if (linked.rowCount !== 1) throw Error("Checkout payment attempt lost ownership");
+          }
           const holds = [];
 
           for (const item of calc.prepared) {
@@ -2063,6 +2057,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         });
 
         // Phase 2: External provider HTTP call WITHOUT holding any PostgreSQL connection or row lock!
+        providerDispatched = true;
         let gateway;
         try {
           const momoOrderExtras = parsed.data.paymentMethod === "momo" ? {
@@ -2111,12 +2106,13 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           }
         } catch (gatewayErr) {
           const intentStatus = gatewayErr?.ambiguous ? "ambiguous" : "released";
-          await releaseCheckoutIntent(
+          const released = await releaseCheckoutIntent(
             pool,
             phase1.intentId,
             intentStatus,
             gatewayErr?.ambiguous ? { stage: "phase2_create", code: gatewayErr.code || null } : null
-          ).catch(() => {});
+          ).then(() => true, () => false);
+          providerDeclined = trackedAttemptOwner && released && gatewayErr?.code === "PAYMENT_PROVIDER_REJECTED" && gatewayErr.ambiguous === false;
           throw gatewayErr;
         }
 
@@ -2465,20 +2461,42 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
 
       res.status(201).json(responsePayload);
     } catch (error) {
+      let definitelyNotCreated = Boolean(providerDeclined || (error.status && error.status < 500 && !error.ambiguousOrderState));
       if (idempotencyClaimed && scopeKey && idempotencyKey) {
-        await withTransaction(pool, async (client) => {
-          await client.query(
+        const released = await withTransaction(pool, async (client) => {
+          if (trackedAttemptOwner) {
+            await lockCheckoutAttempt(client, trackedAttemptOwner, idempotencyKey);
+            if ((providerDispatched && !providerDeclined) || !definitelyNotCreated) {
+              await client.query(`UPDATE checkout_attempt_ledger l SET state='needs_review'
+                FROM order_idempotency_keys k WHERE l.owner_key=$1 AND l.attempt_key=$2 AND l.state='claimed'
+                  AND k.scope_key=$3 AND k.idempotency_key=l.attempt_key AND k.claim_token=$4`,
+              [trackedAttemptOwner.key, idempotencyKey, scopeKey, idempotencyClaimToken]);
+              return false;
+            }
+          }
+          const result = await client.query(
             "DELETE FROM order_idempotency_keys WHERE scope_key = $1 AND idempotency_key = $2 AND status = 'in_progress' AND request_hash = $3 AND claim_token = $4",
             [scopeKey, idempotencyKey, idempotencyRequestHash, idempotencyClaimToken]
           );
-        }).catch(() => {});
+          if (trackedAttemptOwner && result.rowCount === 1) {
+            const reset = await client.query(`UPDATE checkout_attempt_ledger SET state='issued',request_hash=NULL,payment_intent_id=NULL
+              WHERE owner_key=$1 AND attempt_key=$2 AND state='claimed' AND request_hash=$3`,
+            [trackedAttemptOwner.key, idempotencyKey, idempotencyRequestHash]);
+            if (reset.rowCount !== 1) throw Error("Checkout attempt release lost ownership");
+          }
+          return result.rowCount === 1;
+        }).catch(() => false);
+        if (trackedAttemptOwner && !released) definitelyNotCreated = false;
+        if (trackedAttemptOwner && providerDispatched && !released) {
+          return res.status(409).json({ error: attemptReviewMessage, code: "ORDER_ATTEMPT_REVIEW" });
+        }
       }
       if (error.status) {
         return res.status(error.status).json({
           error: error.message,
           ...(error.code ? { code: error.code } : {}),
           ...(error.pricing ? { pricing: error.pricing } : {}),
-          ...(error.status < 500 && !error.ambiguousOrderState ? { orderNotCreated: true } : {})
+          ...(definitelyNotCreated ? { orderNotCreated: true } : {})
         });
       }
       next(error);

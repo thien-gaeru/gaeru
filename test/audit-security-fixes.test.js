@@ -1611,7 +1611,7 @@ test('batch 3 medium-severity fixes: [M-01] through [M-09]', async (t) => {
     });
     assert.equal(rangeRes.status, 206);
     assert.equal(rangeRes.headers.get('content-range'), `bytes 0-15/${mp4Bytes.length}`);
-    assert.match(rangeRes.headers.get('cache-control') || '', /^private,\s*max-age=300\b/);
+    assert.match(rangeRes.headers.get('cache-control') || '', /^no-store\b/);
     assert.deepEqual(Buffer.from(await rangeRes.arrayBuffer()), mp4Bytes.subarray(0, 16));
 
     const badRangeRes = await fetch(`${baseUrl}/api/catalog-videos/${liveVidId}`, {
@@ -1660,8 +1660,8 @@ test('batch 3 medium-severity fixes: [M-01] through [M-09]', async (t) => {
 
     const restoreSrc = fs.readFileSync(restorePs1, 'utf8');
     assert.match(restoreSrc, /function Protect-TempPath/);
-    assert.match(restoreSrc, /icacls\.exe/);
-    assert.match(restoreSrc, /\/inheritance:r/);
+    assert.match(restoreSrc, /SetAccessRuleProtection.*Set-Acl.*Get-Acl/s);
+    assert.match(restoreSrc, /AreAccessRulesProtected/);
     assert.doesNotMatch(restoreSrc, /-f\s+\$tmpSql\s+2>\$null/);
 
     const watchdogSrc = fs.readFileSync(watchdogJs, 'utf8');

@@ -7,6 +7,7 @@ const { z } = require('zod');
 const { rateLimit } = require('express-rate-limit');
 const { requirePermission } = require('./staff-access');
 const { requireCsrf } = require('./security');
+const { hasCatalogVideo } = require('./lib/catalog-mp4');
 
 function createCatalogVideos(pool, config = {}) {
   const admin = Router();
@@ -30,7 +31,7 @@ function createCatalogVideos(pool, config = {}) {
 
       res.type(row.mime_type).set({
         'Accept-Ranges': 'bytes',
-        'Cache-Control': isPublic ? 'private, max-age=300' : 'no-store'
+        'Cache-Control': 'no-store'
       });
 
       const streamResult = typeof openMediaStream === 'function'
@@ -124,8 +125,8 @@ function createCatalogVideos(pool, config = {}) {
     (req, res, next) => upload(req, res, e => (e ? res.status(400).json({ error: 'Chọn một video MP4 tối đa 25 MB.' }) : next())),
     withUploadWork(async (req, res, next) => {
       const f = req.file;
-      if (!f || f.mimetype !== 'video/mp4' || f.buffer.length < 12 || f.buffer.toString('ascii', 4, 8) !== 'ftyp') {
-        return res.status(400).json({ error: 'Tệp video MP4 không hợp lệ.' });
+      if (!f || f.mimetype !== 'video/mp4' || !hasCatalogVideo(f.buffer)) {
+        return res.status(400).json({ error: 'Chọn tệp MP4 có luồng video H.264 hoặc AV1 hợp lệ.' });
       }
       try {
         const row = (await pool.query(

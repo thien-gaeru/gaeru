@@ -39,7 +39,7 @@ test('disconnected video uploads retain their capacity until storage work settle
     await new Promise(resolve => server.close(resolve));
   });
   const url = 'http://127.0.0.1:' + server.address().port + '/catalog-videos';
-  const bytes = Buffer.from([0,0,0,16,102,116,121,112,109,112,52,50,0,0,0,0]);
+  const bytes = require('node:fs').readFileSync(require.resolve('./fixtures/catalog-video.mp4'));
   const send = signal => {
     const body = new FormData();
     body.append('video', new Blob([bytes], { type: 'video/mp4' }), 'fixture.mp4');

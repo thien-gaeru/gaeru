@@ -6,13 +6,13 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const source = fs.readFileSync(require.resolve('../src/server'), 'utf8');
 
-function fixture({ migrationError, pendingMigration = false, mediaCheck = { verified: true }, pendingMediaAudit = false, mediaAuditError, env = {} } = {}) {
+function fixture({ migrationError, pendingMigration = false, mediaCheck = { verified: true }, pendingMediaAudit = false, mediaAuditError, pendingPoolClose = false, clock, env = {} } = {}) {
   const events = new EventEmitter();
   const calls = { poolClosed: 0, storeClosed: 0, listening: 0, listenerClosed: 0, workersStopped: 0, workersStarted: [], catalogSyncs: 0, readyMessages: [], copiedAssets: 0, backgroundMediaAudits: 0, auditChecks: [], auditStartedAfterListen: [], logs: [], errors: [] };
   let resolveMigration, resolveMediaAudit;
   const migration = pendingMigration ? new Promise(resolve => { resolveMigration = resolve; }) : Promise.resolve();
   const mediaAudit = pendingMediaAudit ? new Promise(resolve => { resolveMediaAudit = resolve; }) : Promise.resolve();
-  const pool = { on() {}, async end() { calls.poolClosed++; } };
+  const pool = { on() {}, async end() { calls.poolClosed++; if (pendingPoolClose) await new Promise(() => {}); } };
   class Store { async close() { calls.storeClosed++; } }
   const server = new EventEmitter();
   server.close = callback => { calls.listenerClosed++; callback(); };
@@ -53,14 +53,47 @@ function fixture({ migrationError, pendingMigration = false, mediaCheck = { veri
   };
   for (const [module, method] of Object.entries(workerNames)) modules[module] = { [method]: () => { calls.workersStarted.push(method); return () => calls.workersStopped++; } };
   const fakeProcess = { env, on: events.on.bind(events), exitCode: 0, send(message) { calls.readyMessages.push(message); } };
+  if (clock) {
+    fakeProcess.connected = true;
+    fakeProcess.disconnect = () => { fakeProcess.connected = false; calls.disconnected = (calls.disconnected || 0) + 1; };
+    fakeProcess.exit = code => { (calls.exits ??= []).push(code); };
+  }
   vm.runInNewContext(source, {
     __dirname: path.join(__dirname, '..', 'src'),
     require(name) { assert.ok(modules[name], `Unexpected import ${name}`); return modules[name]; },
-    console: { log(...args) { calls.logs.push(args); }, error(...args) { calls.errors.push(args); } }, process: fakeProcess
+    console: { log(...args) { calls.logs.push(args); }, error(...args) { calls.errors.push(args); } }, process: fakeProcess,
+    ...(clock ? { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout } : {})
   }, { filename: 'server.js' });
   return { calls, events, server, fakeProcess, resolveMigration, resolveMediaAudit };
 }
 const settle = async () => { for (let i=0;i<5;i++) await new Promise(resolve => setImmediate(resolve)); };
+
+test('a stuck audit reaches the settlement deadline and a stuck pool exits once with failure', async () => {
+  const timers = new Set();
+  const clock = {
+    setTimeout(run, delay) { const timer = { run, delay, unref() {} }; timers.add(timer); return timer; },
+    clearTimeout(timer) { timers.delete(timer); },
+  };
+  const fire = delay => {
+    const timer = [...timers].find(candidate => candidate.delay === delay);
+    assert.ok(timer);
+    timers.delete(timer);
+    timer.run();
+  };
+  const f = fixture({ clock, pendingMediaAudit: true, pendingPoolClose: true, env: { NODE_ENV: 'test' } });
+  await settle();
+  f.events.emit('SIGTERM');
+  f.events.emit('SIGINT');
+  await settle();
+  assert.equal(f.calls.poolClosed, 0);
+  fire(4000);
+  await settle();
+  assert.ok(f.calls.poolClosed > 0);
+  assert.equal(f.calls.listenerClosed, 1);
+  fire(15000);
+  assert.deepEqual(f.calls.exits, [1]);
+  assert.equal(f.calls.disconnected, 1);
+});
 
 test('a host with background jobs disabled still becomes ready and serves HTTP without starting outbox consumers', async () => {
   for (const env of [{ BACKGROUND_JOBS_ENABLED: 'false' }, { CLUSTER_WORKER: 'true', WORKER_INDEX: '0', BACKGROUND_JOBS_ENABLED: 'false' }]) {

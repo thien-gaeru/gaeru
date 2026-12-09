@@ -178,64 +178,104 @@ if ($Mode -eq "VerifyPortable" -or ($Mode -eq "TestDatabaseRestore" -and $Portab
 }
 
 function Protect-TempPath([string]$Path) {
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
-    $perm = if (Test-Path -LiteralPath $Path -PathType Container) { "(OI)(CI)(F)" } else { "(F)" }
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Private staging path must not be a link.' }
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $allowed = @($user.Value, 'S-1-5-18', 'S-1-5-32-544') | Select-Object -Unique
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($entry in @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))) {
+        $acl.RemoveAccessRuleSpecific($entry)
+    }
+    $inheritance = if ($item.PSIsContainer) { 'ContainerInherit, ObjectInherit' } else { 'None' }
+    foreach ($sid in $allowed) {
+        $identity = [Security.Principal.SecurityIdentifier]::new($sid)
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity, 'FullControl', $inheritance, 'None', 'Allow'))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
+    $actual = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    $rules = @($actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    if (!$actual.AreAccessRulesProtected -or $rules.Count -ne @($allowed).Count -or
+        @($rules | Where-Object { $_.IdentityReference.Value -notin $allowed -or $_.AccessControlType -ne 'Allow' -or
+            $_.IsInherited -or $_.FileSystemRights -ne 'FullControl' }).Count) {
+        throw 'Could not verify private staging permissions.'
+    }
+}
+
+function Remove-RestoreTempFile([string]$Path) {
+    if ($Path) {
+        try {
+            if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
+            $dir = Get-Item -LiteralPath (Split-Path -Parent $Path) -ErrorAction Stop
+            if ($dir.Name -match '^gaeru_dr_private_[0-9a-f]{32}$' -and
+                $dir.Parent.FullName -eq [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') -and
+                -not ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                [IO.Directory]::Delete($dir.FullName, $false)
+            }
+        }
+        catch { Write-Warning "Could not remove a private restore file: $Path" }
+    }
+}
+
+function New-RestoreTempFile([string]$Suffix) {
+    $dir = Join-Path ([IO.Path]::GetFullPath($env:TEMP)) ('gaeru_dr_private_' + [guid]::NewGuid().ToString('N'))
+    $path = Join-Path $dir ('data' + $Suffix)
+    New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null
     try {
-        & icacls.exe $Path /inheritance:r /grant:r "$($env:USERNAME):$perm" "SYSTEM:$perm" "Administrators:$perm" 2>$null | Out-Null
-    } finally {
-        $ErrorActionPreference = $prevEap
+        Protect-TempPath $dir
+        New-Item -ItemType File -Path $path -ErrorAction Stop | Out-Null
+        return $path
+    } catch {
+        Remove-RestoreTempFile $path
+        throw
     }
 }
 
 function Invoke-GpgDecryptToTemp([string]$SourcePath, [string]$Suffix = ".tmp") {
-    $gpgExe = "C:\Program Files\GnuPG\bin\gpg.exe"
-    if (-not (Test-Path -LiteralPath $gpgExe)) { throw "gpg.exe not found at $gpgExe" }
-    $tmpPlain = Join-Path $env:TEMP ("gaeru_dec_" + [guid]::NewGuid().ToString("N") + $Suffix)
-    New-Item -ItemType File -Path $tmpPlain -Force | Out-Null
-    Protect-TempPath $tmpPlain
+    $gpgExe = (Get-Command gpg.exe -CommandType Application -ErrorAction Stop).Source
+    $tmpPlain = New-RestoreTempFile $Suffix
     $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
+    $retain = $false
     try {
+        Protect-TempPath $tmpPlain
+        $ErrorActionPreference = "Continue"
         & $gpgExe --batch --yes --decrypt --output $tmpPlain $SourcePath
-        $gpgExit = $LASTEXITCODE
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmpPlain)) { throw 'GPG decryption failed.' }
+        Protect-TempPath $tmpPlain
+        $retain = $true
+        return $tmpPlain
     } finally {
         $ErrorActionPreference = $prevEap
+        if (!$retain) { Remove-RestoreTempFile $tmpPlain }
     }
-    if ($gpgExit -ne 0 -or -not (Test-Path -LiteralPath $tmpPlain)) {
-        Remove-Item -LiteralPath $tmpPlain -Force -ErrorAction SilentlyContinue
-        throw "GPG decryption failed for $SourcePath"
-    }
-    Protect-TempPath $tmpPlain
-    return $tmpPlain
 }
 
 function Expand-GzipToTempSql([string]$GzPath) {
     $decryptedGz = $null
     $gzInputPath = $GzPath
-    if ($GzPath -match '\.gpg$') {
-        $decryptedGz = Invoke-GpgDecryptToTemp -SourcePath $GzPath -Suffix ".sql.gz"
-        $gzInputPath = $decryptedGz
-    }
-    $tmpSql = Join-Path $env:TEMP ("gaeru_restore_" + [guid]::NewGuid().ToString("N") + ".sql")
-    New-Item -ItemType File -Path $tmpSql -Force | Out-Null
-    Protect-TempPath $tmpSql
+    $tmpSql = $null
+    $retain = $false
+    $inStream = $outStream = $gz = $null
     try {
+        if ($GzPath -match '\.gpg$') {
+            $decryptedGz = Invoke-GpgDecryptToTemp -SourcePath $GzPath -Suffix ".sql.gz"
+            $gzInputPath = $decryptedGz
+        }
+        $tmpSql = New-RestoreTempFile '.sql'
         $inStream = [System.IO.File]::OpenRead($gzInputPath)
         $outStream = [System.IO.File]::Create($tmpSql)
-        try {
-            $gz = New-Object System.IO.Compression.GZipStream($inStream, [System.IO.Compression.CompressionMode]::Decompress)
-            $gz.CopyTo($outStream)
-            $gz.Dispose()
-        } finally {
-            $outStream.Dispose()
-            $inStream.Dispose()
-        }
+        $gz = New-Object System.IO.Compression.GZipStream($inStream, [System.IO.Compression.CompressionMode]::Decompress)
+        $gz.CopyTo($outStream)
+        $outStream.Flush()
+        $retain = $true
+        return $tmpSql
     } finally {
-        if ($decryptedGz) { Remove-Item -LiteralPath $decryptedGz -Force -ErrorAction SilentlyContinue }
+        try { foreach ($stream in @($gz,$outStream,$inStream)) { if ($stream) { $stream.Dispose() } } }
+        finally {
+            Remove-RestoreTempFile $decryptedGz
+            if (!$retain) { Remove-RestoreTempFile $tmpSql }
+        }
     }
-    return $tmpSql
 }
 
 if ($Mode -eq "Verify") {
@@ -250,7 +290,7 @@ if ($Mode -eq "Verify") {
         }
         $copyCount = (Select-String -LiteralPath $tmpSql -Pattern "^COPY public\.").Count
     } finally {
-        Remove-Item -LiteralPath $tmpSql -Force -ErrorAction SilentlyContinue
+        Remove-RestoreTempFile $tmpSql
     }
     Write-Output "OK: $([IO.Path]::GetFileName($newestPg)) (sha256=$pgHash)"
     Write-Output "OK: $([IO.Path]::GetFileName($newestPgSql)) (sha256=$pgSqlHash | COPY tables=$copyCount)"
@@ -261,7 +301,7 @@ if ($Mode -eq "Verify") {
     try {
         $tarEntries = Assert-SafeTarArchive -ArchivePath $tmpMediaTar
     } finally {
-        Remove-Item -LiteralPath $tmpMediaTar -Force -ErrorAction SilentlyContinue
+        Remove-RestoreTempFile $tmpMediaTar
     }
     Write-Output "OK: $([IO.Path]::GetFileName($newestMedia)) | sha256=$mediaHash | Archive entries=$($tarEntries.Count)"
     $gpgExe = "C:\Program Files\GnuPG\bin\gpg.exe"
@@ -281,13 +321,13 @@ elseif ($Mode -eq "TestDatabaseRestore") {
     Write-Output "=== Running Isolated Dry-Run PostgreSQL Restore Test on PC ==="
     . (Join-Path $scriptRoot "database-backup.ps1")
     $conn = $restoreConnection
+    $psql = Find-PgTool "psql.exe"
     $savedEnv = @{}
     foreach ($k in $conn.Keys) {
         $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, "Process")
         [Environment]::SetEnvironmentVariable($k, $conn[$k], "Process")
     }
 
-    $psql = Find-PgTool "psql.exe"
     $testDb = "gaeru_dr_verify_" + [guid]::NewGuid().ToString("N")
     $created = $false
     $tmpSql = $null
@@ -303,14 +343,20 @@ elseif ($Mode -eq "TestDatabaseRestore") {
         if ($LASTEXITCODE -ne 0) { throw "psql restore failed" }
         $counts = & $psql -q -v ON_ERROR_STOP=1 -tA -d $testDb -c "SELECT 'public_tables=' || count(*) FROM pg_tables WHERE schemaname='public' UNION ALL SELECT 'products=' || count(*) FROM products UNION ALL SELECT 'orders=' || count(*) FROM orders UNION ALL SELECT 'media_upload_originals=' || count(*) FROM media_upload_originals;"
         if ($LASTEXITCODE -ne 0) { throw "psql verification query failed" }
-        Write-Output "Dry-run DB restore succeeded 100% cleanly from $([IO.Path]::GetFileName($newestPgSql)):"
+        Write-Output "Database restore and sample queries succeeded from $([IO.Path]::GetFileName($newestPgSql)):"
         $counts | ForEach-Object { Write-Output "  $_" }
     } finally {
         $ErrorActionPreference = "Continue"
-        if ($tmpSql) { Remove-Item -LiteralPath $tmpSql -Force -ErrorAction SilentlyContinue }
-        if ($created) { & $psql -q -d postgres -c "DROP DATABASE $testDb;" *>$null }
-        foreach ($k in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $savedEnv[$k], "Process") }
-        $ErrorActionPreference = $prevEA
+        try {
+            Remove-RestoreTempFile $tmpSql
+            if ($created) {
+                & $psql -q -d postgres -c "DROP DATABASE $testDb;" *>$null
+                if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not remove the isolated verification database.' }
+            }
+        } finally {
+            foreach ($k in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $savedEnv[$k], "Process") }
+            $ErrorActionPreference = $prevEA
+        }
     }
 }
 elseif ($Mode -eq "FailoverToPC") {
@@ -322,7 +368,7 @@ elseif ($Mode -eq "FailoverToPC") {
     foreach ($required in @($watchdog, (Join-Path $repoRoot 'src/server.js'), (Join-Path $repoRoot '.env'), (Join-Path $repoRoot 'node_modules/dotenv/package.json'), 'C:\Program Files\GnuPG\bin\gpg.exe')) {
         if (!(Test-Path -LiteralPath $required -PathType Leaf)) { throw "Missing failover prerequisite: $required" }
     }
-    foreach ($tool in @('node.exe', 'tar.exe', 'robocopy.exe', 'icacls.exe')) {
+    foreach ($tool in @('node.exe', 'tar.exe', 'robocopy.exe')) {
         Get-Command $tool -CommandType Application -ErrorAction Stop | Out-Null
     }
     $tempExtract = Join-Path ([IO.Path]::GetFullPath($env:TEMP)) ("gaeru_dr_extract_" + [guid]::NewGuid().ToString('N'))
@@ -369,9 +415,7 @@ elseif ($Mode -eq "FailoverToPC") {
             )
         } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Write-Output "[1/3] Restoring PostgreSQL database $($conn.PGDATABASE) on PC from $([IO.Path]::GetFileName($newestPgSql))..."
-        $psqlErrFile = Join-Path $env:TEMP ("gaeru_psql_err_" + [guid]::NewGuid().ToString("N") + ".log")
-        New-Item -ItemType File -Path $psqlErrFile -Force | Out-Null
-        Protect-TempPath $psqlErrFile
+        $psqlErrFile = New-RestoreTempFile '.log'
         try {
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
@@ -386,7 +430,7 @@ elseif ($Mode -eq "FailoverToPC") {
                 throw "psql failover restore failed: $($errDetail.Trim())"
             }
         } finally {
-            Remove-Item -LiteralPath $psqlErrFile -Force -ErrorAction SilentlyContinue
+            Remove-RestoreTempFile $psqlErrFile
         }
         Write-Output "[2/3] Restoring staged media library..."
         $prevEap = $ErrorActionPreference
@@ -399,8 +443,8 @@ elseif ($Mode -eq "FailoverToPC") {
         }
         if ($robocopyExit -ge 8) { throw "robocopy failed with exit code $robocopyExit" }
     } finally {
-        if ($tmpSql) { Remove-Item -LiteralPath $tmpSql -Force -ErrorAction SilentlyContinue }
-        if ($tmpMediaTar) { Remove-Item -LiteralPath $tmpMediaTar -Force -ErrorAction SilentlyContinue }
+        Remove-RestoreTempFile $tmpSql
+        Remove-RestoreTempFile $tmpMediaTar
         if (Test-Path -LiteralPath $tempExtract) {
             $resolved = (Resolve-Path -LiteralPath $tempExtract).Path
             if ((Split-Path -Parent $resolved) -eq [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') -and

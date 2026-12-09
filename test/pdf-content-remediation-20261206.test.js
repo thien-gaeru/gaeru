@@ -86,6 +86,14 @@ test('podcast and livestream upgrade corrects published copy once and retains ed
     'SELECT slug, excerpt, body, version, updated_at FROM news_posts WHERE slug IN ($1,$2) ORDER BY slug',
     [podcast,livestream])).rows;
   await migrateDatabase(pool,{migrationFiles:MIGRATION_FILES.filter(name=>name!==file)});
+  // Restore the pre-edit fixture explicitly because new installations now seed corrected copy.
+  const historical = fs.readFileSync(path.join(__dirname,'../db',file),'utf8');
+  const fragments = [...historical.matchAll(/\(\$copy\$(.*?)\$copy\$, \$copy\$(body|excerpt)\$copy\$, \$copy\$([\s\S]*?)\$copy\$, \$copy\$([\s\S]*?)\$copy\$\)/g)];
+  for (const slug of [podcast, livestream]) {
+    const body = fragments.filter(item => item[1]===slug && item[2]==='body').map(item => item[3]).join('\n\n');
+    const excerpt = fragments.find(item => item[1]===slug && item[2]==='excerpt')?.[3];
+    await pool.query('UPDATE news_posts SET body=$2,excerpt=coalesce($3,excerpt) WHERE slug=$1',[slug,body,excerpt||null]);
+  }
   const old = await readPosts();
   assert.match(old.find(row=>row.slug===podcast).body,/GAERU M3 Condenser/);
   assert.match(old.find(row=>row.slug===livestream).excerpt,/100%/);

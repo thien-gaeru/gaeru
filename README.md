@@ -76,9 +76,9 @@ Các bài kiểm thử tự động không yêu cầu PostgreSQL thật. Trướ
 
 ## Triển khai
 
-Ứng dụng cần một máy chủ có thể chạy Node.js và kết nối PostgreSQL; GitHub Pages chỉ phục vụ tệp tĩnh nên không thể chạy API hoặc quản trị. Thiết lập `NODE_ENV=production`, TLS/HTTPS, `DATABASE_URL`, `SESSION_SECRET`, `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` và `PGSSL` trong phần quản lý secrets của máy chủ. Đặt proxy tin cậy đúng với hạ tầng triển khai trước khi bật `trust proxy` nếu kiến trúc không chỉ có một proxy.
+Ứng dụng cần một máy chủ có thể chạy Node.js và kết nối PostgreSQL; GitHub Pages chỉ phục vụ tệp tĩnh nên không thể chạy API hoặc quản trị. Thiết lập `NODE_ENV=production`, TLS/HTTPS, `DATABASE_URL`, `SESSION_SECRET`, `AUTH_ENCRYPTION_KEY` (khóa riêng, khác khóa phiên), `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` và `PGSSL` trong phần quản lý secrets của máy chủ. Đặt proxy tin cậy đúng với hạ tầng triển khai trước khi bật `trust proxy` nếu kiến trúc không chỉ có một proxy.
 
-Chạy `npm ci`, `npm run db:migrate`, rồi `npm start`. Dùng ổ lưu trữ bền vững cho ảnh tải lên và sao lưu PostgreSQL cùng ảnh; lên lịch sao lưu và kiểm thử khôi phục. Blueprint Render đã được chuẩn bị nhưng chưa tạo dịch vụ hoặc triển khai staging/production. Nhánh hiện tại đang cấp GitHub Pages preview; không đẩy mã standalone lên nhánh đó cho đến khi có kế hoạch giữ nguyên preview hoặc staging Render đã được triển khai và xác minh.
+Chạy `npm ci`, `npm run db:migrate`, rồi `npm start`. Dùng ổ lưu trữ bền vững cho ảnh tải lên và sao lưu PostgreSQL cùng ảnh. Diễn tập khôi phục trên một máy chủ PostgreSQL cô lập với dữ liệu đang phục vụ. Blueprint Render đã được chuẩn bị nhưng chưa tạo dịch vụ hoặc triển khai staging/production. Nhánh hiện tại đang cấp GitHub Pages preview; không đẩy mã standalone lên nhánh đó cho đến khi có kế hoạch giữ nguyên preview hoặc staging Render đã được triển khai và xác minh.
 
 ### Render Free (staging tạm thời)
 
@@ -137,6 +137,8 @@ Migration chuẩn bổ sung bài còn thiếu và bảo toàn nội dung đã bi
 - `node scripts/publish-10-new-articles.js --check-db --manifest <tệp-JSON>` đối chiếu tiêu đề, mô tả, nội dung và checksum ảnh trong giao dịch chỉ đọc. Cấu hình `GAERU_EDITORIAL_READ_DATABASE_URL` với tài khoản chỉ đọc. Các bài đã chỉnh thủ công được báo riêng để biên tập viên xem xét.
 
 Biên tập viên xuất bản nội dung đã duyệt trong quản trị hoặc qua migration theo phiên bản.
+
+Khi cập nhật mô tả sản phẩm bằng `node scripts/update-product-stories.cjs`, kiểm bản so sánh và mã đối chiếu từ lần xem trước. Để áp dụng, dùng `--apply --expect <mã-đối-chiếu>` với cùng tùy chọn và đích DB, đồng thời đặt `PRODUCT_STORY_BACKUP` thành đường dẫn mới cho bản chụp trước khi ghi.
 
 
 Hai lịch sao lưu Windows dùng Node.js, pg_dump và GnuPG trong PATH, nén và mã hóa trực tiếp thành `gaeru_store-*.sql.gz.gpg` kèm SHA-256. Nhập khóa công khai của người giữ bản sao vào tài khoản chạy lịch. Có thể đặt `GAERU_BACKUP_GPG_RECIPIENT` bằng dấu vân tay đầy đủ (40 hoặc 64 ký tự hex) để thay khóa công khai Mi6 mặc định. Giữ khóa riêng ở nơi phục hồi. Khi thiếu khóa, lần sao lưu sẽ báo lỗi và giữ các bản cũ. Sao lưu 15 phút chỉ dọn các gói mã hóa thuộc lịch đã hết hạn. Các tệp SQL cũ vẫn cần được chủ hệ thống xử lý riêng.

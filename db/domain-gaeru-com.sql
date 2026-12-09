@@ -35,19 +35,5 @@ BEGIN
       body = regexp_replace(body, pat, '\1gaeru.com', 'gi')
   WHERE title ~* pat OR subject ~* pat OR body ~* pat;
 
-  UPDATE shopping_chat_messages
-  SET body = regexp_replace(body, pat, '\1gaeru.com', 'gi')
-  WHERE body ~* pat;
-
-  UPDATE care_messages
-  SET body = regexp_replace(body, pat, '\1gaeru.com', 'gi')
-  WHERE body ~* pat;
-
-  UPDATE care_requests
-  SET response = regexp_replace(response, pat, '\1gaeru.com', 'gi')
-  WHERE response ~* pat;
-
-  UPDATE store_settings
-  SET setting_value = regexp_replace(setting_value::text, pat, '\1gaeru.com', 'gi')::jsonb
-  WHERE setting_key NOT LIKE 'private_admin:%' AND setting_value::text ~* pat;
+  -- Preserve historical messages and settings. Public links are normalized when rendered.
 END $$;

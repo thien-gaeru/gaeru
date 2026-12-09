@@ -13,6 +13,9 @@ test('print rendering escapes buyer and item content and preserves separate invo
 });
 test('COD excludes paid orders, online payments and money already collected',()=>{
  assert.equal(due(order),100000);assert.equal(due({...order,paymentStatus:'paid'}),0);assert.equal(due({...order,paymentMethod:'bank_transfer'}),0);assert.equal(due({...order,receivedVnd:150000}),0);
+ assert.match(renderOrderPrint([{...order,paymentStatus:'paid'}], 'label'), /KHÔNG THU THÊM<\/span><strong>0 ₫/);
+ assert.match(renderOrderPrint([{...order,receivedVnd:120000}], 'label'), /KHÔNG THU THÊM<\/span><strong>0 ₫/);
+ assert.match(renderOrderPrint([{...order,receivedVnd:45000}], 'label'), /CẦN THU COD<\/span><strong>75\.000 ₫/);
 });
 test('print endpoint enforces permissions, CSRF, selection limit, complete eligibility and known label totals',async t=>{
  let rows=[order],calls=0;const pool={async query(sql,values){calls++;assert.match(sql,/NOT EXISTS\(SELECT 1 FROM order_reviews/);assert.match(sql,/order_shipping_selection/);assert.deepEqual(values,[[one]]);return {rows};}};

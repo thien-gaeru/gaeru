@@ -87,7 +87,10 @@ test('browser cart scopes, two tabs, replay after a lost response and checkout r
   const body={cartSource:'cart',paymentMethod:'cod',customer:{name:'Alice Fixture',email:'first@example.invalid',phone:'0900000000',address:'123 Test Street',city:'Hà Nội'},items:[{variantId:variant,quantity:2}]};
   const intent=await one.checkoutIntent(body);
   const other=await two.checkoutIntent(body);assert.equal(intent.key,other.key);
-  const options={method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':'fixture','X-Idempotency-Key':intent.key},body:JSON.stringify(body)};
+  const issued=await api('/api/orders/checkout-attempt/open',{method:'POST',headers:{'X-CSRF-Token':'fixture','X-Checkout-Customer':a,'X-Idempotency-Key':intent.key}});
+  assert.equal(issued.status,200);
+  const {key:attemptKey}=await issued.json();
+  const options={method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':'fixture','X-Idempotency-Key':attemptKey},body:JSON.stringify(body)};
   const guarded={...options,headers:{...options.headers,'X-Checkout-Customer':a}};
   switchTo(b);
   const switched=await api('/api/orders',guarded);
@@ -101,11 +104,11 @@ test('browser cart scopes, two tabs, replay after a lost response and checkout r
   const reload=cartTab(storage,session,api,locks);
   assert.equal((await reload.checkoutIntent(body)).key,intent.key);
   const replay=await api('/api/orders',options);assert.equal((await replay.json()).order.orderNumber,result.order.orderNumber);
-  const status=async()=> (await api('/api/orders/checkout-attempt',{headers:{'X-Idempotency-Key':intent.key}})).json();
+  const status=async()=> (await api('/api/orders/checkout-attempt',{headers:{'X-Idempotency-Key':attemptKey}})).json();
   assert.equal((await status()).orderNumber,result.order.orderNumber);
   assert.equal(await count(),5);
   assert.equal((await pool.query("SELECT count(*)::int AS n FROM orders")).rows[0].n,1);
-  switchTo(b);assert.equal((await status()).status,'unknown');
+  switchTo(b);assert.equal((await status()).status,'needs_review');
   switchTo(a);intent.complete();assert.notEqual((await one.checkoutIntent(body)).key,intent.key);
 });
 test('checkout clears Xu on logout and ignores an old balance after the account changes',async()=>{
@@ -149,6 +152,7 @@ test('a late checkout reply never redirects or clears another customer after an 
     CustomEvent:domWindow.CustomEvent,setTimeout,clearTimeout,setInterval:()=>0,console,
     fetch:async(url,opts)=>{
       if(url==='/api/csrf')return json({csrfToken:'csrf-'+session.customer.id});
+      if(url==='/api/orders/checkout-attempt/open')return json({key:opts.headers.get('X-Idempotency-Key')});
       if(url==='/api/settings/public')return json({ordersEnabled:true,paymentMethods:['cod'],shippingRates:{'Toàn quốc':0}});
       if(url==='/api/orders'){sent.push(opts);submitted();return new Promise(r=>{acceptOrder=r;});}
       if(url==='/api/customer/cart/sync')return json({customerId:session.customer.id,revision:0,items:[]});

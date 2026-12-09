@@ -205,6 +205,14 @@ test('CHECKOUT-PRICE-01: rejects unconfirmed voucher/bundle/total changes before
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
   const postOrder = async (body, idemKey) => {
+    if (idemKey) {
+      const issued = await origFetch(`${baseUrl}/api/orders/checkout-attempt/open`, {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': 'csrf-wf', 'X-Checkout-Customer': custId, 'X-Idempotency-Key': idemKey }
+      });
+      assert.equal(issued.status, 200);
+      idemKey = (await issued.json()).key;
+    }
     const res = await origFetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: {

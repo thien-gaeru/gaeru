@@ -124,6 +124,9 @@ function createCheckoutHarness({
     }
   };
   const wrappedFetch = async (url, opts = {}) => {
+    if (url === '/api/orders/checkout-attempt/open') {
+      return jsonResponse({ key: opts.headers.get('X-Idempotency-Key') });
+    }
     if (url === '/api/customer/cart/sync') {
       return jsonResponse({ customerId: session.customer?.id || 'guest', revision: 0, items: [] });
     }
@@ -1065,7 +1068,17 @@ test('CHECKOUT-PRICE-02 T14–T22: DB invariants, 409 cleanup, lost-response rec
     inProgressKeys: Number((await pool.query("SELECT count(*)::int AS c FROM order_idempotency_keys WHERE status='in_progress'")).rows[0].c)
   });
 
+  const issuedKeys = new Map();
   const postOrder = async (body, idemKey) => {
+    if (/^[a-f0-9]{64}$/.test(idemKey || '')) {
+      const issued = await origFetch(`${baseUrl}/api/orders/checkout-attempt/open`, {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': 'csrf-wh', 'X-Checkout-Customer': custId, 'X-Idempotency-Key': idemKey }
+      });
+      assert.equal(issued.status, 200);
+      issuedKeys.set(idemKey, (await issued.json()).key);
+      idemKey = issuedKeys.get(idemKey);
+    }
     const res = await origFetch(`${baseUrl}/api/orders`, {
       method: 'POST',
       headers: {
@@ -1179,7 +1192,7 @@ test('CHECKOUT-PRICE-02 T14–T22: DB invariants, 409 cleanup, lost-response rec
 
   // T20: Lost response after COMMIT -> checkout-attempt reconciliation returns completed order; replay creates NO 2nd order
   const attemptRes = await origFetch(`${baseUrl}/api/orders/checkout-attempt`, {
-    headers: { 'X-Idempotency-Key': keyT17 }
+    headers: { 'X-Idempotency-Key': issuedKeys.get(keyT17) }
   });
   const attemptBody = await attemptRes.json();
   assert.equal(attemptRes.status, 200);

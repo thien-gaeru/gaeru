@@ -133,15 +133,18 @@ paths:
   /api/orders:
     post:
       summary: Create storefront order (COD, bank transfer, VNPAY, MoMo, ZaloPay)
+      description: Storefront clients obtain a server attempt key through checkout-attempt/open and submit it as X-Idempotency-Key. Recover a pending attempt before issuing another. Completed attempts may return a limited receipt after the replay cache expires.
       security:
         - csrfToken: []
       responses:
         '201':
           description: Order created
+        '200':
+          description: Existing order receipt after checkout replay cache expiry
         '400':
           description: Validation error
         '409':
-          description: Stock, voucher, loyalty, or idempotency conflict
+          description: Stock, voucher, loyalty, or idempotency conflict. ORDER_ATTEMPT_ABANDONED confirms the closed attempt cannot create an order. ORDER_ATTEMPT_REVIEW and ORDER_ATTEMPT_IN_PROGRESS require checking the prior attempt.
   /api/payments/order-status:
     get:
       summary: Query payment status for an owned or signed-token order (uniform 401 when unauthenticated)
@@ -156,10 +159,56 @@ paths:
       responses:
         '200':
           description: VNPAY RspCode JSON acknowledgement
+  /api/orders/checkout-attempt/open:
+    post:
+      summary: Issue a checkout attempt for the current session
+      description: X-Idempotency-Key carries the client's 64-character proposal. Repeating the proposal for the same owner returns the same server-issued key. Use the returned key for status, close and order submission.
+      security:
+        - csrfToken: []
+      parameters:
+        - name: X-Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{64}$'
+        - name: X-Checkout-Customer
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Server-issued key
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key]
+                properties:
+                  key:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+        '409':
+          description: Checkout session changed
+  /api/orders/checkout-attempt:
+    get:
+      summary: Recover an attempt using its server-issued key and the current owner
+      description: The status is unknown for an issued, unclaimed attempt, in_progress for an active claim, completed with a receipt, abandoned for a closed attempt, or needs_review when evidence is incomplete. The receipt omits cached payment links and tokens after 24 hours.
+      parameters:
+        - name: X-Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{64}$'
+      responses:
+        '200':
+          description: Attempt status and receipt when available
   /api/orders/checkout-attempt/close:
     post:
       summary: Close an unclaimed checkout attempt within the current session
-      description: An abandoned attempt cannot create a new order. Active or completed attempts retain their existing state. Only an abandoned response allows the storefront to discard a pending attempt.
+      description: Only an issued, unclaimed attempt can become abandoned. Completed attempts return a receipt. When evidence is incomplete, needs_review keeps the pending attempt for reconciliation.
       parameters:
         - name: X-CSRF-Token
           in: header
@@ -188,7 +237,7 @@ paths:
                 properties:
                   status:
                     type: string
-                    enum: [abandoned, in_progress, completed]
+                    enum: [abandoned, in_progress, completed, needs_review]
         '400':
           description: Invalid attempt key
         '403':
