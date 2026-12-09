@@ -137,21 +137,23 @@ test('P0-2: Screenshot bugs fixed (guide on M3, meta-complaints, thanks false-po
   assert.equal(Boolean(vatRes.isFallback), false);
   assert.match(vatRes.answer, /không hỗ trợ xuất hóa đơn VAT/i);
 
-  // 6. Android advice is conditional on the actual device and does not require USB debugging.
+  // 6. Android advice stays unified with guide pages and never dismisses USB debugging.
   const k9Res = await generateGaeruAiResponse({ question: 'k9', catalog: FULL_CATALOG });
   assert.ok(!k9Res.answer.includes('Plug & Play, không cần app/Bluetooth'));
   assert.match(k9Res.answer, /USB audio/i);
-  assert.match(k9Res.answer, /Không cần bật Gỡ lỗi USB/i);
+  assert.match(k9Res.answer, /Gỡ lỗi USB/i);
+  assert.doesNotMatch(k9Res.answer, /không\s+(?:cần|yêu\s*cầu|phải)?\s*(?:bật|mở)\s*gỡ\s+lỗi\s+usb/i);
   assert.match(k9Res.answer, /nhà sản xuất/i);
 
-  // 6b. A Samsung camera problem must lead to permissions/input checks rather than a brand-wide claim.
+  // 6b. A Samsung camera problem checks unlock, permissions, USB lock blocker and USB debugging consistently.
   const samsungARes = await generateGaeruAiResponse({ question: 'Samsung A55 quay bằng cam thường không nhận mic ngoài', catalog: FULL_CATALOG });
-  assert.match(samsungARes.answer, /Không cần bật Gỡ lỗi USB/i);
+  assert.match(samsungARes.answer, /Gỡ lỗi USB/i);
+  assert.doesNotMatch(samsungARes.answer, /không\s+(?:cần|yêu\s*cầu|phải)?\s*(?:bật|mở)\s*gỡ\s+lỗi\s+usb/i);
   assert.match(samsungARes.answer, /quyền micro/i);
-  assert.doesNotMatch(samsungARes.answer, /Samsung.*cần.*(?:Gỡ lỗi USB|gỡ lỗi usb)/i);
 
   const guideK9Res = await generateGaeruAiResponse({ question: 'cách dùng k9', catalog: FULL_CATALOG });
-  assert.match(guideK9Res.answer, /Không cần bật Gỡ lỗi USB/i);
+  assert.match(guideK9Res.answer, /Gỡ lỗi USB/i);
+  assert.doesNotMatch(guideK9Res.answer, /không\s+(?:cần|yêu\s*cầu|phải)?\s*(?:bật|mở)\s*gỡ\s+lỗi\s+usb/i);
   assert.match(guideK9Res.answer, /quyền micro/i);
   assert.ok(guideK9Res.answer.includes('082 919 1080'));
 

@@ -43,7 +43,7 @@ test('guide listing uses current catalog and missing models return a navigation 
  }
 });
 
-test('Android microphone guidance checks the actual device without prescribing developer USB debugging',async t=>{
+test('Android microphone guidance stays unified with GAERU AI USB debugging instructions',async t=>{
  const {base}=await fixture(t);
  const routes=['/huong-dan','/huong-dan/gaeru-k9','/huong-dan/gaeru-m3','/huong-dan/gaeru-g1-ultra'];
  for(const route of routes){
@@ -53,14 +53,16 @@ test('Android microphone guidance checks the actual device without prescribing d
   const section=doc.getElementById('android-usb');
   assert.ok(section, route);
   const text=section.textContent;
-  assert.match(text,/Không cần bật Gỡ lỗi USB/);
-  assert.match(text,/nhà sản xuất/);
+  assert.doesNotMatch(text,/không\s+(?:cần|yêu\s*cầu|phải)?\s*(?:bật|mở)\s*gỡ\s+lỗi\s+usb/i);
+  assert.match(text,/Gỡ lỗi USB \(USB Debugging\)/);
+  assert.match(text,/Tùy chọn nhà phát triển/);
+  assert.match(text,/Số hiệu bản tạo/);
   assert.match(text,/quyền micro/);
   assert.match(text,/Galaxy A và M.*mở khóa màn hình/s);
   assert.match(text,/A15 5G.*M35 5G/s);
-  assert.match(text,/từng công tắc.*khôi phục hai cài đặt/s);
+  assert.match(text,/Chặn kết nối USB khi bị khóa.*Gỡ lỗi USB/s);
   assert.match(text,/Tự động chặn \(Auto Blocker\) là một mục riêng/);
   assert.ok(section.querySelector('a[href="https://source.android.com/docs/core/audio/usb"]'));
-  assert.doesNotMatch(text,/Samsung cần|Samsung: bật|kích hoạt "Gỡ lỗi USB"|chỉ dùng mic máy/);
+  assert.doesNotMatch(text,/kích hoạt "Gỡ lỗi USB"|chỉ dùng mic máy/);
  }
 });

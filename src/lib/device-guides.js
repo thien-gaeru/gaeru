@@ -6,7 +6,7 @@
  * 2. Laptop (MacBook Air/Pro Intel & Apple Silicon M1–M5, Dell, HP, ASUS, Lenovo, Acer, MSI, LG Gram, Huawei MateBook, Surface Laptop).
  * 3. PC / Máy tính để bàn & All-in-One (Windows Desktop/Mainboard/Case, iMac Intel & M1–M4, Mac mini, Mac Studio).
  * 4. Hướng dẫn bật Kết nối OTG chi tiết cho từng hãng Android cần bật OTG.
- * 5. Kiểm tra USB audio, quyền micro và ứng dụng mà không yêu cầu bật USB debugging.
+ * 5. Kiểm tra USB audio, OTG, quyền micro, Gỡ lỗi USB và ứng dụng đồng nhất theo từng máy.
  * 6. Hướng dẫn chọn Mic gắn ngoài trên iOS mới (iOS 18+) và phân biệt rõ iOS dưới 18 không cần chọn thủ công.
  */
 
@@ -298,7 +298,7 @@ function buildOtgGuide(space, matchedBrandIds = []) {
     for (const id of targetedIds) {
       out.push(`- **${OTG_BRAND_STEPS[id].title}:** ${OTG_BRAND_STEPS[id].step}`);
     }
-    out.push(`- ${androidUsb.debugging}`, `- ${androidUsb.microphone}`, `- ${androidUsb.support}`);
+    out.push(`- ${androidUsb.debugging}`, `- ${androidUsb.microphone}`, `- [Xem hướng dẫn USB & Gỡ lỗi USB trên Android](${androidUsb.path}). ${androidUsb.support}`);
     return out.join('\n');
   }
 
@@ -311,12 +311,15 @@ function buildOtgGuide(space, matchedBrandIds = []) {
     `- **${OTG_BRAND_STEPS.vivo.title}:** ${OTG_BRAND_STEPS.vivo.step}`,
     `- **${OTG_BRAND_STEPS.tecno.title} / Infinix:** ${OTG_BRAND_STEPS.tecno.step}`,
     `- ${androidUsb.debugging}`,
-    '- **Kiểm tra ứng dụng:** Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng. Cần hỗ trợ gọi **082 919 1080**.'
+    '- **Kiểm tra ứng dụng:** Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng. ' + `[Xem hướng dẫn USB & Gỡ lỗi USB trên Android](${androidUsb.path}). Cần hỗ trợ gọi **082 919 1080**.`
   ].join('\n');
 }
 
 function buildUsbDebuggingGuide(space, matchedBrandIds = []) {
   const samsung = matchedBrandIds.includes('samsung');
+  const xiaomi = matchedBrandIds.includes('xiaomi');
+  const oppoFamily = matchedBrandIds.some(id => ['oppo', 'realme', 'oneplus'].includes(id));
+  const vivo = matchedBrandIds.includes('vivo');
   const asksForAdb = hasAnyBoundaryTerm(space, ['adb', 'android studio', 'android debug bridge']);
   const asksAboutPeripheral = hasAnyBoundaryTerm(space, [
     'mic', 'micro', 'dau thu', 'otg', 'thiet bi ngoai vi', 'phu kien', 'usb audio', 'tai nghe', 'ban phim', 'chuot'
@@ -325,27 +328,39 @@ function buildUsbDebuggingGuide(space, matchedBrandIds = []) {
   if (asksForAdb && !asksAboutPeripheral) {
     const buildNumberPath = samsung
       ? '**Cài đặt → Thông tin điện thoại → Thông tin phần mềm → Số hiệu bản tạo**'
-      : 'mục **Số hiệu bản tạo** trong phần thông tin thiết bị (đường dẫn tùy mẫu máy)';
+      : 'mục **Số hiệu bản tạo** (hoặc **Số bản dựng / Phiên bản OS**) trong phần thông tin thiết bị';
     return [
       '**Gỡ lỗi USB khi dùng ADB với máy tính**',
       `1. Mở ${buildNumberPath} và chạm 7 lần để hiện Tùy chọn nhà phát triển.`,
       '2. Mở **Tùy chọn nhà phát triển → Gỡ lỗi USB**. Sau khi cắm cáp dữ liệu, chỉ xác nhận yêu cầu gỡ lỗi trên máy tính bạn tin cậy.',
       '3. Tắt Gỡ lỗi USB sau khi chẩn đoán xong.',
-      `- ${androidUsb.debugging}`,
-      '- [Tài liệu Android Debug Bridge](https://developer.android.com/tools/adb)'
+      `- [Xem hướng dẫn USB trên Android](${androidUsb.path}) · [Tài liệu Android Debug Bridge](https://developer.android.com/tools/adb)`
     ].join('\n');
   }
 
-  const general = matchedBrandIds.length === 0;
+  const brandStepLines = [];
+  if (samsung) brandStepLines.push(`- **${androidUsb.debuggingBrands.samsung.split(':')[0]}:** ${androidUsb.debuggingBrands.samsung.split(': ').slice(1).join(': ')}`);
+  if (xiaomi) brandStepLines.push(`- **${androidUsb.debuggingBrands.xiaomi.split(':')[0]}:** ${androidUsb.debuggingBrands.xiaomi.split(': ').slice(1).join(': ')}`);
+  if (oppoFamily) brandStepLines.push(`- **${androidUsb.debuggingBrands.oppo.split(':')[0]}:** ${androidUsb.debuggingBrands.oppo.split(': ').slice(1).join(': ')}`);
+  if (vivo) brandStepLines.push(`- **${androidUsb.debuggingBrands.vivo.split(':')[0]}:** ${androidUsb.debuggingBrands.vivo.split(': ').slice(1).join(': ')}`);
+  if (brandStepLines.length === 0) {
+    brandStepLines.push(
+      `- ${androidUsb.debuggingCommon}`,
+      `- **Samsung Galaxy:** ${androidUsb.debuggingBrands.samsung.split(': ').slice(1).join(': ')}`,
+      `- **Xiaomi / Redmi / POCO:** ${androidUsb.debuggingBrands.xiaomi.split(': ').slice(1).join(': ')}`,
+      `- **OPPO / Realme / OnePlus:** ${androidUsb.debuggingBrands.oppo.split(': ').slice(1).join(': ')}`,
+      `- **vivo / iQOO:** ${androidUsb.debuggingBrands.vivo.split(': ').slice(1).join(': ')}`
+    );
+  }
+
   return [
-    '**Kiểm tra thiết bị USB trên Android**',
+    '**Hướng dẫn kiểm tra USB & bật Gỡ lỗi USB (USB Debugging) trên Android**',
     `- ${androidUsb.debugging}`,
-    ...(samsung || general ? [`- ${androidUsb.models}`, `- ${androidUsb.samsung}`] : []),
-    ...(samsung ? [`- ${androidUsb.samsungReported}`, `- ${androidUsb.samsungLockSetting} Hướng dẫn bên dưới có các bước thử riêng Gỡ lỗi USB và khôi phục cài đặt.`] : []),
-    `- ${androidUsb.connection}`,
+    ...brandStepLines,
+    ...(samsung || matchedBrandIds.length === 0 ? [`- ${androidUsb.samsung}`, `- ${androidUsb.samsungReported}`, `- ${androidUsb.samsungLockSetting} ${androidUsb.samsungCombinedCheck}`, `- ${androidUsb.samsungAutoBlocker}`] : []),
+    `- ${androidUsb.routing}`,
     `- ${androidUsb.microphone}`,
-    ...(hasAnyBoundaryTerm(space, ['dinh tuyen am thanh usb', 'usb audio routing']) ? [`- ${androidUsb.routing}`] : []),
-    `- ${androidUsb.support} [Xem hướng dẫn và tài liệu đối chiếu](${androidUsb.path}).`
+    `- ${androidUsb.support} [Xem hướng dẫn đầy đủ](${androidUsb.path}).`
   ].join('\n');
 }
 

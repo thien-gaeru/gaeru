@@ -398,12 +398,14 @@ test('Audit P1-P3 fixes: P185 grouped under Ghi hình (video), dynamic live paym
   assert.doesNotMatch(multiPay.answer, /VNPAY/i);
   assert.ok(!multiPay.answer.includes('ZaloPay'));
 
-  // 2. Compact intro retains device checks and a Buy CTA without prescribing developer settings.
+  // 2. Compact intro retains device checks, USB debugging guide link and a Buy CTA cleanly.
   const k9Compact = await generateGaeruAiResponse({ question: 'giới thiệu k9', catalog: FULL_CATALOG });
   assert.ok(k9Compact.answer.includes('GAERU K9'));
   assert.match(k9Compact.answer, /USB audio/i);
   assert.match(k9Compact.answer, /OTG theo hướng dẫn của nhà sản xuất/i);
-  assert.match(k9Compact.answer, /Không cần bật Gỡ lỗi USB/i);
+  assert.match(k9Compact.answer, /Gỡ lỗi USB/i);
+  assert.doesNotMatch(k9Compact.answer, /không\s+(?:cần|yêu\s*cầu|phải)?\s*(?:bật|mở)\s*gỡ\s+lỗi\s+usb/i);
+  assert.match(k9Compact.answer, /\/huong-dan#android-usb/);
   assert.match(k9Compact.answer, /quyền micro/i);
   assert.ok(k9Compact.answer.includes('/san-pham/gaeru-k9'));
   assert.ok(k9Compact.answer.length < 1150, `Compact K9 intro should stay concise (${k9Compact.answer.length} chars)`);

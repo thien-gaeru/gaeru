@@ -164,13 +164,17 @@ test('GAERU AI qualifies OTG by manufacturer guidance and corrects microphone US
   assert.ok(otgVivo.answer.includes('OTG'));
 
   const usbAll = await generateGaeruAiResponse({ question: 'Hướng dẫn mở gỡ lỗi USB cho từng loại máy Android để kết nối mic', catalog: CATALOG });
-  assert.ok(usbAll.answer.includes('Không cần bật Gỡ lỗi USB'));
-  assert.ok(usbAll.answer.includes('quyền micro'));
-  assert.ok(usbAll.answer.includes('nhà sản xuất'));
-  assert.doesNotMatch(usbAll.answer,/7 lần|bật \*\*Gỡ lỗi USB/);
+  assert.doesNotMatch(usbAll.answer, /không\s+(?:cần|yêu\s*cầu|phải)?\s*(?:bật|mở)\s*gỡ\s+lỗi\s+usb/i);
+  assert.match(usbAll.answer, /Số hiệu bản tạo/);
+  assert.match(usbAll.answer, /Phiên bản OS/);
+  assert.match(usbAll.answer, /Gỡ lỗi USB/);
+  assert.match(usbAll.answer, /quyền micro/);
+  assert.match(usbAll.answer, /\/huong-dan#android-usb/);
 
   const usbXiaomi = await generateGaeruAiResponse({ question: 'Xiaomi Redmi Note 14 bật gỡ lỗi usb chỗ nào?', catalog: CATALOG });
-  assert.ok(usbXiaomi.answer.includes('Không cần bật Gỡ lỗi USB'));
+  assert.doesNotMatch(usbXiaomi.answer, /không\s+(?:cần|yêu\s*cầu|phải)?\s*(?:bật|mở)\s*gỡ\s+lỗi\s+usb/i);
+  assert.match(usbXiaomi.answer, /Phiên bản OS|Phiên bản MIUI/);
+  assert.match(usbXiaomi.answer, /Gỡ lỗi USB/);
   assert.ok(usbXiaomi.answer.includes('ghi thử'));
 });
 
@@ -213,11 +217,12 @@ test('GAERU AI distinguishes Galaxy A/M field reports, peripheral USB and ADB se
   for (const question of questions) {
     const result = await generateGaeruAiResponse({ question, catalog: CATALOG });
     assert.equal(result.handoff, false);
-    assert.match(result.answer, /Gỡ lỗi USB dùng.*ADB/);
+    assert.doesNotMatch(result.answer, /không\s+(?:cần|yêu\s*cầu|phải)?\s*(?:bật|mở)\s*gỡ\s+lỗi\s+usb/i);
+    assert.match(result.answer, /7 lần.*Số hiệu bản tạo|Số hiệu bản tạo.*7 lần/);
     assert.match(result.answer, /mở khóa màn hình/);
     assert.match(result.answer, /bật lại chặn kết nối USB/);
     assert.match(result.answer, /\/huong-dan#android-usb/);
-    assert.doesNotMatch(result.answer, /7 lần|Trung tâm điều khiển|Tổng hợp chuẩn chân cắm/);
+    assert.doesNotMatch(result.answer, /Trung tâm điều khiển|Tổng hợp chuẩn chân cắm/);
   }
 
   const adb = await generateGaeruAiResponse({

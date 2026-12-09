@@ -38,15 +38,15 @@ const TECH_ECOSYSTEM_KNOWLEDGE = [
     ],
     facts: [
       'Chọn đầu thu theo cổng thực tế và kiểm tra hỗ trợ USB audio trên đúng mẫu điện thoại, máy tính bảng hoặc máy tính. Khả năng nhận micro ngoài phụ thuộc thiết bị, hệ điều hành và ứng dụng.',
-      'Trên Android, chỉ bật OTG nếu nhà sản xuất hướng dẫn cho đúng mẫu máy. Không suy ra khả năng nhận micro chỉ từ thương hiệu hoặc hình dạng cổng.',
-      `${androidUsb.debugging} ${androidUsb.microphone} ${androidUsb.support}`,
+      'Trên Android, bật OTG nếu nhà sản xuất hướng dẫn cho đúng mẫu máy (OPPO, Realme, OnePlus, vivo, một số máy Xiaomi/Redmi). Không suy ra khả năng nhận micro chỉ từ thương hiệu hoặc hình dạng cổng.',
+      `${androidUsb.debugging} ${androidUsb.debuggingCommon} ${androidUsb.microphone} ${androidUsb.support}`,
       'Laptop Windows phổ thông/cũ, MacBook Air/Pro trước 2017, Surface Pro 4–6 và PC để bàn (USB-A): Chọn phân loại Type-C + chuyển USB để cắm cổng USB chữ nhật rồi chọn Wireless Microphone trong Sound Input. Máy Android cũ (J7, OPPO A3s, Redmi 9A, vivo Y11) dùng phân loại + chuyển Micro USB.'
     ]
   },
   {
     category: 'samsung_galaxy_usb_microphone',
     triggers: ['samsung', 'galaxy', 'one ui', 'a15', 'a55', 'm15', 'm35', 'm55', 'chan ket noi usb'],
-    facts: [androidUsb.models, androidUsb.samsung, androidUsb.samsungReported, androidUsb.samsungAutoBlocker]
+    facts: [androidUsb.models, androidUsb.samsung, androidUsb.samsungReported, androidUsb.samsungDebugCheck, androidUsb.samsungAutoBlocker]
   },
   {
     category: 'camera_apps_livestream',

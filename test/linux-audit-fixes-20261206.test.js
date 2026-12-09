@@ -42,11 +42,12 @@ test('tracking.js focuses #rma-heading on load and hashchange, and tracking.css 
   assert.match(css, /\[data-rma-new-request\]\s+p\s*\{[^}]*font-size:\s*14px/);
 });
 
-test('static guide HTML files match remediated Android USB-audio guidance without deprecated claims', () => {
-  for (const file of ['guide-k9.html', 'guide-m3.html', 'guide-g1-ultra.html']) {
+test('static guide HTML files match unified Android USB debugging and USB-audio guidance without deprecated claims', () => {
+  for (const file of ['guides.html', 'guide-k9.html', 'guide-m3.html', 'guide-g1-ultra.html', 'discover-k9.html']) {
     const html = fs.readFileSync(path.join(root, file), 'utf8');
     assert.doesNotMatch(html, /WutaCam|VutaCam|B612|kích hoạt\s+["“]?Gỡ lỗi USB/i, `${file} still contains stale guide text`);
-    assert.match(html, /không cần bật Gỡ lỗi USB/i, `${file} missing updated USB debugging clarification`);
+    assert.doesNotMatch(html, /không\s+(?:cần|yêu\s*cầu|phải)?\s*(?:bật|mở)\s*gỡ\s+lỗi\s+usb/i, `${file} must not dismiss USB debugging`);
+    assert.match(html, /Gỡ lỗi USB \(USB Debugging\)/i, `${file} missing unified USB debugging guidance`);
   }
 });
 

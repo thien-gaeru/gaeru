@@ -106,7 +106,7 @@ const BRAND_PROFILES = Object.freeze([
     legacyMicroUsbModels: ['oppo a3s', 'a3s', 'oppo a5s', 'a5s', 'a1k', 'oppo a12', 'oppo a15', 'a15s', 'a16k', 'oppo f7', 'oppo f9', 'oppo f11'],
     latestSummary: 'OPPO Find X9 / X10, Find N5, Reno13 / Reno14 / Reno15 / Reno16, OPPO A5 / A6 Pro / A60',
     portNote: 'Các dòng OPPO mới (Reno, Find X/N, A3/A5/A60 trở lên) dùng cổng **USB Type-C** (chỉ các máy cũ như A3s, A5s, A12, A15, F7/F9/F11 dùng **Micro-USB**).',
-    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
+    osTip: `Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy; bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy (tìm mục OTG trong Cài đặt nếu có), cấp quyền micro và chọn nguồn micro ngoài nếu có. ${androidUsb.debugging}`
   },
   {
     id: 'realme',
@@ -122,7 +122,7 @@ const BRAND_PROFILES = Object.freeze([
     legacyMicroUsbModels: ['realme c11', 'realme c12', 'realme c15', 'realme c20', 'realme c21', 'c21y', 'c25s', 'realme c30', 'c30s', 'realme c31', 'realme c33'],
     latestSummary: 'Realme GT 7 / GT 8, Realme 14 / 15 / 16 Pro, Realme C65 / C75 / Note 60–70',
     portNote: 'Các dòng Realme hiện đại dùng cổng **USB Type-C** (một số dòng phổ thông đời cũ như C11, C21Y, C30s, C33 dùng **Micro-USB**).',
-    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
+    osTip: `Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy; bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy (tìm mục OTG trong Cài đặt nếu có), cấp quyền micro và chọn nguồn micro ngoài nếu có. ${androidUsb.debugging}`
   },
   {
     id: 'oneplus',
@@ -133,7 +133,7 @@ const BRAND_PROFILES = Object.freeze([
     legacyMicroUsbModels: [],
     latestSummary: 'OnePlus 13 / 15, OnePlus Open, Nord 4 / 5, Ace 5',
     portNote: 'Toàn bộ dòng OnePlus đời mới đều sử dụng cổng **USB Type-C**.',
-    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
+    osTip: `Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy; bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy (tìm mục OTG trong Cài đặt nếu có), cấp quyền micro và chọn nguồn micro ngoài nếu có. ${androidUsb.debugging}`
   },
   {
     id: 'vivo',
@@ -151,7 +151,7 @@ const BRAND_PROFILES = Object.freeze([
     legacyMicroUsbModels: ['vivo y11', 'vivo y12', 'y12s', 'vivo y15', 'y15s', 'vivo y17', 'vivo y19', 'vivo y20', 'y20s', 'vivo y91'],
     latestSummary: 'vivo X200 / X300 Ultra, V40 / V50 / V60, Y19s / Y28 / Y29 / Y31d, iQOO 13 / 15 / Neo 10',
     portNote: 'Các dòng vivo V/X/T, Y mới (Y18/Y19s/Y28/Y29/Y31d) và iQOO dùng **USB Type-C** (các mẫu vivo cũ như Y11, Y12, Y15, Y20 dùng **Micro-USB**).',
-    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
+    osTip: `Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy; bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy (tìm mục OTG trong Cài đặt nếu có), cấp quyền micro và chọn nguồn micro ngoài nếu có. ${androidUsb.debugging}`
   },
   {
     id: 'xiaomi',
@@ -168,7 +168,7 @@ const BRAND_PROFILES = Object.freeze([
     legacyMicroUsbModels: ['redmi 9a', 'redmi 9c', 'redmi 10a', 'redmi a1', 'redmi a2', 'redmi s2', 'redmi note 5', 'redmi note 6'],
     latestSummary: 'Xiaomi 15 / 17 / 18 series, 14T / 15T, Redmi Note 13–15, Redmi 13–15 / A3–A5, POCO X7 / F7 / F8',
     portNote: 'Các dòng Xiaomi, Redmi (từ Note 7, Redmi 9, A3/A5, 13–15 trở lên) và POCO đều dùng **USB Type-C** (chỉ dòng giá rẻ cũ như Redmi 9A, 9C, 10A, A1, A2 dùng **Micro-USB**).',
-    osTip: 'Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất (tìm mục OTG trong Cài đặt nếu có); cấp quyền micro cho ứng dụng, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.'
+    osTip: `Kiểm tra hỗ trợ **USB audio** trên đúng mẫu máy; bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy (tìm mục OTG trong Cài đặt nếu có), cấp quyền micro và chọn nguồn micro ngoài nếu có. ${androidUsb.debugging}`
   },
   {
     id: 'honor',
@@ -496,7 +496,7 @@ function buildPhoneDirectorySummary() {
     '- **Điện thoại Android phổ thông đời cũ (Micro-USB):** Samsung J7 Prime / A10s, OPPO A3s / A12 / A15, Redmi 9A / 9C / 10A, vivo Y11 / Y12 / Y20 → chọn bản **Type C + chuyển Micro USB**.',
     '- **Lưu ý hệ điều hành & ứng dụng quay:**\n' +
         '  1. Kiểm tra hỗ trợ USB audio; chỉ bật OTG theo hướng dẫn của nhà sản xuất cho đúng mẫu máy.\n' +
-        '  2. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Kiểm tra cổng cắm và quyền micro của ứng dụng.\n' +
+        `  2. ${androidUsb.debugging} [Xem hướng dẫn USB](${androidUsb.path}).\n` +
         '  3. Chọn nguồn micro ngoài nếu ứng dụng có tùy chọn, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng. Cần hỗ trợ gọi **082 919 1080**.'
   ].join('\n');
 }
@@ -598,7 +598,7 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
       sections.push(
         '- **Android:** Các dòng hiện đại dùng cổng **USB Type-C**.\n' +
         '  1. Kiểm tra hỗ trợ USB audio; chỉ bật OTG theo hướng dẫn của nhà sản xuất cho đúng mẫu máy.\n' +
-        '  2. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Kiểm tra cổng cắm và quyền micro của ứng dụng.\n' +
+        `  2. ${androidUsb.debugging} [Xem hướng dẫn USB](${androidUsb.path}).\n` +
         '  3. Chọn nguồn micro ngoài nếu ứng dụng có tùy chọn, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng. Cần hỗ trợ gọi **082 919 1080**.'
       );
     }
@@ -616,7 +616,7 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
     sections.push(buildOtgGuide(qNorm, matchedBrandIds));
   }
 
-  // Giải thích không cần USB debugging, hoặc nhắc kiểm tra cổng/quyền micro khi chưa nhận
+  // Hướng dẫn thống nhất về Gỡ lỗi USB, OTG và quyền micro khi thiết bị chưa nhận
   if (asksUsbDebugging) {
     sections.push(buildUsbDebuggingGuide(qNorm, matchedBrandIds));
   } else if (asksOtgTopic && !appleInfo.matched && (brandMatches.length > 0 || asksGenericAndroid)) {
@@ -667,9 +667,8 @@ function buildComprehensiveCompatibilityAnswer(space, rawQuestion, matchedProdKe
       `**Hướng dẫn kết nối nhanh thiết bị GAERU${prodTag} theo từng dòng máy:**\n` +
       '- **iPhone / iPad:** iPhone 14 trở xuống dùng **Lightning**, iPhone 15–18 / iPad cổng vuông dùng **Type-C**. Trên **iOS 18+**, mở *Trung tâm điều khiển → Micrô → Đầu vào* chọn mic gắn ngoài; **iOS dưới 18** cắm là nhận tự động.\n' +
       '- **Android:** Kiểm tra cổng thực tế và hỗ trợ USB audio.\n' +
-      '  • Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy.\n' +
-      '  • **Không cần bật Gỡ lỗi USB** để dùng micro thông thường; cấp quyền micro cho ứng dụng.\n' +
-      '  • Chọn nguồn micro ngoài nếu có, ghi thử và nghe lại; khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng.\n' +
+      `  • Bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy, cấp quyền micro và chọn nguồn micro ngoài nếu có.\n` +
+      `  • Nếu máy chưa nhận đầu thu, mở Tùy chọn nhà phát triển bật thử **Gỡ lỗi USB** (và trên Samsung Galaxy A/M kiểm tra tắt *Chặn kết nối USB khi bị khóa*), cắm sát lại rồi thu thử; xem [hướng dẫn Android USB](${androidUsb.path}).\n` +
       '- **Laptop / PC & Máy ảnh:** Laptop/PC dùng cổng **Type-C** hoặc **Type C + chuyển USB (USB-A)**; máy ảnh / GoPro ngõ `3.5mm TRS` dùng **GAERU G1 ULTRA**.\n' +
       'Bạn đang dùng máy nào để mình gửi đúng hướng dẫn chi tiết (hoặc gọi trực tiếp **082 919 1080** nếu cần shop hướng dẫn từng bước)?'
     );

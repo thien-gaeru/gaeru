@@ -26,18 +26,17 @@ const CUSTOMER_SEMANTIC_FAQS = Object.freeze([
     key: 'faq_android_camera_app',
     text: 'Điện thoại Android OPPO Realme Redmi Xiaomi Samsung dòng A M vivo cắm mic không thu tiếng trong app máy ảnh cam thường mặc định có cần tải app TikTok CapCut Ulike WutaCam VutaCam B612 Open Camera không',
     answer:
-      '**Lưu ý sử dụng micro GAERU trên điện thoại Android:**\n' +
-      '1. Kiểm tra đúng đầu thu và hỗ trợ USB audio. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy.\n' +
-      '2. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường. Kiểm tra quyền micro của ứng dụng.\n' +
-      '3. Chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. Khả năng nhận mic phụ thuộc thiết bị, hệ điều hành và ứng dụng.\n' +
-      '- Chưa rõ bước nào hãy gọi trực tiếp **082 919 1080** để shop hướng dẫn ngay nhé!'
+      `**Lưu ý sử dụng micro GAERU trên điện thoại Android:**\n` +
+      `- ${androidUsb.connection}\n` +
+      `- ${androidUsb.debugging}\n` +
+      `- ${androidUsb.microphone}\n` +
+      `- [Xem hướng dẫn USB & Gỡ lỗi USB trên Android](${androidUsb.path}). ${androidUsb.support}`
   },
   {
     key: 'faq_android_otg_usb_debug',
     text: 'Kiểm tra OTG USB audio Android OPPO vivo Realme Redmi Samsung Galaxy A Galaxy M không nhận micro gỡ lỗi USB chặn kết nối USB khi bị khóa One UI quyền micro ứng dụng',
     answer:
-      `**Kiểm tra micro USB trên Android**\n- ${androidUsb.debugging}\n- ${androidUsb.connection}\n` +
-      `- ${androidUsb.samsung}\n- ${androidUsb.microphone}\n` +
+      `**Kiểm tra micro USB & Gỡ lỗi USB trên Android**\n- ${androidUsb.debugging}\n- ${androidUsb.debuggingCommon}\n- ${androidUsb.samsung}\n- ${androidUsb.microphone}\n` +
       `- [Xem hướng dẫn Galaxy A/M và Android](${androidUsb.path}). ${androidUsb.support}`
   },
   {

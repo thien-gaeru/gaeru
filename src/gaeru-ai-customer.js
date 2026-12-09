@@ -69,7 +69,7 @@ const PRODUCT_SPECS = Object.freeze({
     battery: 'Pin micro dùng liên tục khoảng **2,5 giờ**, sạc qua cổng Type-C (củ sạc **5V/1A**; sạc đầy tham khảo khoảng **1–1,5 giờ**).',
     range: 'Phạm vi thu ổn định lên đến **20 mét** (môi trường mở, tầm nhìn thẳng).',
     variantsGuide: 'Có phân loại bộ **1 Micro** / **2 Micro**, chân cắm **Lightning**, **Type-C**, hoặc **Type-C kèm đầu chuyển (Lightning / Micro-USB / USB-A)**.',
-    compatibility: 'Tương thích **iPhone 15–18 / iPad / Android / MacBook Type-C** (bản **Type-C**), **iPhone 14 trở xuống & iPad Lightning** (bản **Lightning**), máy Android cũ (bản **+ chuyển Micro-USB**) và **Laptop/PC Windows** (bản **+ chuyển USB-A**). *Lưu ý Android:* Kiểm tra hỗ trợ **USB audio**, cổng và đầu thu thực tế. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy. Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.',
+    compatibility: `Tương thích **iPhone 15–18 / iPad / Android / MacBook Type-C** (bản **Type-C**), **iPhone 14 trở xuống & iPad Lightning** (bản **Lightning**), máy Android cũ (bản **+ chuyển Micro-USB**) và **Laptop/PC Windows** (bản **+ chuyển USB-A**). *Lưu ý Android:* Kiểm tra hỗ trợ **USB audio**, cổng và đầu thu thực tế; bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy, cấp quyền micro và ghi thử. Nếu máy chưa nhận đầu thu, kiểm tra bật **Gỡ lỗi USB** (USB Debugging) và tắt *Chặn kết nối USB khi bị khóa* (trên Samsung One UI nếu có) theo [hướng dẫn](${androidUsb.path}).`,
     fit: 'quay TikTok/Vlog cơ bản, livestream bán hàng, dạy học online, phỏng vấn 2 người tiết kiệm chi phí',
     defaultPrice: 'Từ 289.000 ₫'
   },
@@ -81,7 +81,7 @@ const PRODUCT_SPECS = Object.freeze({
     battery: 'Một bộ phát dùng tới **3,5 giờ** liên tục; tổng thời lượng tới **24 giờ** khi luân phiên 2 mic cùng hộp sạc **500 mAh** (sạc hộp bằng nguồn chuẩn **5V/1A – 5V/2A**, đầy tham khảo khoảng **1,5–2 giờ** tùy củ sạc; tránh sạc siêu nhanh công suất quá cao).',
     range: 'Khoảng cách truyền lên đến **20 mét** trong môi trường mở không vật cản.',
     variantsGuide: 'Bộ **2 Micro + hộp sạc**, đầu thu **Type-C** kèm tùy chọn **đầu chuyển Lightning**, **chuyển Micro-USB** hoặc **chuyển USB-A**.',
-    compatibility: 'Tương thích trực tiếp thiết bị cổng **Type-C** (**iPhone 15–18, Android mới, iPad / Tablet Type-C, MacBook / Laptop USB-C**); có sẵn phân loại kèm **đầu chuyển Lightning** (iPhone 14 trở xuống), **Micro-USB** (máy cũ) và **chuyển USB (USB-A)** cho **PC / Laptop Windows**. *Lưu ý Android:* Kiểm tra hỗ trợ **USB audio**, cổng và đầu thu thực tế. Chỉ bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy. Cấp quyền micro, chọn nguồn micro ngoài nếu có, ghi thử và nghe lại. **Không cần bật Gỡ lỗi USB** để dùng micro thông thường.',
+    compatibility: `Tương thích trực tiếp thiết bị cổng **Type-C** (**iPhone 15–18, Android mới, iPad / Tablet Type-C, MacBook / Laptop USB-C**); có sẵn phân loại kèm **đầu chuyển Lightning** (iPhone 14 trở xuống), **Micro-USB** (máy cũ) và **chuyển USB (USB-A)** cho **PC / Laptop Windows**. *Lưu ý Android:* Kiểm tra hỗ trợ **USB audio**, cổng và đầu thu thực tế; bật **OTG** theo hướng dẫn của nhà sản xuất cho đúng mẫu máy, cấp quyền micro và ghi thử. Nếu máy chưa nhận đầu thu, kiểm tra bật **Gỡ lỗi USB** (USB Debugging) và tắt *Chặn kết nối USB khi bị khóa* (trên Samsung One UI nếu có) theo [hướng dẫn](${androidUsb.path}).`,
     fit: 'vlog, livestream nhiều giờ, phỏng vấn 2 người cần pin lâu và kiểm soát % pin',
     defaultPrice: '1.200.000 ₫'
   },
@@ -963,7 +963,7 @@ function buildProductSpecificAnswer({ prodEntry, question, space, detailed, hist
     if (pinRange) lines.push(`- **Pin & phạm vi:** ${pinRange}`);
     if (spec?.compatibility && !asksCompat) {
       if (spec?.kind === 'mic' && slug !== 'gaeru-g1-ultra') {
-        lines.push('- **Tương thích & lưu ý Android:** Chọn đúng cổng và đầu thu theo phân loại; kiểm tra hỗ trợ USB audio. Chỉ bật OTG theo hướng dẫn của nhà sản xuất, cấp quyền micro, chọn nguồn micro ngoài nếu có và ghi thử. Không cần bật Gỡ lỗi USB để dùng micro thông thường.');
+        lines.push(`- **Tương thích & lưu ý Android:** Chọn đúng cổng và đầu thu; kiểm tra hỗ trợ USB audio, bật OTG theo hướng dẫn của nhà sản xuất, cấp quyền micro và ghi thử. Nếu máy chưa nhận, kiểm tra thêm **Gỡ lỗi USB** theo [hướng dẫn](${androidUsb.path}).`);
       } else {
         lines.push(`- **Tương thích:** ${spec.compatibility}`);
       }
