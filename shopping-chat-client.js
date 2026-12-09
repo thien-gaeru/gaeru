@@ -1,6 +1,6 @@
 (() => {
   const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const SAFE_CHAT_ACTION_URL = /^\/(?:thanh-toan\?variant=([a-zA-Z0-9_-]+)|san-pham\/([a-z0-9-]+)(?:\?variant=([a-zA-Z0-9_-]+))?|cua-hang|gio-hang|care(?:#[a-z0-9-]+)?|dang-ky-bao-hanh|kich-hoat-bao-hanh|tra-cuu(?:-don-hang)?|tai-khoan|ho-tro(?:\/san-pham\/[a-z0-9-]+|#[a-z0-9-]+)?|huong-dan(?:\/[a-z0-9-]+)?|tin-tuc(?:\/[a-z0-9-]+)?)$/;
+  const SAFE_CHAT_ACTION_URL = /^\/(?:thanh-toan\?variant=([a-zA-Z0-9_-]+)|san-pham\/([a-z0-9-]+)(?:\?variant=([a-zA-Z0-9_-]+))?|cua-hang|gio-hang|care(?:#[a-z0-9-]+)?|dang-ky-bao-hanh|kich-hoat-bao-hanh|tra-cuu(?:-don-hang)?|tai-khoan|ho-tro(?:\/san-pham\/[a-z0-9-]+|#[a-z0-9-]+)?|huong-dan(?:\/[a-z0-9-]+|#android-usb)?|tin-tuc(?:\/[a-z0-9-]+)?)$/;
   const SAFE_CHAT_MARKETPLACE_URL = /^https:\/\/(?:(?:[a-z0-9-]+\.)?shopee\.(?:vn|com)|(?:vn\.)?shp\.ee|shope\.ee|(?:[a-z0-9-]+\.)?tiktok(?:shop)?\.com|(?:vt|vm)\.tiktok\.com)\/[a-zA-Z0-9_/?=&%;.-]+$/;
   const renderChatActionHtml = (rawLabel, rawHref, admin, asCard = true) => {
     const ext = SAFE_CHAT_MARKETPLACE_URL.exec(rawHref);
