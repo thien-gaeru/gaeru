@@ -65,11 +65,14 @@ const SITE_FOOTER_HTML = `<footer class="site-footer">
             <a href="/so-do-trang-web">Sơ đồ trang web</a>
           </nav>
         </div>
-        <p class="footer-business-info">
-          HỘ KINH DOANH GAERU · Mã số đăng ký &amp; Mã số thuế: 036095002305 do Phòng Kinh tế UBND Xã Rạng Đông cấp ngày 05/01/2024.<br>
-          Địa chỉ: Thôn 2, Xã Rạng Đông, Tỉnh Ninh Bình · Hotline: 082 919 1080 · Email: business@gaeru.com<br>
-          Website bán hàng trực tiếp của HỘ KINH DOANH GAERU. Thông tin và chính sách được công bố theo Nghị định 248/2026/NĐ-CP.
-        </p>
+        <div class="footer-compliance">
+          <p class="footer-business-info">
+            HỘ KINH DOANH GAERU · Mã số đăng ký &amp; Mã số thuế: 036095002305 do Phòng Kinh tế UBND Xã Rạng Đông cấp ngày 05/01/2024.<br>
+            Địa chỉ: Thôn 2, Xã Rạng Đông, Tỉnh Ninh Bình · Hotline: 082 919 1080 · Email: business@gaeru.com<br>
+            Website bán hàng trực tiếp của HỘ KINH DOANH GAERU. Thông tin và chính sách được công bố theo Nghị định 248/2026/NĐ-CP.
+          </p>
+          <a class="footer-moit-badge" href="https://online.gov.vn/nen-tang/17dfccdb-79ea-48cb-8590-4568eb2a4492" target="_blank" rel="noopener noreferrer" title="Đã xác nhận với Bộ Công Thương" aria-label="Đã xác nhận thông báo với Bộ Công Thương (mở cổng online.gov.vn)"><picture><source srcset="/assets/brand/DaThongBao.avif" type="image/avif"><source srcset="/assets/brand/DaThongBao.webp" type="image/webp"><img src="/assets/brand/DaThongBao.png" alt="Đã xác nhận với Bộ Công Thương" width="230" height="86" decoding="async"></picture></a>
+        </div>
       </div>
     </footer>`;
 

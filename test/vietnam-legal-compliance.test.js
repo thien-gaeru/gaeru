@@ -114,9 +114,25 @@ test('Complaints policy satisfies Consumer Rights Protection Law standards', () 
 
 test('Store footer shell contains registered business info and links the public policy hub', () => {
   const js = fs.readFileSync(path.join(ROOT_DIR, 'store-shell.js'), 'utf8');
+  const ssrFooter = fs.readFileSync(path.join(ROOT_DIR, 'src', 'site-footer.js'), 'utf8');
+  const moitUrl = 'https://online.gov.vn/nen-tang/17dfccdb-79ea-48cb-8590-4568eb2a4492';
   assert.ok(js.includes('036095002305'), 'Footer must contain business registration and tax code');
   assert.ok(js.includes('Thôn 2, Xã Rạng Đông'), 'Footer must contain registered address');
   assert.ok(js.includes('Nghị định 248/2026/NĐ-CP'));
+  for (const [label, src] of [['store-shell.js', js], ['src/site-footer.js', ssrFooter]]) {
+    assert.ok(src.includes(moitUrl), `${label} must link official MOIT verification record`);
+    assert.ok(src.includes('rel="noopener noreferrer"'), `${label} external MOIT link must enforce noopener noreferrer`);
+    assert.ok(src.includes('/assets/brand/DaThongBao.png'), `${label} must render MOIT confirmation badge`);
+  }
+  const { parseHTML } = require('linkedom');
+  const { enrich } = require('../src/clean-routes');
+  const home = parseHTML(enrich(fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8'), '/', 'https://gaeru.com')).document;
+  const badgeLink = home.querySelector('footer a.footer-moit-badge');
+  assert.ok(badgeLink, 'SSR footer must render clickable MOIT verification badge');
+  assert.equal(badgeLink.getAttribute('href'), moitUrl);
+  assert.equal(badgeLink.getAttribute('rel'), 'noopener noreferrer');
+  const badgeImg = badgeLink.querySelector('img');
+  assert.ok(badgeImg && badgeImg.getAttribute('src').includes('/assets/brand/DaThongBao.png'));
 });
 
 test('GAERU Xu policy complies with Decree 81/2018/ND-CP, Decree 52/2024/ND-CP & Consumer Protection standards', () => {
@@ -129,10 +145,11 @@ test('GAERU Xu policy complies with Decree 81/2018/ND-CP, Decree 52/2024/ND-CP &
   assert.ok(html.includes('Luật Bảo vệ quyền lợi người tiêu dùng'), 'Must cite Consumer Protection Law');
 });
 
-test('2026-11-25 Policy & Operational Alignment: HỘ KINH DOANH GAERU, online.gov.vn review status, no change-mind RMA, accessory warranty exclusion, and 12-month GAERU Xu rolling expiry', async (t) => {
+test('2026-11-25 Policy & Operational Alignment: HỘ KINH DOANH GAERU, online.gov.vn verified status, no change-mind RMA, accessory warranty exclusion, and 12-month GAERU Xu rolling expiry', async (t) => {
   const legalHtml = fs.readFileSync(path.join(ROOT_DIR, 'legal.html'), 'utf8');
   assert.ok(legalHtml.includes('HỘ KINH DOANH GAERU'), 'Must disclose full registered household business name');
-  assert.match(legalHtml, /online\.gov\.vn[\s\S]*đang trong quá trình.*xét duyệt/i, 'Must accurately state MOIT filing is under review');
+  assert.match(legalHtml, /hoàn tất thủ tục thông báo và được Bộ Công Thương xác nhận/i, 'Must accurately reflect verified MOIT approval');
+  assert.match(legalHtml, /https:\/\/online\.gov\.vn\/nen-tang\/17dfccdb-79ea-48cb-8590-4568eb2a4492[\s\S]*online\.gov\.vn/i, 'Must link verified MOIT portal entry');
 
   const returnsHtml = fs.readFileSync(path.join(ROOT_DIR, 'delivery-returns.html'), 'utf8');
   assert.match(returnsHtml, /không áp dụng đổi\/trả đối với trường hợp khách hàng đổi ý/i, 'Must explicitly exclude change-of-mind returns');
