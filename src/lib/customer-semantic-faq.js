@@ -59,13 +59,14 @@ const CUSTOMER_SEMANTIC_FAQS = Object.freeze([
   },
   {
     key: 'faq_contact_store',
-    text: 'Số điện thoại hotline email giờ làm việc liên hệ địa chỉ trụ sở cửa hàng GAERU ở đâu có mua trực tiếp không',
+    text: 'Số điện thoại hotline email giờ làm việc liên hệ địa chỉ trụ sở cửa hàng GAERU ở đâu có mua trực tiếp không Bộ Công Thương online.gov.vn pháp lý giấy phép kinh doanh hộ kinh doanh mã số thuế uy tín',
     answer:
       '**Thông tin liên hệ & kênh mua hàng GAERU:**\n' +
       '- **Hotline:** **082 919 1080** · **Email:** `business@gaeru.com`\n' +
       '- **Giờ làm việc:** Thứ 2 – Thứ 6: **10:00 – 17:00** · Thứ 7, Chủ nhật & ngày lễ: **10:00 – 16:00**\n' +
-      '- **Kênh mua hàng:** GAERU phục vụ đặt hàng trực tuyến tại **[gaeru.com](/shop)** và giao hàng toàn quốc (được mở hộp đồng kiểm ngoại quan trước khi thanh toán).\n' +
-      '- **Trụ sở đăng ký:** Thôn 2, Xã Rạng Đông, Tỉnh Ninh Bình.'
+      '- **Kênh mua hàng:** GAERU phục vụ đặt hàng trực tuyến tại **[gaeru.com](/cua-hang)** và giao hàng toàn quốc (được mở hộp đồng kiểm ngoại quan trước khi thanh toán).\n' +
+      '- **Trụ sở đăng ký:** Thôn 2, Xã Rạng Đông, Tỉnh Ninh Bình.\n' +
+      '- **Pháp lý & Bộ Công Thương:** HỘ KINH DOANH GAERU (MST: **036095002305**), website đã hoàn tất thông báo và được Bộ Công Thương xác nhận tại [online.gov.vn](https://online.gov.vn/nen-tang/17dfccdb-79ea-48cb-8590-4568eb2a4492) · Xem [Quy chế & Pháp lý](/phap-ly).'
   },
   {
     key: 'faq_waterproof',

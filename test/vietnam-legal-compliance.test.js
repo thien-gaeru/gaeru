@@ -249,3 +249,69 @@ test('2026-11-25 Policy & Operational Alignment: HỘ KINH DOANH GAERU, online.g
   assert.equal(ledgerExp.points, -120000);
   assert.equal(ledgerExp.balance_after, 0);
 });
+
+test('2026-12-10 Official Launch Readiness: MOIT metadata, JSON-LD Organization, email legal link, AI FAQ & DB policy migration', async (t) => {
+  const moitUrl = 'https://online.gov.vn/nen-tang/17dfccdb-79ea-48cb-8590-4568eb2a4492';
+
+  const legalHtml = fs.readFileSync(path.join(ROOT_DIR, 'legal.html'), 'utf8');
+  assert.ok(legalHtml.includes('Cập nhật gần nhất: 10/12/2026'), 'legal.html must reflect MOIT update date');
+
+  const seoDates = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'seo-page-dates.json'), 'utf8'));
+  assert.ok(String(seoDates['legal.html'] || '').startsWith('2026-12-10'), 'seo-page-dates.json must update legal.html lastmod');
+
+  const { enrich } = require('../src/clean-routes');
+  const homeHtml = enrich(fs.readFileSync(path.join(ROOT_DIR, 'index.html'), 'utf8'), '/', 'https://gaeru.com');
+  const ldBlocks = [...homeHtml.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+  const orgLd = ldBlocks.find((b) => b && b['@type'] === 'Organization');
+  assert.ok(orgLd, 'Homepage must emit Organization JSON-LD');
+  assert.equal(orgLd.legalName, 'HỘ KINH DOANH GAERU');
+  assert.equal(orgLd.taxID, '036095002305');
+  assert.equal(orgLd.email, 'business@gaeru.com');
+  assert.ok(Array.isArray(orgLd.sameAs) && orgLd.sameAs.includes(moitUrl), 'Organization JSON-LD must link verified MOIT record in sameAs');
+
+  const { renderGaeruEmailHtml } = require('../src/smtp-delivery');
+  const mailHtml = renderGaeruEmailHtml({ heading: 'Xác nhận đơn hàng', bodyText: 'Cảm ơn quý khách.' });
+  assert.ok(mailHtml.includes('https://gaeru.com/phap-ly'), 'Transactional email footer must link /phap-ly');
+
+  const faqSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'lib', 'customer-semantic-faq.js'), 'utf8');
+  assert.ok(faqSrc.includes(moitUrl) && faqSrc.includes('/cua-hang'), 'Semantic FAQ must cite verified MOIT link and /cua-hang');
+  const aiSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'gaeru-ai-customer.js'), 'utf8');
+  assert.ok(aiSrc.includes(moitUrl) && aiSrc.includes("'bo cong thuong'"), 'Customer AI must answer MOIT verification questions with official link');
+
+  const { PGlite } = require('@electric-sql/pglite');
+  const { migrateDatabase } = require('../src/migrate');
+  const db = await PGlite.create();
+  const pool = {
+    async query(sql, values) {
+      const r = !values && sql.includes(';') ? (await db.exec(sql)).at(-1) : await db.query(sql, values);
+      return { ...r, rows: r?.rows || [], rowCount: r?.affectedRows ?? r?.rows?.length ?? 0 };
+    },
+    async connect() { return { query: pool.query, release() {} }; }
+  };
+  t.after(() => db.close());
+  await migrateDatabase(pool);
+
+  // Seed existing ai_knowledge_policy + junk ai_learned_knowledge row, then re-execute the migration SQL idempotently
+  await pool.query(
+    "INSERT INTO store_settings(setting_key, setting_value) VALUES('ai_knowledge_policy', $1::jsonb) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+    [JSON.stringify({ version: 4, curatedEnabled: true, webSearchEnabled: false, entries: [{ title: 'Existing', enabled: true, triggers: ['test'], facts: ['Keep me intact'], sourceUrl: 'https://gaeru.com/ho-tro' }] })]
+  );
+  await pool.query(
+    "INSERT INTO ai_learned_knowledge(source_type, topic, triggers, learned_facts, sample_question, sample_answer) VALUES('customer_chat', 'Bad', ARRAY['k9'], 'AI hiện chưa thể trả lời chính xác câu hỏi này.', 'test', 'AI hiện chưa thể trả lời chính xác câu hỏi này.')"
+  );
+  const migSql = fs.readFileSync(path.join(ROOT_DIR, 'db', 'moit-verified-knowledge-policy-20261210.sql'), 'utf8');
+  await pool.query(migSql);
+  const firstPolicy = (await pool.query("SELECT setting_value FROM store_settings WHERE setting_key='ai_knowledge_policy'")).rows[0].setting_value;
+  assert.equal(firstPolicy.version, 5);
+  assert.equal(firstPolicy.entries.length, 2);
+  const moitEntry = firstPolicy.entries.find((e) => e.title === 'Xác nhận Bộ Công Thương & Thông tin pháp lý GAERU');
+  assert.ok(moitEntry && moitEntry.facts.some((f) => f.includes(moitUrl)));
+  const junkLeft = (await pool.query("SELECT count(*)::int AS c FROM ai_learned_knowledge WHERE learned_facts = 'AI hiện chưa thể trả lời chính xác câu hỏi này.'")).rows[0].c;
+  assert.equal(junkLeft, 0);
+
+  // Idempotent second run must not duplicate entry or bump version
+  await pool.query(migSql);
+  const secondPolicy = (await pool.query("SELECT setting_value FROM store_settings WHERE setting_key='ai_knowledge_policy'")).rows[0].setting_value;
+  assert.equal(secondPolicy.version, 5);
+  assert.equal(secondPolicy.entries.length, 2);
+});

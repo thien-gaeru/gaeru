@@ -1344,8 +1344,9 @@ function buildContactAndStoreAnswer() {
     '**Thông tin liên hệ & kênh mua hàng GAERU:**\n' +
     '- **Hotline:** **082 919 1080** · **Email:** `business@gaeru.com`\n' +
     '- **Giờ làm việc:** Thứ 2 – Thứ 6: **10:00 – 17:00** · Thứ 7, Chủ nhật & ngày lễ: **10:00 – 16:00**\n' +
-    '- **Mua hàng:** GAERU phục vụ đặt hàng trực tuyến tại **[gaeru.com](/shop)** và giao hàng toàn quốc (được mở hộp đồng kiểm ngoại quan trước khi thanh toán).\n' +
-    '- **Trụ sở đăng ký kinh doanh:** Thôn 2, Xã Rạng Đông, Tỉnh Ninh Bình.'
+    '- **Mua hàng:** GAERU phục vụ đặt hàng trực tuyến tại **[gaeru.com](/cua-hang)** và giao hàng toàn quốc (được mở hộp đồng kiểm ngoại quan trước khi thanh toán).\n' +
+    '- **Trụ sở đăng ký kinh doanh:** Thôn 2, Xã Rạng Đông, Tỉnh Ninh Bình.\n' +
+    '- **Pháp lý & Bộ Công Thương:** HỘ KINH DOANH GAERU (MST: **036095002305**), website đã hoàn tất thông báo và được Bộ Công Thương xác nhận tại [online.gov.vn](https://online.gov.vn/nen-tang/17dfccdb-79ea-48cb-8590-4568eb2a4492) · Xem [Quy chế & Pháp lý](/phap-ly).'
   );
 }
 
@@ -1729,7 +1730,9 @@ async function generateGaeruAiResponse({ pool, config = null, thread, question, 
   const asksContactOrStore = hasAnyBoundaryTerm(space, [
     'hotline', 'so dien thoai shop', 'so dien thoai cua shop', 'sdt shop', 'so hotline',
     'shop o dau', 'cua hang o dau', 'dia chi shop', 'dia chi cua hang', 'mua truc tiep',
-    'den cua hang', 'showroom', 'chi nhanh', 'gio lam viec', 'lien he shop', 'email shop'
+    'den cua hang', 'showroom', 'chi nhanh', 'gio lam viec', 'lien he shop', 'email shop',
+    'bo cong thuong', 'online.gov.vn', 'thong bao bo cong thuong', 'dang ky bo cong thuong',
+    'giay phep kinh doanh', 'phap ly', 'ho kinh doanh'
   ]) || (hasAnyBoundaryTerm(space, ['so dien thoai', 'lien he']) && hasAnyBoundaryTerm(space, ['hotline', 'shop', 'gaeru', 'tu van', 'tong dai', 'la gi']));
   const asksCodInspection = hasAnyBoundaryTerm(space, [
     'dong kiem', 'kiem tra hang', 'mo ra test', 'test thu', 'cam thu', 'xem hang truoc',
