@@ -278,6 +278,29 @@ test('2026-12-10 Official Launch Readiness: MOIT metadata, JSON-LD Organization,
   const aiSrc = fs.readFileSync(path.join(ROOT_DIR, 'src', 'gaeru-ai-customer.js'), 'utf8');
   assert.ok(aiSrc.includes(moitUrl) && aiSrc.includes("'bo cong thuong'"), 'Customer AI must answer MOIT verification questions with official link');
 
+  // End-to-end AI answer -> shopping-chat-client formatMessageBody -> DOM verification
+  const vm = require('node:vm');
+  const chatSrc = fs.readFileSync(path.join(ROOT_DIR, 'shopping-chat-client.js'), 'utf8');
+  const formatBody = vm.runInNewContext(chatSrc.slice(0, chatSrc.indexOf('  const ICONS')) + 'return formatMessageBody;})();');
+  const { generateGaeruAiResponse } = require('../src/gaeru-ai-customer');
+  const aiReply = await generateGaeruAiResponse({
+    pool: { query: async () => ({ rows: [] }) },
+    question: 'gaeru đã thông báo bộ công thương chưa?',
+    history: [],
+    authData: null
+  });
+  const renderedAiHtml = formatBody(typeof aiReply === 'string' ? aiReply : aiReply.answer, 'ai');
+  const { parseHTML } = require('linkedom');
+  const { document: aiDoc } = parseHTML(`<div>${renderedAiHtml}</div>`);
+  const anchors = [...aiDoc.querySelectorAll('a')];
+  const moitAnchor = anchors.find((a) => a.getAttribute('href') === moitUrl);
+  const legalAnchor = anchors.find((a) => a.getAttribute('href') === '/phap-ly');
+  assert.ok(moitAnchor, 'Rendered AI reply must include clickable MOIT anchor');
+  assert.equal(moitAnchor.getAttribute('target'), '_blank');
+  assert.equal(moitAnchor.getAttribute('rel'), 'noopener noreferrer');
+  assert.ok(legalAnchor, 'Rendered AI reply must include clickable /phap-ly anchor');
+  assert.ok(!renderedAiHtml.includes('](/phap-ly)') && !renderedAiHtml.includes('](https://online.gov.vn/'));
+
   const { PGlite } = require('@electric-sql/pglite');
   const { migrateDatabase } = require('../src/migrate');
   const db = await PGlite.create();

@@ -13,3 +13,44 @@ test('AI renders the approved USB guide anchor as a clickable inline link', () =
   assert.equal(formatBody('[Liên kết](/huong-dan#other)', 'ai'), '[Liên kết](/huong-dan#other)');
   assert.equal(formatBody(guide, 'customer'), guide);
 });
+
+test('AI-LEGAL-LINK-01: AI renders approved MOIT, /phap-ly, and policy links while rejecting unapproved URLs and non-AI senders', () => {
+  const source = fs.readFileSync(require.resolve('../shopping-chat-client.js'), 'utf8');
+  const formatBody = vm.runInNewContext(source.slice(0, source.indexOf('  const ICONS')) + 'return formatMessageBody;})();');
+  const moitUrl = 'https://online.gov.vn/nen-tang/17dfccdb-79ea-48cb-8590-4568eb2a4492';
+
+  // L01 + L02 + L03: both legal links in Vietnamese sentence with & escaping
+  const legalReply = `Xác nhận tại [online.gov.vn](${moitUrl}) · Xem [Quy chế & Pháp lý](/phap-ly) và [chính sách đổi, trả 7 ngày](/chinh-sach/giao-hang-doi-tra#doi-tra).`;
+  const html = formatBody(legalReply, 'ai');
+  assert.match(html, new RegExp(`<a class="chat-inline-link" href="${moitUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" target="_blank" rel="noopener noreferrer" data-no-action-feedback>online\\.gov\\.vn<\\/a>`));
+  assert.match(html, /<a class="chat-inline-link" href="\/phap-ly" data-no-action-feedback>Quy chế &amp; Pháp lý<\/a>/);
+  assert.match(html, /<a class="chat-inline-link" href="\/chinh-sach\/giao-hang-doi-tra#doi-tra" data-no-action-feedback>chính sách đổi, trả 7 ngày<\/a>/);
+  assert.ok(!html.includes('](/phap-ly)') && !html.includes('](https://online.gov.vn/'), 'No raw Markdown link syntax may leak');
+
+  // L04: capture groups for checkout/product cards remain intact
+  const buyCard = formatBody('👉 [Mua ngay GAERU K9](/thanh-toan?variant=v123)', 'ai');
+  assert.match(buyCard, /data-chat-buy-variant="v123"/);
+  assert.match(buyCard, /data-chat-add-variant="v123"/);
+  const prodCard = formatBody('👉 [Xem GAERU K9](/san-pham/gaeru-k9)', 'ai');
+  assert.match(prodCard, /class="chat-buy-card is-browse"/);
+
+  // L05: unapproved external URLs, lookalikes, extra query/fragment on MOIT URL, protocol-relative, javascript/data rejected
+  for (const bad of [
+    `[Fake](${moitUrl}?next=evil)`,
+    `[Fake](${moitUrl}#frag)`,
+    '[Other](https://online.gov.vn/nen-tang/00000000-0000-0000-0000-000000000000)',
+    '[Spoof](https://online.gov.vn.evil.test/nen-tang/17dfccdb-79ea-48cb-8590-4568eb2a4492)',
+    '[Example](https://example.test/phap-ly)',
+    '[Proto](//online.gov.vn/nen-tang/17dfccdb-79ea-48cb-8590-4568eb2a4492)',
+    '[XSS](javascript:alert(1))',
+    '[UnknownPolicy](/chinh-sach/khong-ton-tai)'
+  ]) {
+    assert.ok(!/<a\b/i.test(formatBody(bad, 'ai')), `Must reject unapproved link: ${bad}`);
+  }
+
+  // L06: HTML escaping in labels & non-AI senders never render anchors
+  const xssLabel = formatBody('[<img src=x onerror=alert(1)>](/phap-ly)', 'ai');
+  assert.ok(xssLabel.includes('&lt;img src=x onerror=alert(1)&gt;') && !xssLabel.includes('<img'));
+  assert.ok(!/<a\b/i.test(formatBody(`[online.gov.vn](${moitUrl})`, 'customer')));
+  assert.ok(!/<a\b/i.test(formatBody('[Pháp lý](/phap-ly)', 'admin')));
+});

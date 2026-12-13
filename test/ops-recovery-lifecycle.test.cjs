@@ -44,7 +44,8 @@ env(){
   fi
   if [ "$SCENARIO" = cache-invalid ] && [[ " $* " == *" node - ${posix(f.cache)} "* ]]; then return 65; fi
   if [ "$SCENARIO" = schema-incompatible ] && [[ " $* " == *"/schema-contract.js "* ]]; then return 72; fi
-  if [ "$SCENARIO" = recovery-schema-incompatible ] && [[ " $* " == *"/schema-contract.js "* ]] && [[ " $* " == *"--release-dir ${posix(f.active)} "* ]]; then return 73; fi
+  if [ "$SCENARIO" = active-verifier-blocks-legacy-rollback ] && [[ " $* " == *"${posix(f.active)}/src/schema-contract.js "* ]]; then return 74; fi
+  if [ "$SCENARIO" = recovery-schema-incompatible ] && [[ " $* " == *"/schema-contract.js "* ]] && [[ " $* " == *"--release-dir ${posix(f.releases)}/.gaeru-preflight."* || " $* " == *"--release-dir ${posix(f.active)} "* ]]; then return 73; fi
   if printf '%s' "$*" | grep -q 'npm ci'; then
     if [ "$SCENARIO" = npm-failure ]; then return 42; fi
     mkdir -p "$GAERU_STAGE/node_modules/fixture-dep" || return 1
@@ -151,14 +152,20 @@ test('DEP-01: schema compatibility gate blocks deploy and rollback before mutati
   const f2=fixture(t);
   const r2=run(f2,'schema-incompatible','rollback-mi6.ps1');
   assert.notEqual(r2.status,0);assert.match(r2.stderr,/Schema compatibility gate rejected/i);consistent(f2,'one');
+  // CHECKOUT-ROLLBACK-01: active runtime verifier must run and block an incompatible legacy rollback even if the target verifier would pass
+  const f3=fixture(t);
+  const r3=run(f3,'active-verifier-blocks-legacy-rollback','rollback-mi6.ps1');
+  assert.notEqual(r3.status,0);assert.match(r3.stderr,/Schema compatibility gate rejected/i);consistent(f3,'one');
 });
 test('REL-01: auto-recovery fails closed and preserves recovery assets if previous release lacks manifest or fails post-DDL schema gate',t=>{
-  // Scenario C1: activation fails after DDL; previous release in APP_DIR fails schema compatibility check before restart
+  // Scenario C1: activation fails after DDL; previous release fails schema compatibility check BEFORE mutating APP_DIR back or restarting
   const f1=fixture(t);
   const r1=run(f1,'recovery-schema-incompatible');
   assert.notEqual(r1.status,0);
   assert.match(r1.stderr,/RECOVERY_SCHEMA_INCOMPATIBLE/);
   assert.match(r1.stderr,/RECOVERY_FAILED: preserve/);
+  assert.equal(fs.readFileSync(path.join(f1.active,'src/app.js'),'utf8'),'two','incompatible auto-recovery must not overwrite APP_DIR back to previous source');
+  assert.equal(fs.readdirSync(f1.releases).filter(n=>n.startsWith('.gaeru-preflight.')).length,0,'preflight dir must be cleaned up');
   const initCalls1=fs.readFileSync(path.join(f1.dir,'init-calls'),'utf8').trim().split('\n');
   // Restart should only have happened once (for the failed new release), NOT a second time for the incompatible previous release
   assert.equal(initCalls1.filter(c=>c.startsWith('start ')).length,1,'must not restart incompatible previous release');

@@ -17,6 +17,7 @@ const {
 
 const ROOT = path.resolve(__dirname, '..');
 const PRE_STAGE_F_FILES = MIGRATION_FILES.slice(0, MIGRATION_FILES.indexOf('remove-orders-is-test-20261207.sql'));
+const POST_STAGE_F_PRE_LEDGER_FILES = MIGRATION_FILES.slice(0, MIGRATION_FILES.indexOf('checkout-attempt-lifetime.sql'));
 
 async function createPglitePool(t) {
   const db = await PGlite.create();
@@ -33,7 +34,7 @@ async function createPglitePool(t) {
   };
 }
 
-function makeTempReleaseDir(t, contractObj, { withDropMigration = false, withClusterStatus = null } = {}) {
+function makeTempReleaseDir(t, contractObj, { withDropMigration = false, withCheckoutLedgerMigration = false, withClusterStatus = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaeru-dep01-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   if (contractObj !== undefined) {
@@ -42,6 +43,10 @@ function makeTempReleaseDir(t, contractObj, { withDropMigration = false, withClu
   if (withDropMigration) {
     fs.mkdirSync(path.join(dir, 'db'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'db', 'remove-orders-is-test-20261207.sql'), '-- stub');
+  }
+  if (withCheckoutLedgerMigration) {
+    fs.mkdirSync(path.join(dir, 'db'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'db', 'checkout-attempt-lifetime.sql'), '-- stub');
   }
   if (withClusterStatus) {
     fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
@@ -55,6 +60,8 @@ test('DEP-01: repository root release-schema-contract.json is valid and compatib
   assert.equal(contract.contractVersion, 1);
   assert.deepEqual(contract.ordersTestFlag.supportedStates, ['present_empty', 'absent']);
   assert.equal(contract.ordersTestFlag.requireNoLegacyTestOrders, true);
+  assert.deepEqual(contract.checkoutAttemptProtocol.supportedStates, ['legacy', 'issued_ledger_v1']);
+  assert.equal(contract.checkoutAttemptProtocol.requiresIssuedKeys, true);
 
   const pool = await createPglitePool(t);
   await migrateDatabase(pool);
@@ -66,7 +73,9 @@ test('DEP-01: repository root release-schema-contract.json is valid and compatib
   });
   assert.equal(res.compatible, true);
   assert.equal(res.state, 'absent');
+  assert.equal(res.checkoutProtocolState, 'issued_ledger_v1');
   assert.equal(res.willDropColumn, false);
+  assert.equal(res.willActivateCheckoutLedger, false);
 });
 
 test('DEP-01 (DEP-T03/T06/T07/T08/T09): schema compatibility matrix blocks legacy TEST rows, incompatible rollback, and unsafe rolling drop', async (t) => {
@@ -96,6 +105,12 @@ test('DEP-01 (DEP-T03/T06/T07/T08/T09): schema compatibility matrix blocks legac
   );
 
   // Rolling drop from verified compatible Stage E app (all workers ready on contract supporting absent) MUST pass
+  // when target release drops orders.is_test without simultaneously activating checkout_attempt_ledger.
+  const stageFDropTarget = makeTempReleaseDir(t, {
+    contractVersion: 1,
+    ordersTestFlag: { supportedStates: ['present_empty', 'absent'], requireNoLegacyTestOrders: true },
+    migrationEpoch: 'orders-test-flag-contract-v1'
+  }, { withDropMigration: true });
   const stageEAppDir = makeTempReleaseDir(t, {
     contractVersion: 1,
     ordersTestFlag: { supportedStates: ['present_empty', 'absent'], requireNoLegacyTestOrders: true },
@@ -110,9 +125,19 @@ test('DEP-01 (DEP-T03/T06/T07/T08/T09): schema compatibility matrix blocks legac
     }
   });
   assert.equal(checkExistingWorkersSafeForDrop(stageEAppDir, 'hup'), true);
-  const okDrop = await verifyReleaseSchemaCompatibility({ releaseDir: ROOT, appDir: stageEAppDir, pool, reloadMode: 'hup' });
+  const okDrop = await verifyReleaseSchemaCompatibility({ releaseDir: stageFDropTarget, appDir: stageEAppDir, pool, reloadMode: 'hup' });
   assert.equal(okDrop.compatible, true);
   assert.equal(okDrop.willDropColumn, true);
+
+  // Rolling HUP activation of checkout_attempt_ledger (ROOT) over pre-ledger Stage E workers MUST fail closed
+  await assert.rejects(
+    () => verifyReleaseSchemaCompatibility({ releaseDir: ROOT, appDir: stageEAppDir, pool, reloadMode: 'hup' }),
+    (err) => err.code === 'CHECKOUT_PROTOCOL_CUTOVER_UNSAFE'
+  );
+  // Controlled restart cutover from pre-ledger DB to ROOT MUST succeed
+  const okLedgerCutover = await verifyReleaseSchemaCompatibility({ releaseDir: ROOT, appDir: stageEAppDir, pool, reloadMode: 'restart' });
+  assert.equal(okLedgerCutover.compatible, true);
+  assert.equal(okLedgerCutover.willActivateCheckoutLedger, true);
 
   // 2. Seed a legacy TEST order -> Stage E/F contract MUST fail closed with LEGACY_TEST_ORDERS_PRESENT
   await pool.query(
@@ -126,9 +151,9 @@ test('DEP-01 (DEP-T03/T06/T07/T08/T09): schema compatibility matrix blocks legac
     (err) => err.code === 'LEGACY_TEST_ORDERS_PRESENT'
   );
 
-  // Clean legacy TEST row and finish Stage F migration
+  // Clean legacy TEST row and finish Stage F migration (still pre-checkout-ledger)
   await pool.query("DELETE FROM orders WHERE order_number = 'TEST-DEP-01'");
-  await migrateDatabase(pool);
+  await migrateDatabase(pool, { migrationFiles: POST_STAGE_F_PRE_LEDGER_FILES });
 
   // 3. Post-Stage-F rollback to old binary supporting only present_* MUST fail closed with RELEASE_SCHEMA_INCOMPATIBLE
   await assert.rejects(
@@ -136,10 +161,22 @@ test('DEP-01 (DEP-T03/T06/T07/T08/T09): schema compatibility matrix blocks legac
     (err) => err.code === 'RELEASE_SCHEMA_INCOMPATIBLE'
   );
 
-  // 4. Post-Stage-F rollback to compatible Stage E contract supporting absent MUST succeed
+  // 4. Pre-ledger Stage F rollback to compatible Stage E contract supporting absent MUST succeed
   const okRollback = await verifyReleaseSchemaCompatibility({ releaseDir: stageEAppDir, pool, reloadMode: 'restart' });
   assert.equal(okRollback.compatible, true);
   assert.equal(okRollback.state, 'absent');
+  assert.equal(okRollback.checkoutProtocolState, 'legacy');
+
+  // 5. CHECKOUT-ROLLBACK-01 (R02/R03): After applying checkout-attempt-lifetime.sql, rollback to legacy 5dd9828/Stage E
+  // manifest lacking checkoutAttemptProtocol MUST fail closed with CHECKOUT_SCHEMA_INCOMPATIBLE
+  await migrateDatabase(pool);
+  await assert.rejects(
+    () => verifyReleaseSchemaCompatibility({ releaseDir: stageEAppDir, pool, reloadMode: 'restart' }),
+    (err) => err.code === 'CHECKOUT_SCHEMA_INCOMPATIBLE'
+  );
+  const okHeadAfterLedger = await verifyReleaseSchemaCompatibility({ releaseDir: ROOT, pool, reloadMode: 'restart' });
+  assert.equal(okHeadAfterLedger.compatible, true);
+  assert.equal(okHeadAfterLedger.checkoutProtocolState, 'issued_ledger_v1');
 });
 
 test('DEP-01 (DEP-T10): missing/invalid manifest, inconsistent migration history, and failed DB probe fail closed', async (t) => {
@@ -177,5 +214,25 @@ test('DEP-01 (DEP-T10): missing/invalid manifest, inconsistent migration history
   await assert.rejects(
     () => verifyReleaseSchemaCompatibility({ releaseDir: ROOT, pool: brokenPool }),
     (err) => err.code === 'SCHEMA_COMPATIBILITY_UNKNOWN'
+  );
+
+  // CHECKOUT-ROLLBACK-01 (R09): Invalid checkoutAttemptProtocol manifest and partial/corrupted ledger triggers MUST fail closed
+  const badCheckoutProtoDir = makeTempReleaseDir(t, {
+    contractVersion: 1,
+    ordersTestFlag: { supportedStates: ['present_empty', 'absent'], requireNoLegacyTestOrders: true },
+    checkoutAttemptProtocol: { supportedStates: ['bogus_proto'], requiresIssuedKeys: true },
+    migrationEpoch: 'bad-proto'
+  });
+  assert.throws(() => loadSchemaContract(badCheckoutProtoDir), (err) => err.code === 'SCHEMA_CONTRACT_INVALID');
+
+  const pool = await createPglitePool(t);
+  await migrateDatabase(pool);
+  await pool.query('DROP TRIGGER checkout_record_claim ON order_idempotency_keys');
+  const observedBrokenTrigger = await observeOrdersTestFlagSchema(pool);
+  assert.equal(observedBrokenTrigger.checkoutProtocol.inconsistent, true);
+  assert.equal(observedBrokenTrigger.checkoutProtocol.state, 'inconsistent');
+  await assert.rejects(
+    () => verifyReleaseSchemaCompatibility({ releaseDir: ROOT, pool, reloadMode: 'restart' }),
+    (err) => err.code === 'CHECKOUT_SCHEMA_INCONSISTENT'
   );
 });

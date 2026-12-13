@@ -4,5 +4,9 @@
     "supportedStates": ["present_empty", "absent"],
     "requireNoLegacyTestOrders": true
   },
-  "migrationEpoch": "orders-test-flag-contract-v1"
+  "checkoutAttemptProtocol": {
+    "supportedStates": ["legacy", "issued_ledger_v1"],
+    "requiresIssuedKeys": true
+  },
+  "migrationEpoch": "checkout-attempt-ledger-v1"
 }
