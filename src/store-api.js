@@ -1592,7 +1592,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     };
   }
 
-  const attemptReviewMessage = "Chưa xác minh được lượt đặt trước. Vui lòng tra cứu đơn hoặc liên hệ GAERU trước khi gửi lại.";
+  const attemptReviewMessage = "Chưa xác minh được lượt đặt trước. Vui lòng tải lại trang, tra cứu đơn hoặc liên hệ GAERU trước khi gửi lại.";
   function checkoutAttemptRoute(handler) {
     return async (req, res, next) => {
       res.set("Cache-Control", "no-store");

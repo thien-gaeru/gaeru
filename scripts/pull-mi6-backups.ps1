@@ -286,6 +286,7 @@ foreach ($relPath in @(
     "mi6-backup\gaeru-backup-prune.sh",
     "database-backup.ps1",
     "portable-database-backup.cjs",
+    "tar-archive-guard.cjs",
     "watchdog-supervisor.js",
     "failover-restore-to-pc.ps1"
 )) {
