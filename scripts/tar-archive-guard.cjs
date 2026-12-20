@@ -209,6 +209,7 @@ function inspectTarGz(archivePath, options = {}) {
     let mediaFileCount = 0;
     let hasPublicUploadsFiles = false;
     let sourceManifestBuf = null;
+    let sourceManifestOversize = false;
 
     function finishCapture() {
       const data = Buffer.concat(captureChunks, captureSize);
@@ -349,10 +350,15 @@ function inspectTarGz(archivePath, options = {}) {
 
       remainingPayload = effSize;
       remainingPadding = (BLOCK_SIZE - (effSize % BLOCK_SIZE)) % BLOCK_SIZE;
-      if (!isDir && normalized === SOURCE_MANIFEST_PATH && effSize <= MAX_MANIFEST_BYTES) {
-        captureKind = 'SOURCE_MANIFEST';
-        captureChunks = [];
-        captureSize = 0;
+      if (!isDir && normalized === SOURCE_MANIFEST_PATH) {
+        if (effSize <= MAX_MANIFEST_BYTES) {
+          captureKind = 'SOURCE_MANIFEST';
+          captureChunks = [];
+          captureSize = 0;
+        } else {
+          sourceManifestOversize = true;
+          captureKind = null;
+        }
       } else {
         captureKind = null;
       }
@@ -421,14 +427,20 @@ function inspectTarGz(archivePath, options = {}) {
           throw new Error('Dangling tar extended metadata header at EOF');
         }
         let sourceCommit = null;
-        if (sourceManifestBuf) {
+        let sourceManifestState = 'missing';
+        if (sourceManifestOversize) {
+          sourceManifestState = 'oversize';
+        } else if (sourceManifestBuf) {
+          sourceManifestState = 'invalid';
           try {
             const parsed = JSON.parse(sourceManifestBuf.toString('utf8'));
             if (parsed && typeof parsed.commit === 'string' && /^[0-9a-f]{40}$/i.test(parsed.commit)) {
               sourceCommit = parsed.commit.toLowerCase();
+              sourceManifestState = 'valid';
             }
           } catch (_) {
             sourceCommit = null;
+            sourceManifestState = 'invalid';
           }
         }
         settled = true;
@@ -439,6 +451,7 @@ function inspectTarGz(archivePath, options = {}) {
           mediaFileCount,
           hasPublicUploadsFiles,
           sourceCommit,
+          sourceManifestState,
           skippedLegacyEntries
         });
       } catch (err) {

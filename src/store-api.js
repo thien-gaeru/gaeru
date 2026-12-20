@@ -686,8 +686,8 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
 
   const CATEGORY_SEARCH_KEYWORDS = {
     audio: ["micro", "microphone", "mic", "thu âm", "micro không dây", "mic cài áo"],
-    video: ["gimbal", "quay video", "chống rung", "theo dõi ai"],
-    accessory: ["phụ kiện", "gậy selfie", "gậy chụp hình", "tripod", "chân đỡ"]
+    video: ["gimbal", "quay video", "chống rung", "theo dõi ai", "livestream", "vlog"],
+    accessory: ["phụ kiện", "gậy selfie", "gậy chụp hình", "tripod", "chân đỡ", "vlog", "livestream"]
   };
 
   router.get("/search-index.json", async (req, res, next) => {
@@ -801,10 +801,17 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       const isIphoneQuery = /\biphone\b/.test(normRawQ);
       const isIphone15Plus = /\biphone\s*(?:15|16|17|18|19)\b/.test(normRawQ);
       const isIphoneLightning = /\biphone\s*(?:14|13|12|11|x|xr|xs|se|8|7)\b/.test(normRawQ);
-      const asksForMic = /\bmicro\b/.test(normRawQ);
-      const queryPorts = ['usbc', 'lightning', 'microusb', 'usba', '35mm'].filter(tok => new RegExp(`\\b${tok}\\b`).test(normRawQ));
-      if (isIphone15Plus && !queryPorts.includes('usbc')) queryPorts.push('usbc');
-      if (isIphoneLightning && !queryPorts.includes('lightning')) queryPorts.push('lightning');
+      const hasExplicitVideo = /\b(?:gimbal|p01|theo doi chu the|xoay 360|chong rung|quay video|quay phim)\b/.test(normRawQ);
+      const hasExplicitAccessory = /\b(?:tripod|p185|gay selfie|gay chup|chan do|chan dung|chan may|gia do|remote|phu kien)\b/.test(normRawQ);
+      const hasExplicitNonAudio = hasExplicitVideo || hasExplicitAccessory;
+      const asksForMic = /\b(?:micro|thu am|dau thu|cai ao|loc am|chong on|dau chuyen|adapter|bo chuyen|k9|m3|g1|g4|g5|g6)\b/.test(normRawQ) || requiredMicCount !== null;
+      const explicitQueryPorts = ['usbc', 'lightning', 'microusb', 'usba', '35mm'].filter(tok => new RegExp(`\\b${tok}\\b`).test(normRawQ));
+      const micQueryPorts = [...explicitQueryPorts];
+      if (isIphone15Plus && !micQueryPorts.includes('usbc')) micQueryPorts.push('usbc');
+      if (isIphoneLightning && !micQueryPorts.includes('lightning')) micQueryPorts.push('lightning');
+      const nonDeviceQTokens = isIphoneQuery
+        ? qTokens.filter(tok => !/^(?:iphone|14|15|16|17|18|19|13|12|11|10|x|xr|xs|se|8|7|pro|max|plus|mini|cho|dung|cua|va|voi|tren)$/.test(tok))
+        : qTokens;
 
       const extractSemVariantMic = (v, isMicProd, fallbackMic) => {
         const vt = normalizeVi(`${v.name || ''} ${Object.values(v.options || {}).join(' ')}`).replace(/\b(?:mic|microphone)\b/g, 'micro');
@@ -832,13 +839,23 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
         const variants = (p.variants || []).filter(v => v && v.active !== false);
         const variantConnText = normalizeVi(variants.map(v => `${v.name || ''} ${Object.values(v.options || {}).join(' ')}`).join(' '));
         const hay = `${p.name || ''} ${p.slug || ''} ${p.category || ''} ${p.descriptor || ''} ${p.cardSummary || ''} ${(CATEGORY_SEARCH_KEYWORDS[p.category] || []).join(' ')} ${variantConnText}`;
-        const lex = tokenOverlapScore(qTokens, tokenizeMeaningful(hay));
+        const hayTokens = tokenizeMeaningful(hay);
+        const isNonAudioClampDevice = (p.category === 'video' || p.category === 'accessory') && !isMic && !isAdapter;
+        const baseLex = tokenOverlapScore(qTokens, hayTokens);
+        const clampLex = (isIphoneQuery && isNonAudioClampDevice && nonDeviceQTokens.length > 0)
+          ? tokenOverlapScore(nonDeviceQTokens, hayTokens)
+          : 0;
+        const lex = Math.max(baseLex, clampLex);
         const pVec = prodVecs.get(String(p.slug));
         const sem = (qVec && pVec) ? Math.max(0, cosineSimilarity(qVec, pVec)) : 0;
         let score = (sem >= 0.24) ? (lex * 0.55 + sem * 0.85) : lex;
-        if (asksForMic) {
+        if (asksForMic && !hasExplicitNonAudio) {
           if (isMic) score += 0.25;
           else if (isAdapter) score -= 0.35;
+        } else if (hasExplicitVideo && p.category === 'video') {
+          score += 0.2;
+        } else if (hasExplicitAccessory && p.category === 'accessory') {
+          score += 0.2;
         }
         const anyExplicitMic = variants.some(v => extractSemVariantMic(v, isMic, null) !== null);
         let fallbackMic = null;
@@ -869,22 +886,25 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             micCount: extractSemVariantMic(v, isMic, fallbackMic)
           };
         });
-        const matchesHardOnSameVariant = (vMeta, allowAdapterForPort = true) => {
+        const matchesHardOnSameVariant = (vMeta, requiredPortList, allowAdapterForPort = true) => {
           if (requiredMicCount !== null && vMeta.micCount !== requiredMicCount) return false;
-          for (const port of queryPorts) {
+          for (const port of requiredPortList) {
             const ok = vMeta.nativePorts.includes(port) || (allowAdapterForPort && vMeta.adapterPorts.includes(port));
             if (!ok) return false;
           }
           return true;
         };
-        if (isIphoneQuery && asksForMic && !isMic) {
+        if (isIphoneQuery && asksForMic && !hasExplicitNonAudio && !isMic) {
+          score = 0;
+        } else if (isIphoneQuery && !asksForMic && hasExplicitNonAudio && isMic) {
+          // Explicit gimbal/tripod iPhone query should not rank unrelated mics above clamp devices.
           score = 0;
         } else if (isIphoneQuery && isMic) {
           const matchedVars = variantMetas.filter(m => {
             if (!isIphone15Plus && !isIphoneLightning) {
               if (!m.nativePorts.includes('lightning') && !m.nativePorts.includes('usbc') && !m.adapterPorts.includes('lightning')) return false;
             }
-            return matchesHardOnSameVariant(m, !isIphone15Plus);
+            return matchesHardOnSameVariant(m, micQueryPorts, !isIphone15Plus);
           });
           if (!matchedVars.length) {
             score = 0;
@@ -897,8 +917,12 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
             else if (hasNativeL && hasNativeC) score = Math.max(score, 0.95);
             else if (hasNativeC || hasNativeL) score = Math.max(score, 0.75);
           }
-        } else if (queryPorts.length > 0 || requiredMicCount !== null) {
-          const matchedVars = variantMetas.filter(m => matchesHardOnSameVariant(m, true));
+        } else if (!isNonAudioClampDevice && (explicitQueryPorts.length > 0 || requiredMicCount !== null)) {
+          const matchedVars = variantMetas.filter(m => matchesHardOnSameVariant(m, explicitQueryPorts, true));
+          if (!matchedVars.length) score = 0;
+        } else if (isNonAudioClampDevice && !hasExplicitNonAudio && (explicitQueryPorts.length > 0 || requiredMicCount !== null)) {
+          // Pure connector/mic-count queries (e.g. "USB-C", "bộ 2 micro") must not leak clamp devices via charging port.
+          const matchedVars = variantMetas.filter(m => matchesHardOnSameVariant(m, explicitQueryPorts, true));
           if (!matchedVars.length) score = 0;
         }
         return { p, lex, sem, score };

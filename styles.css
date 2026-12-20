@@ -1166,6 +1166,7 @@ details > summary { min-height: 26px; }
 .search-result strong { font-size: 12px; }
 .search-result small { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .search-result > b { color: var(--teal); font-size: 18px; font-weight: 400; }
+.search-retry-btn { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .search-no-results { color: var(--muted); font-size: 12px; line-height: 1.6; }
 @keyframes search-result-in { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
 

@@ -109,12 +109,18 @@ function createReadinessMiddleware(options = {}) {
     // Liveness probes allowed at all times (returns 200 whether ready or initializing)
     if (req.path === '/healthz' || req.path === '/livez') {
       res.setHeader?.('Cache-Control', 'no-store');
+      if (isDirectLoopback(req) && process.env.GAERU_CLUSTER_BOOT_ID) {
+        res.setHeader?.('X-Gaeru-Boot-Id', String(process.env.GAERU_CLUSTER_BOOT_ID).trim());
+      }
       return res.status(200).json({ status: isReady ? 'ready' : 'initializing', isReady });
     }
 
     // Explicit readiness probe (returns 200 when ready & DB healthy, 503 when initializing/failed/degraded)
     if (req.path === '/readyz') {
       res.setHeader?.('Cache-Control', 'no-store');
+      if (isDirectLoopback(req) && process.env.GAERU_CLUSTER_BOOT_ID) {
+        res.setHeader?.('X-Gaeru-Boot-Id', String(process.env.GAERU_CLUSTER_BOOT_ID).trim());
+      }
       if (startupError) {
         return res.status(503).json({ status: 'failed', error: 'STARTUP_FAILED', isReady: false });
       }

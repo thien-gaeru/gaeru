@@ -23,6 +23,13 @@ function Get-GaeruBackupConnection {
     } else {
         $value = ($value -split '#', 2)[0].Trim()
     }
+    return (Get-GaeruBackupConnectionFromUrl -Url $value)
+}
+
+function Get-GaeruBackupConnectionFromUrl {
+    param([Parameter(Mandatory = $true)][string]$Url)
+
+    $value = $Url.Trim()
     $uri = $null
     if (![System.Uri]::TryCreate($value, [System.UriKind]::Absolute, [ref]$uri) -or
         $uri.Scheme -notin @('postgres', 'postgresql') -or !$uri.Host -or $uri.Fragment) {

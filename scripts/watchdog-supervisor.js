@@ -41,6 +41,7 @@ const SUPERVISOR_LOG = path.join(LOGS_DIR, 'supervisor.log');
 const SERVER_LOG = path.join(LOGS_DIR, 'server.log');
 const RELOAD_FILE = path.join(LOGS_DIR, 'reload.signal');
 const STOP_FILE = path.join(LOGS_DIR, 'stop.signal');
+const MAINTENANCE_LOCK_FILE = path.join(LOGS_DIR, 'dr-maintenance.lock');
 const CLOUDFLARED_EXE = process.env.CLOUDFLARED_EXE || winPath.join(process.env['ProgramFiles(x86)'] || process.env.ProgramFiles || 'C:\\Program Files (x86)', 'cloudflared', 'cloudflared.exe');
 const CLOUDFLARED_CONFIG = path.join(os.homedir(), '.cloudflared', 'config.yml');
 const CLOUDFLARED_PID_FILE = path.join(LOGS_DIR, 'cloudflared.pid');
@@ -116,6 +117,26 @@ function log(message, level = 'INFO') {
   } catch (_) {}
 }
 
+function isMaintenanceBlocked() {
+  if (!fs.existsSync(MAINTENANCE_LOCK_FILE)) return false;
+  try {
+    const raw = fs.readFileSync(MAINTENANCE_LOCK_FILE, 'utf8').trim();
+    const parsed = JSON.parse(raw);
+    const activeToken = String(process.env.GAERU_MAINTENANCE_TOKEN || '').trim();
+    if (activeToken && parsed && typeof parsed.token === 'string' && parsed.token === activeToken) {
+      return false;
+    }
+    const ownerPid = Number(parsed?.pid);
+    if (Number.isInteger(ownerPid) && ownerPid > 0) {
+      return isPidAlive(ownerPid);
+    }
+    // Fail closed if lock file is unreadable/unowned rather than racing with an active restore.
+    return true;
+  } catch (_) {
+    return true;
+  }
+}
+
 function isPidAlive(pid) {
   if (!pid || pid <= 0) return false;
   try {
@@ -183,8 +204,8 @@ if (require.main === module) {
     return;
   }
   if (cliArg === 'stop') {
-    stopSupervisor();
-    process.exit(0);
+    const ok = stopSupervisor();
+    process.exit(ok ? 0 : 1);
   }
   if (cliArg === 'restart' || cliArg === 'reload') {
     restartServer();
@@ -231,6 +252,7 @@ function checkStatus() {
 
 function stopSupervisor() {
   console.log('[Supervisor CLI] Yêu cầu dừng toàn bộ Supervisor và GAERU Server...');
+  let allStopped = true;
   if (fs.existsSync(PID_FILE)) {
     const supPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
     if (isPidAlive(supPid)) {
@@ -238,26 +260,55 @@ function stopSupervisor() {
         fs.writeFileSync(STOP_FILE, String(Date.now()), 'utf8');
         console.log(`Đã gửi tín hiệu dừng tới Supervisor (PID ${supPid}). Đang đợi thoát an toàn...`);
         let count = 0;
-        while (isPidAlive(supPid) && count < 10) {
+        while (isPidAlive(supPid) && count < 12) {
           sleepSyncMs(500);
           count++;
         }
         if (isPidAlive(supPid)) {
           console.log(`Cưỡng chế dừng Supervisor PID ${supPid}...`);
           killProcessTree(supPid);
+          sleepSyncMs(500);
         }
       } catch (_) {}
     }
-    try { fs.unlinkSync(PID_FILE); } catch (_) {}
+    if (isPidAlive(supPid)) {
+      console.error(`[Supervisor CLI] LỖI: Không thể dừng Supervisor PID ${supPid}. Giữ nguyên PID/signal files.`);
+      allStopped = false;
+    } else {
+      try { fs.unlinkSync(PID_FILE); } catch (_) {}
+    }
   }
   if (fs.existsSync(SERVER_PID_FILE)) {
     const srvPid = parseInt(fs.readFileSync(SERVER_PID_FILE, 'utf8').trim(), 10);
     if (isPidAlive(srvPid)) {
       killProcessTree(srvPid);
+      sleepSyncMs(500);
     }
-    try { fs.unlinkSync(SERVER_PID_FILE); } catch (_) {}
+    if (isPidAlive(srvPid)) {
+      console.error(`[Supervisor CLI] LỖI: Không thể dừng Server PID ${srvPid}.`);
+      allStopped = false;
+    } else {
+      try { fs.unlinkSync(SERVER_PID_FILE); } catch (_) {}
+    }
   }
-  console.log('[Supervisor CLI] Đã dừng toàn bộ dịch vụ thành công.');
+  if (fs.existsSync(CLOUDFLARED_PID_FILE)) {
+    const cfPid = parseInt(fs.readFileSync(CLOUDFLARED_PID_FILE, 'utf8').trim(), 10);
+    if (isPidAlive(cfPid)) {
+      killProcessTree(cfPid);
+      sleepSyncMs(400);
+    }
+    if (isPidAlive(cfPid)) {
+      console.error(`[Supervisor CLI] LỖI: Không thể dừng Cloudflare Tunnel PID ${cfPid}.`);
+      allStopped = false;
+    } else {
+      try { fs.unlinkSync(CLOUDFLARED_PID_FILE); } catch (_) {}
+    }
+  }
+  if (allStopped) {
+    try { if (fs.existsSync(STOP_FILE)) fs.unlinkSync(STOP_FILE); } catch (_) {}
+    console.log('[Supervisor CLI] Đã dừng toàn bộ dịch vụ thành công.');
+  }
+  return allStopped;
 }
 
 function restartServer() {
@@ -309,6 +360,10 @@ let signalTimer = null;
 
 function spawnServer() {
   if (isShuttingDown) return;
+  if (isMaintenanceBlocked()) {
+    log('Đang có khóa bảo trì DR (dr-maintenance.lock); bỏ qua khởi chạy server.', 'WARN');
+    return;
+  }
 
   const serverScript = path.join(ROOT_DIR, 'src', 'cluster-master.js');
   const nodeArgs = [
@@ -441,6 +496,10 @@ function recycleServer() {
 
 function spawnCloudflared() {
   if (isShuttingDown) return;
+  if (isMaintenanceBlocked()) {
+    log('Đang có khóa bảo trì DR (dr-maintenance.lock); bỏ qua khởi chạy Cloudflare Tunnel.', 'WARN');
+    return;
+  }
   if (!fs.existsSync(CLOUDFLARED_EXE) || !fs.existsSync(CLOUDFLARED_CONFIG)) {
     log('Không tìm thấy cloudflared.exe hoặc config.yml. Bỏ qua khởi chạy Cloudflare Tunnel.', 'WARN');
     return;
@@ -587,6 +646,10 @@ if (require.main === module) {
   // Khởi chạy
   if (process.env.ALLOW_PC_SUPERVISOR !== 'true') {
     log('Server Mi 6 là server chính thức vận hành độc lập. Server PC đã ngừng hoạt động hoàn toàn (đặt ALLOW_PC_SUPERVISOR=true nếu cần bật khẩn cấp).', 'WARN');
+    process.exit(0);
+  }
+  if (isMaintenanceBlocked()) {
+    log('Đang có phiên khôi phục/bảo trì DR hoạt động (dr-maintenance.lock). Từ chối khởi chạy Supervisor.', 'WARN');
     process.exit(0);
   }
   if (!initializeSupervisorState()) process.exit(0);

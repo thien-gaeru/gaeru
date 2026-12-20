@@ -501,14 +501,43 @@ async function verifyReleaseSchemaCompatibility({
 }
 
 function parseCliArgs(argv) {
-  const args = { releaseDir: null, appDir: null, reloadMode: 'restart' };
+  const args = {
+    releaseDir: null,
+    appDir: null,
+    reloadMode: 'restart',
+    strictEnvFile: false,
+    expectedDbIdentity: null
+  };
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i];
     if (token === '--release-dir' && argv[i + 1]) args.releaseDir = argv[++i];
     else if (token === '--app-dir' && argv[i + 1]) args.appDir = argv[++i];
     else if (token === '--reload-mode' && argv[i + 1]) args.reloadMode = argv[++i];
+    else if (token === '--strict-env-file') args.strictEnvFile = true;
+    else if (token === '--expected-db-identity' && argv[i + 1]) args.expectedDbIdentity = argv[++i];
   }
   return args;
+}
+
+async function observeDatabaseIdentity(pool) {
+  const res = await pool.query(
+    `SELECT current_database() AS db_name,
+            COALESCE(host(inet_server_addr()), 'local') AS server_addr,
+            COALESCE(inet_server_port()::text, '') AS server_port,
+            (SELECT oid::text FROM pg_database WHERE datname = current_database()) AS db_oid`
+  );
+  const row = res?.rows?.[0] || {};
+  const dbName = String(row.db_name || '');
+  const serverAddr = String(row.server_addr || 'local');
+  const serverPort = String(row.server_port || '');
+  const dbOid = String(row.db_oid || '');
+  return {
+    dbName,
+    serverAddr,
+    serverPort,
+    dbOid,
+    token: `${dbName}|${serverPort}|${dbOid}`
+  };
 }
 
 async function runCli(argv = process.argv.slice(2)) {
@@ -522,12 +551,23 @@ async function runCli(argv = process.argv.slice(2)) {
     : require;
   const envFile = path.join(envDir, '.env');
   if (fs.existsSync(envFile)) {
-    appRequire('dotenv').config({ path: envFile, quiet: true });
+    appRequire('dotenv').config({ path: envFile, override: Boolean(args.strictEnvFile), quiet: true });
   }
   const { loadConfig } = appRequire('./src/config');
   const { createPool } = appRequire('./src/db');
   const pool = createPool(loadConfig());
   try {
+    const expectedIdentity = String(args.expectedDbIdentity || process.env.GAERU_EXPECTED_DB_IDENTITY || '').trim();
+    let databaseIdentity = null;
+    if (expectedIdentity) {
+      databaseIdentity = await observeDatabaseIdentity(pool);
+      if (databaseIdentity.token !== expectedIdentity) {
+        throw contractError(
+          'DB_TARGET_MISMATCH',
+          `Schema gate đã kết nối nhầm database (${databaseIdentity.token}), khác đích vừa khôi phục (${expectedIdentity}).`
+        );
+      }
+    }
     const res = await verifyReleaseSchemaCompatibility({
       releaseDir: args.releaseDir,
       appDir: args.appDir,
@@ -542,7 +582,8 @@ async function runCli(argv = process.argv.slice(2)) {
       willDropColumn: res.willDropColumn,
       allExistingWorkersSafe: res.allExistingWorkersSafe,
       willActivateCheckoutLedger: res.willActivateCheckoutLedger,
-      allExistingWorkersSafeForCheckoutLedger: res.allExistingWorkersSafeForCheckoutLedger
+      allExistingWorkersSafeForCheckoutLedger: res.allExistingWorkersSafeForCheckoutLedger,
+      ...(databaseIdentity ? { databaseIdentity } : {})
     }));
   } finally {
     await pool.end();
@@ -571,5 +612,6 @@ module.exports = {
   targetReleaseIncludesCheckoutLedgerMigration,
   checkExistingWorkersSafeForDrop,
   checkExistingWorkersSafeForCheckoutLedger,
-  verifyReleaseSchemaCompatibility
+  verifyReleaseSchemaCompatibility,
+  observeDatabaseIdentity
 };
