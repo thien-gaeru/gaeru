@@ -219,3 +219,81 @@ test('a matched existing order verifies only API credentials and never claims ca
     if(provider==='zalopay')assert.match(result.message,/Key 2/);
   }
 });
+
+test('MoMo query resultCode 1005 without amount is treated as unfound with strict identity checks and reachability probe', async () => {
+  const real1005Fetcher = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    return json({
+      partnerCode: body.partnerCode,
+      orderId: body.orderId,
+      requestId: body.requestId,
+      responseTime: options.now,
+      resultCode: 1005,
+      message: 'Transaction expired or did not exist.'
+    });
+  };
+  const missing = await queryGatewayPayment('momo', momo, { ...options, queryRequestId: 'probe_1005_1', fetcher: real1005Fetcher });
+  assert.equal(missing.reachable, true);
+  assert.equal(missing.found, false);
+  assert.equal(missing.state, 'failed');
+  assert.equal(missing.amountVnd, null);
+  assert.equal(missing.successful, false);
+  assert.equal(missing.providerTransactionId, null);
+  assert.equal(missing.resultCode, 1005);
+
+  const probe = await verifyGatewayAccount('momo', momo, { now: options.now, fetcher: real1005Fetcher });
+  assert.equal(probe.verified, false);
+  assert.equal(probe.reachable, true);
+  assert.equal(probe.verificationScope, 'reachability');
+  assert.equal(probe.callbackVerified, false);
+
+  const knownMissing = await verifyGatewayAccount('momo', momo, { ...options, fetcher: real1005Fetcher });
+  assert.equal(knownMissing.verified, false);
+  assert.equal(knownMissing.reachable, true);
+  assert.equal(knownMissing.verificationScope, 'reachability');
+
+  for (const tampered of [
+    { partnerCode: 'OTHER' },
+    { orderId: 'OTHER' },
+    { requestId: 'OTHER' },
+    { amount: 0 },
+    { amount: '123000' },
+    { amount: options.amountVnd - 1 }
+  ]) {
+    await assert.rejects(
+      queryGatewayPayment('momo', momo, {
+        ...options,
+        fetcher: async (_url, init) => {
+          const body = JSON.parse(init.body);
+          return json({
+            partnerCode: body.partnerCode,
+            orderId: body.orderId,
+            requestId: body.requestId,
+            responseTime: options.now,
+            resultCode: 1005,
+            message: 'Transaction expired or did not exist.',
+            ...tampered
+          });
+        }
+      }),
+      error => error.code === 'PAYMENT_RESPONSE_MISMATCH'
+    );
+  }
+
+  const withAmount = await queryGatewayPayment('momo', momo, {
+    ...options,
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      return json({
+        partnerCode: body.partnerCode,
+        orderId: body.orderId,
+        requestId: body.requestId,
+        amount: options.amountVnd,
+        resultCode: 1005
+      });
+    }
+  });
+  assert.equal(withAmount.found, true);
+  assert.equal(withAmount.state, 'failed');
+  assert.equal(withAmount.amountVnd, options.amountVnd);
+});

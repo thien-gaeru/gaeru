@@ -336,7 +336,19 @@ async function queryGatewayPayment(provider, settings, options = {}) {
   const data = await post(provider, settings, 'query', body, options);
   const resultCode = provider === 'momo' ? data.resultCode : data.return_code;
   if (!Number.isInteger(resultCode)) throw fail(provider, 'PAYMENT_RESPONSE_INVALID');
-  const found = provider === 'momo' ? momoProtocol.isTransactionResult(resultCode) : [1, 3].includes(resultCode) && (data.sub_return_code === undefined || (Number.isInteger(data.sub_return_code) && data.sub_return_code >= 0));
+  // Live MoMo Production returns resultCode 1005 ("Transaction expired or did not exist.") without amount/transId
+  // for non-existent or already-purged sessions while still echoing partnerCode, orderId and requestId.
+  const momoExpiredOrMissingWithoutAmount = provider === 'momo' && resultCode === 1005
+    && (data.amount === undefined || data.amount === null);
+  const found = momoExpiredOrMissingWithoutAmount
+    ? false
+    : (provider === 'momo'
+      ? momoProtocol.isTransactionResult(resultCode)
+      : [1, 3].includes(resultCode) && (data.sub_return_code === undefined || (Number.isInteger(data.sub_return_code) && data.sub_return_code >= 0)));
+  if (momoExpiredOrMissingWithoutAmount
+    && (data.partnerCode !== settings.partnerCode || data.orderId !== options.txnRef || data.requestId !== body.requestId)) {
+    throw fail(provider, 'PAYMENT_RESPONSE_MISMATCH');
+  }
   if (found && (!Number.isSafeInteger(data.amount) || data.amount < 1
     || (provider === 'momo' && (data.partnerCode !== settings.partnerCode || data.orderId !== options.txnRef || data.requestId !== body.requestId))
     || (provider === 'zalopay' && ((data.app_trans_id !== undefined && data.app_trans_id !== requestId) || (data.app_id !== undefined && Number(data.app_id) !== Number(settings.appId)))))) throw fail(provider, 'PAYMENT_RESPONSE_MISMATCH');

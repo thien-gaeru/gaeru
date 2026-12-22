@@ -67,7 +67,8 @@ async function reconcileNextMomoPayment(pool, config, options = {}) {
       }
       const isTerminalFound = result.found && (result.successful || FINAL_FAILURE_CODES.includes(Number(result.resultCode)));
       const expiresMs = claim.expires_at ? new Date(claim.expires_at).getTime() : NaN;
-      const isAbandonedUnfound = !result.found && claim.status !== 'paid' && !claim.response_code
+      const isAbandonedUnfound = !result.found && claim.status !== 'paid'
+        && (!claim.response_code || Number(result.resultCode) === 1005)
         && Number.isFinite(expiresMs) && expiresMs <= Date.now() - ABANDONED_UNRESOLVED_GRACE_MS;
       if (isAbandonedUnfound) {
         await client.query(

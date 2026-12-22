@@ -240,6 +240,63 @@ test('MoMo recovery with PostgreSQL, signed HTTP IPN and real accounting', { tim
     await withTransaction(pool, c => assertPaymentConfigurationChange(c, 'momo', settings, { ...settings, secretKey: 'rotated-secret-key' }));
   });
 
+  await suite.test('live MoMo 1005 without amount stays unresolved before grace window and expires cleanly afterward', async () => {
+    const live1005Fetcher = async (url, init) => {
+      assert.equal(connections, 0, 'provider calls must release DB connections');
+      assert.equal(url, 'https://test-payment.momo.vn/v2/gateway/api/query');
+      const body = JSON.parse(init.body);
+      return new Response(JSON.stringify({
+        partnerCode: settings.partnerCode,
+        orderId: body.orderId,
+        requestId: body.requestId,
+        responseTime: Date.now(),
+        resultCode: 1005,
+        message: 'Transaction expired or did not exist.'
+      }));
+    };
+
+    const activeOrder = await seed();
+    await due(activeOrder);
+    const activeRes = await reconcileNextMomoPayment(pool, config, { fetcher: live1005Fetcher });
+    assert.equal(activeRes.checked, true);
+    assert.equal(activeRes.error, undefined, JSON.stringify(activeRes));
+    assert.equal(activeRes.found, false);
+    const activeRow = (await pool.query('SELECT status, status_check_error, next_status_check_at FROM payment_attempts WHERE order_id=$1', [activeOrder.id])).rows[0];
+    assert.equal(activeRow.status, 'pending');
+    assert.equal(activeRow.status_check_error, 'PAYMENT_QUERY_UNRESOLVED');
+    assert.ok(activeRow.next_status_check_at);
+
+    await pool.query("UPDATE payment_attempts SET expires_at=now()-interval '3 hours', next_status_check_at=now() WHERE order_id=$1", [activeOrder.id]);
+    const expiredRes = await reconcileNextMomoPayment(pool, config, { fetcher: live1005Fetcher });
+    assert.equal(expiredRes.checked, true);
+    assert.equal(expiredRes.error, undefined);
+    assert.equal(expiredRes.found, false);
+    const expiredRow = (await pool.query('SELECT status, status_check_error, next_status_check_at FROM payment_attempts WHERE order_id=$1', [activeOrder.id])).rows[0];
+    assert.equal(expiredRow.status, 'failed');
+    assert.equal(expiredRow.status_check_error, 'PAYMENT_SESSION_EXPIRED');
+    assert.equal(expiredRow.next_status_check_at, null);
+
+    const pendingThenExpired = await seed();
+    await pool.query("UPDATE payment_attempts SET response_code='1000', expires_at=now()-interval '3 hours', next_status_check_at=now() WHERE order_id=$1", [pendingThenExpired.id]);
+    const transientRes = await reconcileNextMomoPayment(pool, config, { fetcher: provider({ resultCode: 42, transId: 0 }) });
+    assert.equal(transientRes.checked, true);
+    assert.equal(transientRes.found, false);
+    const stillPending = (await pool.query('SELECT status, status_check_error FROM payment_attempts WHERE order_id=$1', [pendingThenExpired.id])).rows[0];
+    assert.equal(stillPending.status, 'pending', 'transient API error must not expire a previously pending 1000 transaction');
+    assert.equal(stillPending.status_check_error, 'PAYMENT_QUERY_UNRESOLVED');
+
+    await due(pendingThenExpired);
+    const finalExpired = await reconcileNextMomoPayment(pool, config, { fetcher: live1005Fetcher });
+    assert.equal(finalExpired.checked, true);
+    assert.equal(finalExpired.error, undefined);
+    const finalRow = (await pool.query('SELECT status, status_check_error, next_status_check_at FROM payment_attempts WHERE order_id=$1', [pendingThenExpired.id])).rows[0];
+    assert.equal(finalRow.status, 'failed');
+    assert.equal(finalRow.status_check_error, 'PAYMENT_SESSION_EXPIRED');
+    assert.equal(finalRow.next_status_check_at, null);
+
+    await withTransaction(pool, c => assertPaymentConfigurationChange(c, 'momo', settings, { ...settings, secretKey: 'rotated-secret-key' }));
+  });
+
   await suite.test('signed MoMo IPN enforces momo_wallet orderType, captures M4B metadata, clears schedule on final IPN and audits unmatched IPNs', async () => {
     const order = await seed();
     for (const invalidType of ['   ', 'momo_disbursement', 'momo_remittance', 'napas']) {
