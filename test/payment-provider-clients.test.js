@@ -297,3 +297,97 @@ test('MoMo query resultCode 1005 without amount is treated as unfound with stric
   assert.equal(withAmount.state, 'failed');
   assert.equal(withAmount.amountVnd, options.amountVnd);
 });
+
+test('MoMo HTTP 400 JSON error bodies classify deterministic rejections on create/refund while failing closed on query or malformed 400', async () => {
+  const { refundGatewayPayment } = require('../src/payment-provider-clients');
+  for (const resultCode of [11, 13, 20, 22]) {
+    await assert.rejects(
+      createGatewayPayment('momo', momo, {
+        ...options,
+        fetcher: async (_url, init) => {
+          const body = JSON.parse(init.body);
+          return json({
+            requestId: body.requestId,
+            responseTime: options.now,
+            resultCode,
+            message: 'Access denied ' + momo.secretKey
+          }, 400);
+        }
+      }),
+      error => error.status === 502
+        && error.code === 'PAYMENT_PROVIDER_REJECTED'
+        && error.ambiguous === false
+        && error.gatewayResultCode === resultCode
+        && error.upstreamStatus === 400
+        && !error.message.includes(momo.secretKey)
+    );
+  }
+
+  for (const ambiguousCode of [40, 41, 43, 7000, 7002]) {
+    await assert.rejects(
+      createGatewayPayment('momo', momo, {
+        ...options,
+        fetcher: async (_url, init) => {
+          const body = JSON.parse(init.body);
+          return json({ requestId: body.requestId, resultCode: ambiguousCode, message: 'Ambiguous' }, 400);
+        }
+      }),
+      error => error.code === 'PAYMENT_PROVIDER_REJECTED' && error.ambiguous === true && error.gatewayResultCode === ambiguousCode && error.upstreamStatus === 400
+    );
+  }
+
+  for (const badResponse of [
+    () => json({ resultCode: 0, payUrl: 'https://test-payment.momo.vn/v2/gateway/pay?t=bad' }, 400),
+    () => json({ resultCode: 9000 }, 400),
+    () => json({ requestId: 'DIFFERENT', resultCode: 11 }, 400),
+    () => json({ orderId: 'DIFFERENT', resultCode: 11 }, 400),
+    () => json({ partnerCode: 'DIFFERENT', resultCode: 11 }, 400),
+    () => json({ message: 'missing resultCode' }, 400),
+    () => new Response('<html>400 Bad Request</html>', { status: 400 }),
+    () => new Response('x'.repeat(65537), { status: 400 })
+  ]) {
+    await assert.rejects(
+      createGatewayPayment('momo', momo, { ...options, fetcher: async () => badResponse() }),
+      error => error.code === 'PAYMENT_HTTP_ERROR' && error.ambiguous === true && error.upstreamStatus === 400
+    );
+  }
+
+  // Query HTTP 400 (e.g. bad signature 11007 or inactive merchant 13) must stay PAYMENT_HTTP_ERROR -> unverified.
+  const badSigVerify = await verifyGatewayAccount('momo', momo, {
+    now: options.now,
+    fetcher: async () => json({ resultCode: 11007, message: 'Invalid signature.' }, 400)
+  });
+  assert.equal(badSigVerify.verified, false);
+  assert.equal(badSigVerify.reachable, true);
+  assert.equal(badSigVerify.verificationScope, 'unverified');
+
+  // Refund HTTP 400 JSON with terminal failure code 1081 returns failed cleanly; HTTP 400 with 0/7000 fails closed.
+  const failedRefund = await refundGatewayPayment('momo', momo, {
+    refundOrderId: 'RF-20261222-TEST0001',
+    originalOrderId: options.txnRef,
+    originalTransId: 4088878653,
+    amountVnd: 50000,
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      return json({ requestId: body.requestId, orderId: body.orderId, resultCode: 1081, message: 'Refund rejected' }, 400);
+    }
+  });
+  assert.equal(failedRefund.state, 'failed');
+  assert.equal(failedRefund.resultCode, 1081);
+
+  for (const forbidden of [0, 7000, 7002, 9000]) {
+    await assert.rejects(
+      refundGatewayPayment('momo', momo, {
+        refundOrderId: 'RF-20261222-TEST0002',
+        originalOrderId: options.txnRef,
+        originalTransId: 4088878653,
+        amountVnd: 50000,
+        fetcher: async (_url, init) => {
+          const body = JSON.parse(init.body);
+          return json({ requestId: body.requestId, orderId: body.orderId, resultCode: forbidden, transId: 99999 }, 400);
+        }
+      }),
+      error => error.code === 'PAYMENT_HTTP_ERROR' && error.ambiguous === true && error.upstreamStatus === 400
+    );
+  }
+});

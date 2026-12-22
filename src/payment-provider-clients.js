@@ -30,9 +30,15 @@ const MOMO_DEFAULT_EXPIRE_MINUTES = 15;
 const hmac = (key, value) => createHmac('sha256', key).update(value, 'utf8').digest('hex');
 function fail(provider, code, { status = 502, ambiguous = false, upstreamStatus } = {}) {
   const name = PROVIDERS[provider]?.name || 'thanh toán';
-  return Object.assign(new Error(status === 400
-    ? 'Thông tin tạo yêu cầu ' + name + ' không hợp lệ.'
-    : 'Chưa nhận được kết quả hợp lệ từ ' + name + '. Vui lòng kiểm tra trạng thái giao dịch trước khi thử lại.'),
+  let message;
+  if (status === 400) {
+    message = 'Thông tin tạo yêu cầu ' + name + ' không hợp lệ.';
+  } else if (code === 'PAYMENT_PROVIDER_REJECTED' && !ambiguous) {
+    message = 'Cổng thanh toán ' + name + ' tạm thời chưa chấp nhận yêu cầu thanh toán này. Đơn hàng chưa được tạo; bạn có thể thử lại hoặc chọn phương thức thanh toán khác.';
+  } else {
+    message = 'Chưa nhận được kết quả hợp lệ từ ' + name + '. Vui lòng kiểm tra trạng thái giao dịch trước khi thử lại.';
+  }
+  return Object.assign(new Error(message),
   { status, code, provider, ambiguous, ...(upstreamStatus ? { upstreamStatus } : {}) });
 }
 function validText(value, min, max) {
@@ -84,12 +90,22 @@ function paymentUrl(provider, environment, value) {
     || !PROVIDERS[provider].paymentHosts[environment].includes(url.hostname)) throw fail(provider, 'PAYMENT_RESPONSE_INVALID', { ambiguous: true });
   return url.toString();
 }
-async function readJson(provider, response) {
-  if (!response || response.redirected || !Number.isInteger(response.status) || response.status < 200 || response.status >= 300) {
+async function readJson(provider, response, { allowMomo400ErrorJson = false, momoOperation = null, expectedIdentity = null } = {}) {
+  // Live MoMo Production returns HTTP 400 with a JSON { resultCode, message } body for deterministic
+  // create/refund rejections (e.g. 11 Access denied, 13 Merchant auth failed, 20 Bad format, 22 Amount range).
+  // Allow parsing HTTP 400 JSON strictly for MoMo create/refund non-success codes so deterministic rejections
+  // release checkout holds instead of stranding customers in needs_review; fail closed on any other status/body.
+  const isMomo400ErrorCandidate = allowMomo400ErrorJson && provider === 'momo' && Boolean(response) && !response.redirected && response.status === 400;
+  if (!response || response.redirected || !Number.isInteger(response.status) || (!isMomo400ErrorCandidate && (response.status < 200 || response.status >= 300))) {
     throw fail(provider, 'PAYMENT_HTTP_ERROR', { ambiguous: true, upstreamStatus: response?.status });
   }
   const advertised = Number(response.headers?.get?.('content-length'));
-  if (Number.isFinite(advertised) && advertised > MAX_RESPONSE_BYTES) throw fail(provider, 'PAYMENT_RESPONSE_TOO_LARGE', { ambiguous: true });
+  if (Number.isFinite(advertised) && advertised > MAX_RESPONSE_BYTES) {
+    throw fail(provider, isMomo400ErrorCandidate ? 'PAYMENT_HTTP_ERROR' : 'PAYMENT_RESPONSE_TOO_LARGE', {
+      ambiguous: true,
+      ...(isMomo400ErrorCandidate ? { upstreamStatus: 400 } : {})
+    });
+  }
   const chunks = [];
   let size = 0;
   if (response.body?.getReader) {
@@ -101,7 +117,10 @@ async function readJson(provider, response) {
         size += value.byteLength;
         if (size > MAX_RESPONSE_BYTES) {
           void reader.cancel().catch(() => {});
-          throw fail(provider, 'PAYMENT_RESPONSE_TOO_LARGE', { ambiguous: true });
+          throw fail(provider, isMomo400ErrorCandidate ? 'PAYMENT_HTTP_ERROR' : 'PAYMENT_RESPONSE_TOO_LARGE', {
+            ambiguous: true,
+            ...(isMomo400ErrorCandidate ? { upstreamStatus: 400 } : {})
+          });
         }
         chunks.push(Buffer.from(value));
       }
@@ -109,13 +128,43 @@ async function readJson(provider, response) {
   } else if (typeof response.text === 'function') {
     const text = await response.text();
     size = Buffer.byteLength(text);
-    if (size > MAX_RESPONSE_BYTES) throw fail(provider, 'PAYMENT_RESPONSE_TOO_LARGE', { ambiguous: true });
+    if (size > MAX_RESPONSE_BYTES) {
+      throw fail(provider, isMomo400ErrorCandidate ? 'PAYMENT_HTTP_ERROR' : 'PAYMENT_RESPONSE_TOO_LARGE', {
+        ambiguous: true,
+        ...(isMomo400ErrorCandidate ? { upstreamStatus: 400 } : {})
+      });
+    }
     chunks.push(Buffer.from(text));
-  } else throw fail(provider, 'PAYMENT_RESPONSE_INVALID', { ambiguous: true });
+  } else {
+    throw fail(provider, isMomo400ErrorCandidate ? 'PAYMENT_HTTP_ERROR' : 'PAYMENT_RESPONSE_INVALID', {
+      ambiguous: true,
+      ...(isMomo400ErrorCandidate ? { upstreamStatus: 400 } : {})
+    });
+  }
   let data;
   try { data = JSON.parse(Buffer.concat(chunks, size).toString('utf8')); }
-  catch { throw fail(provider, 'PAYMENT_RESPONSE_INVALID', { ambiguous: true }); }
-  if (!data || typeof data !== 'object' || Array.isArray(data)) throw fail(provider, 'PAYMENT_RESPONSE_INVALID', { ambiguous: true });
+  catch {
+    throw fail(provider, isMomo400ErrorCandidate ? 'PAYMENT_HTTP_ERROR' : 'PAYMENT_RESPONSE_INVALID', {
+      ambiguous: true,
+      ...(isMomo400ErrorCandidate ? { upstreamStatus: 400 } : {})
+    });
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw fail(provider, isMomo400ErrorCandidate ? 'PAYMENT_HTTP_ERROR' : 'PAYMENT_RESPONSE_INVALID', {
+      ambiguous: true,
+      ...(isMomo400ErrorCandidate ? { upstreamStatus: 400 } : {})
+    });
+  }
+  if (isMomo400ErrorCandidate) {
+    const forbiddenOn400 = momoOperation === 'refund' ? [0, 7000, 7002, 9000] : [0, 9000];
+    if (!Number.isInteger(data.resultCode) || forbiddenOn400.includes(data.resultCode)
+      || (data.partnerCode !== undefined && data.partnerCode !== expectedIdentity?.partnerCode)
+      || (data.orderId !== undefined && data.orderId !== expectedIdentity?.orderId)
+      || (data.requestId !== undefined && data.requestId !== expectedIdentity?.requestId)) {
+      throw fail(provider, 'PAYMENT_HTTP_ERROR', { ambiguous: true, upstreamStatus: 400 });
+    }
+    Object.defineProperty(data, '__upstreamStatus', { value: 400, enumerable: false });
+  }
   return data;
 }
 async function post(provider, settings, operation, body, options) {
@@ -134,7 +183,13 @@ async function post(provider, settings, operation, body, options) {
         method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(body), signal: controller.signal
       });
-      return readJson(provider, response);
+      return readJson(provider, response, {
+        allowMomo400ErrorJson: provider === 'momo' && (operation === 'create' || operation === 'refund'),
+        momoOperation: provider === 'momo' ? operation : null,
+        expectedIdentity: provider === 'momo'
+          ? { partnerCode: body.partnerCode, orderId: body.orderId, requestId: body.requestId }
+          : null
+      });
     })()]);
   } catch (error) {
     if (error?.provider === provider && /^PAYMENT_[A-Z_]+$/.test(error.code)) throw error;
@@ -294,7 +349,15 @@ async function createGatewayPayment(provider, settings, options = {}) {
   const data = await post(provider, settings, 'create', body, options);
   if (provider === 'momo') {
     if (!Number.isInteger(data.resultCode)) throw fail(provider, 'PAYMENT_RESPONSE_INVALID', { ambiguous: true });
-    if (data.resultCode !== 0) throw Object.assign(fail(provider, 'PAYMENT_PROVIDER_REJECTED', { ambiguous: [40, 41, 43, 7000, 7002, 9000].includes(data.resultCode) }), { gatewayResultCode: data.resultCode });
+    if (data.resultCode !== 0) {
+      throw Object.assign(
+        fail(provider, 'PAYMENT_PROVIDER_REJECTED', {
+          ambiguous: [40, 41, 43, 7000, 7002, 9000].includes(data.resultCode),
+          upstreamStatus: data.__upstreamStatus
+        }),
+        { gatewayResultCode: data.resultCode }
+      );
+    }
     if (data.partnerCode !== settings.partnerCode || data.orderId !== options.txnRef || data.requestId !== requestId || data.amount !== amount) throw fail(provider, 'PAYMENT_RESPONSE_MISMATCH', { ambiguous: true });
     if (data.signature !== undefined) {
       const raw = `accessKey=${settings.accessKey}&amount=${amount}&message=${data.message ?? ''}&orderId=${data.orderId}&partnerCode=${data.partnerCode}&payUrl=${data.payUrl}&requestId=${requestId}&responseTime=${data.responseTime}&resultCode=${data.resultCode}`;

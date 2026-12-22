@@ -61,6 +61,7 @@ test('official wallet creation, callback integrity, disabled pending channels an
   if(url==='https://sb-openapi.zalopay.vn/v2/query')return jsonResponse({return_code:2,sub_return_code:-49,return_message:'Fixture query found no order'});
   if(url==='https://test-payment.momo.vn/v2/gateway/api/create'){
    providerCreates.push({provider:'momo',body});
+   if(rejectCreate==='http400')return jsonResponse({requestId:body.requestId,responseTime:Date.now(),resultCode:11,message:'Access denied. Please contact MoMo for more details.'},400);
    if(rejectCreate)return jsonResponse({resultCode:11,message:'Fixture provider rejected create'});
    const raw=`accessKey=${momoSettings.accessKey}&amount=${body.amount}&extraData=${body.extraData}&ipnUrl=${body.ipnUrl}&orderId=${body.orderId}&orderInfo=${body.orderInfo}&partnerCode=${body.partnerCode}&redirectUrl=${body.redirectUrl}&requestId=${body.requestId}&requestType=${body.requestType}`;
    assert.equal(body.signature,createHmac('sha256',momoSettings.secretKey).update(raw).digest('hex'));
@@ -79,8 +80,8 @@ test('official wallet creation, callback integrity, disabled pending channels an
  const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
  t.after(()=>new Promise(r=>server.close(r)));
  const base='http://127.0.0.1:'+server.address().port;let cookie='',csrf='';
- async function api(path,method='GET',body){
-  const response=await fetch(base+path,{method,redirect:'manual',headers:{Cookie:cookie,'X-CSRF-Token':csrf,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+ async function api(path,method='GET',body,extraHeaders={}){
+  const response=await fetch(base+path,{method,redirect:'manual',headers:{Cookie:cookie,'X-CSRF-Token':csrf,...(body?{'Content-Type':'application/json'}:{}),...extraHeaders},body:body?JSON.stringify(body):undefined});
   if(response.headers.get('set-cookie'))cookie=response.headers.get('set-cookie').split(';')[0];
   const text=await response.text();let data={};try{data=text?JSON.parse(text):{};}catch{data={raw:text};}
   if(data.csrfToken)csrf=data.csrfToken;return {status:response.status,headers:response.headers,data,text};
@@ -113,10 +114,31 @@ test('official wallet creation, callback integrity, disabled pending channels an
  const publicSettings=await api('/api/settings/public');assert.deepEqual(publicSettings.data.paymentMethods,['cod','bank_transfer','momo']);
  assert.equal(publicSettings.data.bankTransfer.accountNumber,'190388889999');
 
- // A definite provider rejection must roll back all local side effects.
+ // A definite provider rejection (both HTTP 200 and live MoMo HTTP 400 JSON resultCode=11)
+ // must roll back all local side effects, record gatewayResultCode, and release tracked checkout attempts cleanly.
  const beforeFailure=await snapshot();rejectCreate=true;
  const failed=await api('/api/orders','POST',orderBody('momo',{...customer,email:'failed.payment.fixture@example.com'}));
- assert.equal(failed.status,502,JSON.stringify(failed.data));assert.deepEqual(await snapshot(),beforeFailure);rejectCreate=false;
+ assert.equal(failed.status,502,JSON.stringify(failed.data));assert.equal(failed.data.code,'PAYMENT_PROVIDER_REJECTED');assert.equal(failed.data.orderNotCreated,true);assert.deepEqual(await snapshot(),beforeFailure);
+
+ const clientAttemptKey='a'.repeat(64);
+ const openedAttempt=await api('/api/orders/checkout-attempt/open','POST',{},{'X-Idempotency-Key':clientAttemptKey,'X-Checkout-Customer':'guest'});
+ assert.equal(openedAttempt.status,200,JSON.stringify(openedAttempt.data));
+ const trackedKey=openedAttempt.data.key;
+ rejectCreate='http400';
+ const failedHttp400=await api('/api/orders','POST',orderBody('momo',{...customer,email:'failed400.payment.fixture@example.com'}),{'X-Idempotency-Key':trackedKey,'X-Checkout-Customer':'guest'});
+ assert.equal(failedHttp400.status,502,JSON.stringify(failedHttp400.data));
+ assert.equal(failedHttp400.data.code,'PAYMENT_PROVIDER_REJECTED');
+ assert.equal(failedHttp400.data.orderNotCreated,true);
+ assert.deepEqual(await snapshot(),beforeFailure);
+ const ledgerAfter400=(await pool.query('SELECT state,payment_intent_id FROM checkout_attempt_ledger WHERE attempt_key=$1',[trackedKey])).rows[0];
+ assert.equal(ledgerAfter400.state,'issued','HTTP 400 resultCode=11 must not lock checkout attempt in needs_review');
+ assert.equal(ledgerAfter400.payment_intent_id,null);
+ const rejectedIntent=(await pool.query("SELECT status FROM checkout_payment_intents ORDER BY created_at DESC LIMIT 1")).rows[0];
+ assert.equal(rejectedIntent.status,'released');
+ const rejectedAudit=(await pool.query("SELECT metadata FROM audit_events WHERE action='payment.momo.create_rejected' ORDER BY created_at DESC LIMIT 1")).rows[0];
+ assert.equal(rejectedAudit?.metadata?.gatewayResultCode,11);
+ assert.equal(rejectedAudit?.metadata?.upstreamStatus,400);
+ rejectCreate=false;
 
  const createdMomo=await api('/api/orders','POST',orderBody('momo'));assert.equal(createdMomo.status,201,JSON.stringify(createdMomo.data));
  assert.equal(createdMomo.data.paymentUrl,'https://test-payment.momo.vn/v2/gateway/pay?token=provider-issued-momo-session');
@@ -173,7 +195,7 @@ test('official wallet creation, callback integrity, disabled pending channels an
  const bankOrder=bankOrderResponse.data.order;assert.equal(bankOrderResponse.data.bankTransfer.transferContent,'GAERU '+bankOrder.orderNumber);
  const manual=await api('/api/gaeru_ceo/owner/payments/reconcile','POST',{provider:'bank_transfer',orderNumber:'Chuyen khoan GAERU '+bankOrder.orderNumber,amountVnd:bankOrder.totalVnd,providerTransactionId:'FT-FIXTURE-001',password:ownerPassword});
  assert.equal(manual.status,200,JSON.stringify(manual.data));assert.deepEqual(await state(bankOrder),{status:'processing',payment_status:'paid'});
- assert.equal(providerCreates.filter(c=>c.provider==='momo').length,2);assert.equal(providerCreates.filter(c=>c.provider==='zalopay').length,0);
+ assert.equal(providerCreates.filter(c=>c.provider==='momo').length,3);assert.equal(providerCreates.filter(c=>c.provider==='zalopay').length,0);
 });
 
 test('admin payment workspace renders only active channels and dispatches connection tests',async()=>{

@@ -220,11 +220,13 @@ async function releaseCheckoutIntentOnClient(client, intentId, nextStatus = "rel
     "UPDATE checkout_payment_intents SET status = $2, updated_at = now() WHERE id = $1",
     [intentId, nextStatus]
   );
-  if (nextStatus === "ambiguous") {
+  if (nextStatus === "ambiguous" || (nextStatus === "released" && auditMeta?.code === "PAYMENT_PROVIDER_REJECTED")) {
     try {
       await require("./audit").appendAudit(client, {
         actor: { username: intent.provider || "payment_gateway", source: "payment_gateway" },
-        action: `payment.${intent.provider || "gateway"}.intent_ambiguous`,
+        action: nextStatus === "ambiguous"
+          ? `payment.${intent.provider || "gateway"}.intent_ambiguous`
+          : `payment.${intent.provider || "gateway"}.create_rejected`,
         entityType: "checkout_payment_intent",
         entityId: String(intentId),
         metadata: {
@@ -2130,13 +2132,19 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
           }
         } catch (gatewayErr) {
           const intentStatus = gatewayErr?.ambiguous ? "ambiguous" : "released";
+          const gatewayAuditMeta = (gatewayErr?.ambiguous || gatewayErr?.code === "PAYMENT_PROVIDER_REJECTED") ? {
+            stage: "phase2_create",
+            code: gatewayErr?.code || null,
+            ...(Number.isInteger(gatewayErr?.gatewayResultCode) ? { gatewayResultCode: gatewayErr.gatewayResultCode } : {}),
+            ...(Number.isInteger(gatewayErr?.upstreamStatus) ? { upstreamStatus: gatewayErr.upstreamStatus } : {})
+          } : null;
           const released = await releaseCheckoutIntent(
             pool,
             phase1.intentId,
             intentStatus,
-            gatewayErr?.ambiguous ? { stage: "phase2_create", code: gatewayErr.code || null } : null
+            gatewayAuditMeta
           ).then(() => true, () => false);
-          providerDeclined = trackedAttemptOwner && released && gatewayErr?.code === "PAYMENT_PROVIDER_REJECTED" && gatewayErr.ambiguous === false;
+          providerDeclined = Boolean(released && gatewayErr?.code === "PAYMENT_PROVIDER_REJECTED" && gatewayErr.ambiguous === false);
           throw gatewayErr;
         }
 
