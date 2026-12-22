@@ -1063,7 +1063,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     if (!req.vnpayCallbackConfig) return res.sendStatus(404);
     const { valid, parameters } = verifyVnpayQuery(req.query, req.vnpayCallbackConfig.hashSecret);
     if (!valid || parameters.vnp_TmnCode !== req.vnpayCallbackConfig.tmnCode) {
-      return res.redirect("/payment-result.html?result=invalid");
+      return res.redirect("/ket-qua-thanh-toan?result=invalid");
     }
     const successful = parameters.vnp_ResponseCode === "00" && parameters.vnp_TransactionStatus === "00";
     const vnpOrder = parameters.vnp_TxnRef || "";
@@ -1075,7 +1075,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       code: parameters.vnp_ResponseCode || "",
       ...(token ? { token } : {})
     });
-    res.redirect(`/payment-result.html?${query}`);
+    res.redirect(`/ket-qua-thanh-toan?${query}`);
   });
 
   router.get("/payments/vnpay/ipn", async (req, res, next) => {
@@ -1249,6 +1249,17 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
     const verified=require('./payment-return').verifyGatewayReturn(provider,req.query,channelConfig);
     const candidate=verified.valid?verified.orderNumber:(req.query.orderId||req.query.apptransid||req.query.app_trans_id||req.query.order||'');
     const order=typeof candidate==='string'&&candidate.length<=120?require('./payment-channels').extractOrderNumber(candidate):'';
+    if(!verified.valid&&req.query&&Object.keys(req.query).length>0){
+      try{
+        const log=req.log||require('./lib/logger').createLogger();
+        log.warn('payment.return.rejected',{
+          provider,
+          reason:verified.reason||'invalid',
+          orderRef:/^[A-Za-z0-9._-]{1,64}$/.test(order)?order:null,
+          queryKeys:Object.keys(req.query).slice(0,20)
+        });
+      }catch(_){}
+    }
     // Browser-controlled navigation is display only. IPN/query is authoritative.
     const pToken = verified.valid && verified.orderNumber ? signOptionalGuestTrackingToken(verified.orderNumber) : "";
     const query=new URLSearchParams({
@@ -1258,7 +1269,7 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       code:verified.valid?verified.responseCode||'':'',
       ...(pToken ? { token: pToken } : {})
     });
-    res.redirect('/payment-result.html?'+query);
+    res.redirect('/ket-qua-thanh-toan?'+query);
   });
 
   const handleGatewayIpn=async(req,res,next)=>{
@@ -1269,7 +1280,25 @@ function createStoreApi(pool, { ordersEnabled = false, getOrdersEnabled = null, 
       // Official wallet notifications are server POST JSON, never query aliases.
       if(req.method!=='POST')return res.status(405).end();
       const verified=require('./payment-channels').verifyGatewayPayload(provider,req.body||{},channelConfig,{headers:req.headers,rawBody:req.rawBody});
-      if(!verified.valid)return res.status(400).json({code:'97',return_code:-1,resultCode:97,message:'Invalid callback',reason:verified.reason});
+      if(!verified.valid){
+        try{
+          const bodyObj=req.body&&typeof req.body==='object'&&!Array.isArray(req.body)?req.body:{};
+          const rawOrder=typeof bodyObj.orderId==='string'?bodyObj.orderId.trim():'';
+          const safeOrderRef=/^[A-Za-z0-9._-]{1,64}$/.test(rawOrder)?rawOrder:null;
+          const rawCode=bodyObj.resultCode;
+          const safeResultCode=(typeof rawCode==='number'&&Number.isInteger(rawCode))||(typeof rawCode==='string'&&/^-?\d{1,10}$/.test(rawCode))?String(rawCode):null;
+          const log=req.log||require('./lib/logger').createLogger();
+          log.warn('payment.ipn.rejected',{
+            provider,
+            reason:verified.reason||'invalid',
+            orderRef:safeOrderRef,
+            resultCode:safeResultCode,
+            hasSignature:Boolean(bodyObj.signature||bodyObj.mac||req.headers?.['x-signature']),
+            bodyKeys:Object.keys(bodyObj).slice(0,20)
+          });
+        }catch(_){}
+        return res.status(400).json({code:'97',return_code:-1,resultCode:97,message:'Invalid callback',reason:verified.reason});
+      }
       if(provider==='bank_transfer'){
         const rawTxns=verified.matchedTransactions?.length?verified.matchedTransactions:[verified];
         const txns=[...rawTxns].sort((a,b)=>String(a?.orderNumber||'').localeCompare(String(b?.orderNumber||'')));

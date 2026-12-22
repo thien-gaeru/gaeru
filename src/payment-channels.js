@@ -183,9 +183,11 @@ function verifyGatewayPayload(provider,payload,settings,options={}){
  const positiveId=value=>unsigned(value)&&String(value)!=='0';
  const orderPattern=/^GR-\d{8}-[A-Z0-9]{4,20}$/;
  if(provider==='momo'){
-  const textFields=['partnerCode','orderId','orderInfo','orderType','payType','message','extraData'];
+  const requiredTextFields=['partnerCode','orderId','orderInfo','orderType','message'];
+  const nullableText=value=>value===null||(typeof value==='string'&&value.length<=4000);
   if(typeof payload.requestId!=='string'||payload.requestId.length<1||payload.requestId.length>100
-   ||textFields.some(field=>typeof payload[field]!=='string'||payload[field].length>4000)
+   ||requiredTextFields.some(field=>typeof payload[field]!=='string'||payload[field].length>4000)
+   ||!nullableText(payload.payType)||!nullableText(payload.extraData)
    ||!orderPattern.test(payload.orderId)
    ||payload.orderType!=='momo_wallet'||!amount(payload.amount)||Number(payload.amount)<momoProtocol.MIN_AMOUNT||Number(payload.amount)>momoProtocol.MAX_AMOUNT||!unsigned(payload.resultCode)
    ||!unsigned(payload.transId)||!positiveId(payload.responseTime)
@@ -195,7 +197,9 @@ function verifyGatewayPayload(provider,payload,settings,options={}){
    ||payload.partnerCode!==settings.partnerCode){
    return {valid:false,reason:'Invalid MoMo parameters'};
   }
-  const fullRaw=`accessKey=${settings.accessKey}&amount=${payload.amount}&extraData=${payload.extraData}&message=${payload.message}&orderId=${payload.orderId}&orderInfo=${payload.orderInfo}&orderType=${payload.orderType}&partnerCode=${payload.partnerCode}&payType=${payload.payType}&requestId=${payload.requestId}&responseTime=${payload.responseTime}&resultCode=${payload.resultCode}&transId=${payload.transId}`;
+  const normalizedPayType=payload.payType??'';
+  const normalizedExtraData=payload.extraData??'';
+  const fullRaw=`accessKey=${settings.accessKey}&amount=${payload.amount}&extraData=${normalizedExtraData}&message=${payload.message}&orderId=${payload.orderId}&orderInfo=${payload.orderInfo}&orderType=${payload.orderType}&partnerCode=${payload.partnerCode}&payType=${normalizedPayType}&requestId=${payload.requestId}&responseTime=${payload.responseTime}&resultCode=${payload.resultCode}&transId=${payload.transId}`;
   const expectedFull=signMomoMessage(settings.secretKey,fullRaw);
   if(!safeHexEqual(payload.signature,expectedFull))return {valid:false,reason:'Invalid MoMo signature'};
   const providerMeta=require('./payment-provider-clients').extractMomoReconciliationMeta(payload);
@@ -629,21 +633,63 @@ async function verifyAndRecordPayment(pool,config,id,version,{fetcher,actor}={})
  if(record.version!==version)throw fail('Cấu hình vừa thay đổi. Tải lại trước khi kiểm tra.');
  const nonce=randomUUID();
  await pool.query(
-  'INSERT INTO payment_channel_connections(channel_id,config_version,verification_nonce,enabled) VALUES($1,$2,$3,$4) ON CONFLICT(channel_id) DO UPDATE SET config_version=$2,verification_nonce=$3,verified_at=NULL,updated_at=now()',
+  `INSERT INTO payment_channel_connections(channel_id,config_version,verification_nonce,enabled)
+   VALUES($1,$2,$3,$4)
+   ON CONFLICT(channel_id) DO UPDATE SET
+     config_version=$2,
+     verification_nonce=$3,
+     verified_at=CASE WHEN payment_channel_connections.config_version=$2 THEN payment_channel_connections.verified_at ELSE NULL END,
+     enabled=$4,
+     updated_at=now()`,
   [id,version,nonce,Boolean(record.data.enabled)]
  );
  const result=await verifyPaymentChannel(id,record.data,{config,pool,fetcher});
- await withTransaction(pool,async c=>{
+ const finalResult=await withTransaction(pool,async c=>{
   const current=await readChannelRecord(c,config,id);
   if(current.version!==version)throw fail('Cấu hình vừa thay đổi. Kiểm tra lại kết nối.');
-  const changed=await c.query(
-   'UPDATE payment_channel_connections SET verified_at=CASE WHEN $6 THEN now() ELSE NULL END,enabled=$4,last_method=$5,last_checked_at=now(),reachable=$7,verification_scope=$8,updated_at=now() WHERE channel_id=$1 AND config_version=$2 AND verification_nonce=$3 RETURNING channel_id',
-   [id,version,nonce,Boolean(current.data.enabled),result.method,result.verified===true&&authenticatedProof(result.method,result.verificationScope),result.reachable??null,result.verificationScope||null]
+  const existing=(await c.query(
+   'SELECT config_version,verified_at,last_method,verification_scope FROM payment_channel_connections WHERE channel_id=$1 AND config_version=$2 AND verification_nonce=$3 FOR UPDATE',
+   [id,version,nonce]
+  )).rows[0];
+  if(!existing)throw fail('Có lần kiểm tra mới hơn. Tải lại trạng thái kết nối.');
+  const newVerified=result.verified===true&&authenticatedProof(result.method,result.verificationScope);
+  const existingVerified=Boolean(existing.verified_at)&&authenticatedProof(existing.last_method,existing.verification_scope);
+  // A reachability probe with no local orders in DB must not erase already-authenticated evidence
+  // for the same config version; an actual auth/network failure (verificationScope='unverified') still revokes it.
+  const preserveExistingReachability=!newVerified&&existingVerified
+   &&(id==='momo'||id==='zalopay')
+   &&result.reachable===true&&result.verificationScope==='reachability';
+  const preserveStrongerCallback=newVerified&&existingVerified
+   &&existing.last_method==='signed_callback'&&existing.verification_scope==='callback_signature';
+  const keepExisting=preserveExistingReachability||preserveStrongerCallback;
+  const effectiveVerified=newVerified||preserveExistingReachability;
+  const effectiveMethod=keepExisting?existing.last_method:result.method;
+  const effectiveScope=keepExisting?existing.verification_scope:(result.verificationScope||null);
+  const effectiveCallbackVerified=effectiveVerified&&effectiveMethod==='signed_callback';
+  await c.query(
+   `UPDATE payment_channel_connections
+    SET verified_at=CASE WHEN $6 THEN verified_at WHEN $7 THEN now() ELSE NULL END,
+        enabled=$4,last_method=$5,last_checked_at=now(),reachable=$8,verification_scope=$9,updated_at=now()
+    WHERE channel_id=$1 AND config_version=$2 AND verification_nonce=$3`,
+   [id,version,nonce,Boolean(current.data.enabled),effectiveMethod,keepExisting,newVerified,result.reachable??null,effectiveScope]
   );
-  if(!changed.rows.length)throw fail('Có lần kiểm tra mới hơn. Tải lại trạng thái kết nối.');
-  await appendAudit(c,{actor,action:'payment.connection.verify',entityType:'configuration',entityId:meta.configId,metadata:{channelId:id,version,method:result.method,verified:result.verified===true&&authenticatedProof(result.method,result.verificationScope),reachable:result.reachable??null,verificationScope:result.verificationScope||null}});
+  await appendAudit(c,{actor,action:'payment.connection.verify',entityType:'configuration',entityId:meta.configId,metadata:{channelId:id,version,method:effectiveMethod,verified:effectiveVerified,reachable:result.reachable??null,verificationScope:effectiveScope,...(keepExisting?{preservedExistingVerification:true}:{})}});
+  if(preserveExistingReachability){
+   return {
+    ...result,
+    verified:true,
+    method:effectiveMethod,
+    verificationScope:effectiveScope,
+    callbackVerified:effectiveCallbackVerified,
+    message:'Đã nhận phản hồi API '+meta.name+'. Trạng thái đã xác minh của cấu hình hiện tại được giữ nguyên.'
+   };
+  }
+  if(preserveStrongerCallback){
+   return {...result,verified:true,method:effectiveMethod,verificationScope:effectiveScope,callbackVerified:true};
+  }
+  return result;
  });
- return {...result,version};
+ return {...finalResult,version};
 }
 
 async function listPaymentChannels(pool,config){

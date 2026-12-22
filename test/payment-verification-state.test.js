@@ -63,3 +63,49 @@ test('an environment-backed VNPAY disable persists callback credentials and neve
  assert.equal(after.callbackConfigs.vnpay.hashSecret,vnpay.hashSecret);
  assert.equal(after.versions.vnpay,1);
 });
+
+test('re-testing an already-verified MoMo channel preserves same-version evidence on reachability 1005 and revokes on auth failure',async t=>{
+ const pool=await fixture(t);
+ await writeRecord(pool,config,'payment_momo',momo,0,actor);
+ const reachability1005Fetcher=async(_url,init)=>{
+  const body=JSON.parse(init.body);
+  return new Response(JSON.stringify({
+   partnerCode:body.partnerCode,orderId:body.orderId,requestId:body.requestId,
+   responseTime:Date.now(),resultCode:1005,message:'Transaction expired or did not exist.'
+  }),{status:200,headers:{'content-type':'application/json'}});
+ };
+ // Before any real evidence exists, a reachability 1005 probe must never mark verified=true.
+ const firstProbe=await payment.verifyAndRecordPayment(pool,config,'momo',1,{fetcher:reachability1005Fetcher,actor});
+ assert.equal(firstProbe.verified,false);assert.equal(firstProbe.reachable,true);
+ assert.equal((await payment.listPaymentChannels(pool,config)).channels.find(x=>x.id==='momo').verified,false);
+
+ // Legacy gateway_handshake must also be cleared, never preserved.
+ await pool.query("UPDATE payment_channel_connections SET verified_at=now(),last_method='gateway_handshake',verification_scope=NULL WHERE channel_id='momo'");
+ const afterLegacy=await payment.verifyAndRecordPayment(pool,config,'momo',1,{fetcher:reachability1005Fetcher,actor});
+ assert.equal(afterLegacy.verified,false);
+ assert.equal((await pool.query("SELECT verified_at FROM payment_channel_connections WHERE channel_id='momo'")).rows[0].verified_at,null);
+
+ // Once real provider_order_create evidence exists for version 1, a clean 1005 reachability check preserves verified_at.
+ await payment.recordGatewayEvidence(pool,'momo',1,{method:'provider_order_create',scope:'api_credentials',enabled:true});
+ const origVerifiedAt=(await pool.query("SELECT verified_at FROM payment_channel_connections WHERE channel_id='momo'")).rows[0].verified_at;
+ assert.ok(origVerifiedAt);
+ const preserved=await payment.verifyAndRecordPayment(pool,config,'momo',1,{fetcher:reachability1005Fetcher,actor});
+ assert.equal(preserved.verified,true);assert.equal(preserved.reachable,true);assert.equal(preserved.verificationScope,'api_credentials');assert.equal(preserved.callbackVerified,false);
+ const storedAfterPreserve=(await pool.query("SELECT verified_at,last_method,verification_scope FROM payment_channel_connections WHERE channel_id='momo'")).rows[0];
+ assert.equal(new Date(storedAfterPreserve.verified_at).getTime(),new Date(origVerifiedAt).getTime());
+ assert.equal(storedAfterPreserve.last_method,'provider_order_create');
+
+ // If signed_callback evidence exists, a 1005 reachability check preserves callbackVerified.
+ await payment.recordGatewayEvidence(pool,'momo',1,{method:'signed_callback',scope:'callback_signature',enabled:true});
+ const preservedCallback=await payment.verifyAndRecordPayment(pool,config,'momo',1,{fetcher:reachability1005Fetcher,actor});
+ assert.equal(preservedCallback.verified,true);assert.equal(preservedCallback.callbackVerified,true);assert.equal(preservedCallback.method,'signed_callback');
+
+ // An actual gateway auth failure (HTTP 400 invalid signature 11007) MUST revoke verified_at immediately.
+ const revoked=await payment.verifyAndRecordPayment(pool,config,'momo',1,{
+  fetcher:async()=>new Response(JSON.stringify({resultCode:11007,message:'Invalid signature.'}),{status:400,headers:{'content-type':'application/json'}}),
+  actor
+ });
+ assert.equal(revoked.verified,false);assert.equal(revoked.verificationScope,'unverified');
+ const storedAfterRevoke=(await pool.query("SELECT verified_at,last_method,verification_scope FROM payment_channel_connections WHERE channel_id='momo'")).rows[0];
+ assert.equal(storedAfterRevoke.verified_at,null);assert.equal(storedAfterRevoke.verification_scope,'unverified');
+});

@@ -60,6 +60,24 @@ test('MoMo signed failures never become paid and malformed or tampered transacti
   assert.equal(verifyGatewayPayload('momo', { ...valid, amount: 230001 }, momo).valid, false);
   assert.equal(verifyGatewayPayload('momo', { ...valid, requestId: 'other-request' }, momo).valid, false);
   assert.equal(verifyGatewayPayload('momo', { ...valid, partnerCode: undefined }, momo).valid, false);
+
+  // MoMo failed/cancelled JSON IPN may serialize payType or extraData as null while signing them as empty strings.
+  const nullOptionalRaw = `accessKey=${momo.accessKey}&amount=230000&extraData=&message=User cancelled&orderId=${orderNumber}&orderInfo=Fixture order&orderType=momo_wallet&partnerCode=${momo.partnerCode}&payType=&requestId=fixture-request-id&responseTime=1793155200000&resultCode=1006&transId=0`;
+  const nullOptionalPayload = {
+    partnerCode: momo.partnerCode, orderId: orderNumber, amount: 230000,
+    resultCode: 1006, transId: 0, extraData: null, message: 'User cancelled',
+    orderInfo: 'Fixture order', orderType: 'momo_wallet', payType: null,
+    requestId: 'fixture-request-id', responseTime: 1793155200000,
+    signature: hmac(momo.secretKey, nullOptionalRaw)
+  };
+  const verifiedNull = verifyGatewayPayload('momo', nullOptionalPayload, momo);
+  assert.equal(verifiedNull.valid, true);
+  assert.equal(verifiedNull.successful, false);
+  assert.equal(verifiedNull.responseCode, '1006');
+  assert.equal(verifyGatewayPayload('momo', { ...nullOptionalPayload, signature: '0'.repeat(64) }, momo).valid, false);
+  for (const badOptional of [{ payType: undefined }, { extraData: undefined }, { payType: 123 }, { extraData: {} }]) {
+    assert.equal(verifyGatewayPayload('momo', { ...nullOptionalPayload, ...badOptional }, momo).valid, false, JSON.stringify(badOptional));
+  }
 });
 
 test('ZaloPay rejects bad MAC, wrong event types and signed malformed transaction data', () => {

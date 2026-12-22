@@ -168,7 +168,7 @@ test('MoMo Payment Gateway v2 - simulated protocol scenarios (not merchant accep
     });
     assert.strictEqual(returnRes.status, 302);
     const location = returnRes.headers.get('location');
-    assert.match(location, /\/payment-result\.html\?result=processing&provider=momo&order=GR-20261102-MM01&code=0/);
+    assert.match(location, /\/ket-qua-thanh-toan\?result=processing&provider=momo&order=GR-20261102-MM01&code=0/);
   });
 
   await suite.test('SC-02: Khách hàng hủy giao dịch (resultCode = 1006)', async () => {
@@ -197,7 +197,7 @@ test('MoMo Payment Gateway v2 - simulated protocol scenarios (not merchant accep
       redirect: 'manual'
     });
     assert.strictEqual(returnRes.status, 302);
-    assert.match(returnRes.headers.get('location'), /\/payment-result\.html\?result=failed&provider=momo&order=GR-20261102-MM02&code=1006/);
+    assert.match(returnRes.headers.get('location'), /\/ket-qua-thanh-toan\?result=failed&provider=momo&order=GR-20261102-MM02&code=1006/);
 
     // IPN callback handling
     const ipnRes = await fetch(`${baseUrl}/payments/momo/ipn`, {

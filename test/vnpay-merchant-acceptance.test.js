@@ -164,7 +164,7 @@ test('VNPAY Merchant Acceptance Testing Suite (100% Compliance)', async (suite) 
     });
     assert.strictEqual(returnRes.status, 302);
     const location = returnRes.headers.get('location');
-    assert.match(location, /\/payment-result\.html\?result=processing&provider=vnpay&order=GR-20261102-VN01&code=00/);
+    assert.match(location, /\/ket-qua-thanh-toan\?result=processing&provider=vnpay&order=GR-20261102-VN01&code=00/);
   });
 
   await suite.test('SC-02: Khách hàng bấm hủy giao dịch (vnp_ResponseCode = "24")', async () => {
@@ -188,7 +188,7 @@ test('VNPAY Merchant Acceptance Testing Suite (100% Compliance)', async (suite) 
     });
     assert.strictEqual(returnRes.status, 302);
     const location = returnRes.headers.get('location');
-    assert.match(location, /\/payment-result\.html\?result=failed&provider=vnpay&order=GR-20261102-VN02&code=24/);
+    assert.match(location, /\/ket-qua-thanh-toan\?result=failed&provider=vnpay&order=GR-20261102-VN02&code=24/);
 
     // 2. IPN acknowledges with 00 and updates attempt to failed
     const ipnRes = await fetch(`${baseUrl}/payments/vnpay/ipn?${new URLSearchParams(params)}`);

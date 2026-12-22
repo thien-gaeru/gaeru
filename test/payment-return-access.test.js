@@ -36,8 +36,14 @@ test('wallet return access requires a valid signature and never settles payment'
     return { rows: [] };
   } };
   const app = express();
+  const warnings = [];
+  app.use(express.json());
   // Only this fixture marks an existing checkout session; HTTP input cannot set it.
-  app.use((req, _res, next) => { if (req.get('x-fixture-checkout') === 'yes') req.session = { placedOrders: [orderNumber] }; next(); });
+  app.use((req, _res, next) => {
+    req.log = { warn: (event, fields) => warnings.push({ event, fields }), info() {}, error() {} };
+    if (req.get('x-fixture-checkout') === 'yes') req.session = { placedOrders: [orderNumber] };
+    next();
+  });
   app.use('/api', createStoreApi(pool, { config, paymentChannels: { methods: [], callbackConfigs: { momo, zalopay } } }));
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
@@ -58,6 +64,7 @@ test('wallet return access requires a valid signature and never settles payment'
     }
     const r = await fetch(`${base}/api/payments/${provider}/return?${new URLSearchParams(signed())}`, { redirect: 'manual' });
     const location = new URL(r.headers.get('location'), base), token = location.searchParams.get('token');
+    assert.equal(location.pathname, '/ket-qua-thanh-toan', provider + ': return should redirect directly to clean result route');
     assert.equal(location.searchParams.get('order'), orderNumber);
     assert.equal(location.searchParams.get('result'), 'processing');
     assert.equal(verifyGuestTrackingToken(config, orderNumber, token), true);
@@ -66,6 +73,19 @@ test('wallet return access requires a valid signature and never settles payment'
     assert.equal((await status.json()).order.paymentStatus, 'pending');
     assert.equal(verifyGuestTrackingToken(config, 'GR-20261110-DIFFERENT', token), false);
   }
+  const badIpn = await fetch(`${base}/api/payments/momo/ipn`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ orderId: orderNumber, resultCode: 1006, signature: '0'.repeat(64) })
+  });
+  assert.equal(badIpn.status, 400);
+  const ipnWarn = warnings.find(w => w.event === 'payment.ipn.rejected');
+  assert.ok(ipnWarn, 'rejected IPN must emit a structured warning log');
+  assert.equal(ipnWarn.fields.provider, 'momo');
+  assert.equal(ipnWarn.fields.orderRef, orderNumber);
+  assert.equal(ipnWarn.fields.resultCode, '1006');
+  assert.equal(ipnWarn.fields.hasSignature, true);
+  assert.ok(!JSON.stringify(ipnWarn).includes('0'.repeat(64)), 'raw signature must never be logged');
   const own = await fetch(`${base}/api/payments/order-status?order=${orderNumber}`, { headers: { 'x-fixture-checkout': 'yes' } });
   assert.equal(own.status, 200, 'existing checkout session still reads authoritative state without a return token');
   assert.equal(writes, 0);
